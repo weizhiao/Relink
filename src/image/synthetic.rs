@@ -8,30 +8,18 @@ use crate::{
     memory::{ImageMemory, VmAddr, VmOffset},
     relocation::RelocationArch,
     runtime::{CodeContext, CodeExecutor, Domain},
-    sync::{Arc, arc_unsize},
+    sync::Arc,
     tls::{TlsModule, TlsRegistration, TlsResolver},
 };
-use alloc::string::String;
+use alloc::{boxed::Box, string::String};
 use core::ptr::NonNull;
 
-#[derive(Clone, Copy)]
-struct UnmappedImageMemory {
-    base: VmAddr,
-}
-
-impl Default for UnmappedImageMemory {
-    #[inline]
-    fn default() -> Self {
-        Self {
-            base: VmAddr::null(),
-        }
-    }
-}
+struct UnmappedImageMemory;
 
 impl ImageMemory for UnmappedImageMemory {
     #[inline]
     fn base(&self) -> VmAddr {
-        self.base
+        VmAddr::null()
     }
 
     fn visit_ranges(&self, _visit: &mut dyn FnMut(core::ops::Range<VmAddr>)) {}
@@ -69,7 +57,7 @@ impl ImageMemory for UnmappedImageMemory {
 pub struct SyntheticModule<Arch: RelocationArch = NativeArch, D = (), R = ()> {
     state: ModuleState,
     name: String,
-    memory: Arc<dyn ImageMemory>,
+    memory: Box<dyn ImageMemory>,
     tls: Option<TlsRegistration>,
     executor: Arc<dyn CodeExecutor<Arch>>,
     resolve_hook: R,
@@ -103,6 +91,7 @@ where
 
 impl<Arch: RelocationArch> SyntheticModule<Arch> {
     /// Creates a module from an ordered list of synthetic symbols in `domain`.
+    /// Pass `[]` to start empty and add symbols with [`Self::insert`].
     pub fn new<I, Tls: TlsResolver<Arch>>(
         domain: &Domain<Arch, Tls>,
         name: impl Into<String>,
@@ -111,29 +100,29 @@ impl<Arch: RelocationArch> SyntheticModule<Arch> {
     where
         I: IntoIterator<Item = SyntheticSymbol>,
     {
-        let mut module = Self::empty(domain, name);
-        for symbol in symbols {
-            module.insert(symbol);
-        }
-        module
+        Self::from_exports(
+            domain,
+            name,
+            ModuleSourceId::fresh(),
+            SymbolMap::new(symbols),
+        )
     }
 
-    /// Creates an empty synthetic module bound to an immutable runtime domain.
-    pub fn empty<Tls: TlsResolver<Arch>>(
+    pub(crate) fn from_exports<Tls: TlsResolver<Arch>>(
         domain: &Domain<Arch, Tls>,
         name: impl Into<String>,
+        source: ModuleSourceId,
+        exports: SymbolMap<Arch::Layout>,
     ) -> Self {
         Self {
-            state: ModuleState::new(ModuleSourceId::fresh(), domain.id()),
+            state: ModuleState::new(source, domain.id()),
             name: name.into(),
-            memory: arc_unsize!(
-                Arc::new(UnmappedImageMemory::default()) => dyn ImageMemory
-            ),
+            memory: Box::new(UnmappedImageMemory),
             tls: None,
             executor: domain.shared_executor(),
             resolve_hook: (),
             user_data: (),
-            exports: SymbolMap::empty().into(),
+            exports: exports.into(),
         }
     }
 }
@@ -175,7 +164,7 @@ impl<Arch: RelocationArch, D, R> SyntheticModule<Arch, D, R> {
     where
         M: ImageMemory + 'static,
     {
-        self.memory = arc_unsize!(Arc::new(memory) => dyn ImageMemory);
+        self.memory = Box::new(memory);
         self
     }
 

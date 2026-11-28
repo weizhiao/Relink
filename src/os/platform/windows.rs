@@ -483,8 +483,7 @@ impl RawFile {
             .into());
         }
         let file = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-        let source_id =
-            ModuleSourceId::file(u64::from(info.dwVolumeSerialNumber), u128::from(file));
+        let source_id = ModuleSourceId::file(u64::from(info.dwVolumeSerialNumber), file);
         let size = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
         let len = usize::try_from(size).map_err(|_| IoError::ReadBufferTooLarge)?;
         Ok((len, source_id))

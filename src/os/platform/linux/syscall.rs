@@ -294,7 +294,7 @@ impl RawFile {
             let stat = unsafe { stat.assume_init() };
             if stat.mask & STATX_INO != 0 {
                 let volume = (u64::from(stat.dev_major) << 32) | u64::from(stat.dev_minor);
-                source_id = Some(ModuleSourceId::file(volume, u128::from(stat.inode)));
+                source_id = Some(ModuleSourceId::file(volume, stat.inode));
             }
             if stat.mask & STATX_SIZE != 0 {
                 let len = usize::try_from(stat.size).map_err(|_| IoError::ReadBufferTooLarge)?;

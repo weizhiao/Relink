@@ -37,26 +37,30 @@ static NEXT_SOURCE_ID: AtomicUsize = AtomicUsize::new(1);
 /// The representation is intentionally opaque; consumers should only compare,
 /// order, or hash it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ModuleSourceId([u64; 4]);
+pub struct ModuleSourceId(SourceId);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum SourceId {
+    File { volume: u64, file: u64 },
+    Opaque { namespace: u64, value: u64 },
+    Generated(usize),
+}
 
 impl ModuleSourceId {
-    const FILE: u64 = 0;
-    const OPAQUE: u64 = 1;
-    const GENERATED: u64 = 2;
-
     /// Creates an identity for a file within a storage volume.
     #[inline]
-    pub const fn file(volume: u64, file: u128) -> Self {
-        Self([Self::FILE, volume, (file >> 64) as u64, file as u64])
+    pub const fn file(volume: u64, file: u64) -> Self {
+        Self(SourceId::File { volume, file })
     }
 
     /// Creates a stable identity in a caller-defined namespace.
     ///
     /// Callers must ensure that `(namespace, value)` uniquely identifies one
     /// source for as long as it may be present in a link context.
+    /// Relink reserves `u64::from_be_bytes(*b"host.dso")` for native library handles.
     #[inline]
-    pub const fn opaque(namespace: u64, value: u128) -> Self {
-        Self([Self::OPAQUE, namespace, (value >> 64) as u64, value as u64])
+    pub const fn opaque(namespace: u64, value: u64) -> Self {
+        Self(SourceId::Opaque { namespace, value })
     }
 
     /// Creates a fresh process-local identity for an anonymous source.
@@ -68,6 +72,6 @@ impl ModuleSourceId {
                 value.checked_add(1)
             })
             .expect("module source identity space is exhausted");
-        Self([Self::GENERATED, 0, 0, value as u64])
+        Self(SourceId::Generated(value))
     }
 }

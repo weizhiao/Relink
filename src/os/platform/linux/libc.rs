@@ -138,7 +138,7 @@ impl RawFile {
                 code: os_error_code(&error),
             })?;
         let len = usize::try_from(metadata.len()).map_err(|_| IoError::ReadBufferTooLarge)?;
-        let source_id = ModuleSourceId::file(metadata.dev(), metadata.ino() as u128);
+        let source_id = ModuleSourceId::file(metadata.dev(), metadata.ino());
         Ok((len, source_id))
     }
 

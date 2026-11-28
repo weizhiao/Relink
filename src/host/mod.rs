@@ -20,6 +20,7 @@
 
 mod error;
 mod import;
+mod memory;
 mod native;
 mod tls;
 

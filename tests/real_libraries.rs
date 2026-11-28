@@ -49,6 +49,34 @@ fn zlib_checksum() {
     });
 }
 
+#[test]
+fn host_zlib_memory() -> elf_loader::Result<()> {
+    use elf_loader::{
+        AddressSpaceId, Domain, LinkContext, host, linker::GraphModule, memory::VmAddr,
+        tls::DefaultTlsResolver,
+    };
+
+    let path = libraries::root_path(&libraries::LibraryCache::new(false), "libz.so.1");
+    let path = Path::new(path.as_os_str().as_bytes());
+    let domain = Domain::native(AddressSpaceId::PROCESS).with_tls(DefaultTlsResolver::new())?;
+    let zlib = unsafe { host::open(&domain, path, "zlib") }?;
+    let mut context = LinkContext::new(domain);
+    let leases = context.insert_batch([GraphModule::new("zlib", zlib)])?;
+    let id = leases[0].id();
+    let module = context.module(id)?;
+    let version =
+        unsafe { module.get::<unsafe extern "C" fn() -> *const c_char>("zlibVersion") }?.unwrap();
+    let string = unsafe { std::ffi::CStr::from_ptr(version()) };
+    let entry = VmAddr::from_ptr(version.into_raw());
+    assert_eq!(context.address_at(entry).unwrap().owner, id);
+
+    let addr = VmAddr::from_ptr(string.as_ptr());
+    let mut bytes = vec![0; string.to_bytes_with_nul().len()];
+    unsafe { module.memory().read_bytes(addr, &mut bytes)? };
+    assert_eq!(bytes, string.to_bytes_with_nul());
+    Ok(())
+}
+
 fn parse_xml(lib: &(impl Symbols + ?Sized), xml: &str) -> c_int {
     // Use one Expat instance for the parser's entire lifetime.
     unsafe {

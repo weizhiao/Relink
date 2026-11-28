@@ -1,5 +1,5 @@
 //! Construct a synthetic module from a native library and its ELF export metadata.
-use super::{error::metadata, native::NativeLibrary, tls::HostTls};
+use super::{error::metadata, memory::HostMemory, native::NativeLibrary, tls::HostTls};
 use crate::{
     AddressSpaceId, ByteRepr, Domain, Loader, Result,
     arch::NativeArch,
@@ -8,13 +8,17 @@ use crate::{
         abi, parse_dynamic_entries,
         version::{VerDef, VerDefAux},
     },
-    image::{ModuleHandle, ModuleSearch, SearchPathPool, SyntheticModule, SyntheticSymbol},
-    input::{ElfFile, ElfReader, ElfReaderExt, ModulePath, Path},
+    image::{
+        ModuleHandle, ModuleSearch, SearchPathPool, SymbolMap, SyntheticModule, SyntheticSymbol,
+    },
+    input::{ElfFile, ElfReader, ElfReaderExt, ModulePath, ModuleSourceId, Path},
     sync::Arc,
     tls::{DefaultTlsResolver, TlsInfo},
 };
 use alloc::{collections::BTreeMap, ffi::CString, string::String, vec::Vec};
 use core::{ffi::CStr, mem::size_of};
+
+const HOST_NAMESPACE: u64 = u64::from_be_bytes(*b"host.dso");
 
 struct ExportVersion {
     name: CString,
@@ -24,6 +28,8 @@ struct ExportVersion {
 /// Opens a native library and imports its exports into `domain` under `name`.
 ///
 /// Uses `RTLD_NOW | RTLD_LOCAL`; the returned module retains the native handle.
+/// Its memory view covers the native library's `PT_LOAD` segments, including BSS.
+/// Reopening the same native mapping yields the same source identity.
 /// glibc manages initialization, finalization, and TLS storage. Imported addresses
 /// refer to the current process and must be interpreted accordingly by `domain`.
 /// Static TLS offsets are not imported, so initial-exec relocations against these
@@ -74,7 +80,19 @@ pub unsafe fn open(
     )?;
 
     let library = Arc::new(unsafe { NativeLibrary::open(path) }?);
-    let mut module = SyntheticModule::empty(domain, name).with_data(library.clone());
+    let mut exports = SymbolMap::empty();
+    for (index, symbol) in symbols.into_iter().enumerate().skip(1) {
+        if !is_export(&symbol) {
+            continue;
+        }
+        let version_id = version_ids.as_ref().map(|ids| ids[index]);
+        let version = export_version(version_id, &definitions)?;
+        let name = read_string(&strings, symbol.st_name())?;
+        exports.insert(import_symbol(symbol, name, version, &library)?);
+    }
+
+    let source = ModuleSourceId::opaque(HOST_NAMESPACE, library.handle().addr() as u64);
+    let mut module = SyntheticModule::from_exports(domain, name, source, exports);
     if let Some(header) = headers
         .iter()
         .find(|header| header.program_type() == ElfProgramType::TLS)
@@ -89,16 +107,9 @@ pub unsafe fn open(
         }?;
         module = module.with_tls(registration)?;
     }
-    for (index, symbol) in symbols.into_iter().enumerate().skip(1) {
-        if !is_export(&symbol) {
-            continue;
-        }
-        let version_id = version_ids.as_ref().map(|ids| ids[index]);
-        let version = export_version(version_id, &definitions)?;
-        let name = read_string(&strings, symbol.st_name())?;
-        module.insert(import_symbol(symbol, name, version, &library)?);
-    }
-    Ok(module.into())
+    Ok(module
+        .with_memory(HostMemory::new(library, &headers)?)
+        .into())
 }
 
 /// Reads search metadata for the current process's main executable.
