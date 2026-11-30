@@ -41,27 +41,27 @@ pub(crate) struct VerDefAux {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct VerNeed {
+pub(crate) struct VerNeed {
     vn_version: u16,
-    vn_cnt: u16,
+    pub(crate) vn_cnt: u16,
     vn_file: u32,
-    vn_aux: u32,
-    vn_next: u32,
+    pub(crate) vn_aux: u32,
+    pub(crate) vn_next: u32,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct VerNeedAux {
+pub(crate) struct VerNeedAux {
     vna_hash: u32,
     vna_flags: u16,
     vna_other: u16,
-    vna_name: u32,
-    vna_next: u32,
+    pub(crate) vna_name: u32,
+    pub(crate) vna_next: u32,
 }
 
 impl VerNeedAux {
     #[inline]
-    fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         (self.vna_other & abi::VER_NDX_VERSION) as usize
     }
 }
@@ -316,6 +316,10 @@ impl<'a> SymbolVersion<'a> {
         }
     }
 
+    pub(crate) const fn accepts_unversioned(&self) -> bool {
+        !self.hidden
+    }
+
     #[inline]
     pub(crate) const fn name(&self) -> &'a [u8] {
         self.name
@@ -340,7 +344,7 @@ impl<'symtab, L: ElfLayout> SymbolTableView<'symtab, L> {
 
     pub(crate) fn check_match(&self, sym_idx: usize, requirement: Option<&SymbolVersion>) -> bool {
         let Some(gnu_version) = self.version else {
-            return requirement.is_none_or(|version| !version.hidden);
+            return requirement.is_none_or(SymbolVersion::accepts_unversioned);
         };
         let Some(version_index) = gnu_version.version_ids.get(sym_idx) else {
             return false;
@@ -351,7 +355,7 @@ impl<'symtab, L: ElfLayout> SymbolTableView<'symtab, L> {
             return index <= 1 || !version_index.is_hidden();
         };
         if index <= 1 {
-            return !requirement.hidden;
+            return requirement.accepts_unversioned();
         }
 
         gnu_version.version(index).is_some_and(|definition| {

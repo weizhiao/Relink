@@ -13,7 +13,6 @@ use core::{
 pub struct ElfSegments<R: RegionAccess = HostRegion> {
     base: VmAddr,
     region: MappedRegion<R>,
-    range: Range<VmAddr>,
 }
 
 impl<R: RegionAccess> Debug for ElfSegments<R> {
@@ -24,13 +23,14 @@ impl<R: RegionAccess> Debug for ElfSegments<R> {
 
 impl<R: RegionAccess> Display for ElfSegments<R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let range = self.range();
         write!(
             f,
             "base: {}, range: {}..{} (+{} len 0x{:x})",
             self.base,
-            self.range.start,
-            self.range.end,
-            self.range.start.wrapping_offset_from(self.base),
+            range.start,
+            range.end,
+            range.start.wrapping_offset_from(self.base),
             self.region.len()
         )
     }
@@ -39,15 +39,16 @@ impl<R: RegionAccess> Display for ElfSegments<R> {
 impl<R: RegionAccess> ElfSegments<R> {
     #[inline]
     pub(crate) fn contains_range(&self, addr: VmAddr, len: usize) -> bool {
-        self.range.start <= addr
+        let range = self.range();
+        range.start <= addr
             && addr
                 .checked_add(VmOffset::new(len))
-                .is_some_and(|end| end <= self.range.end)
+                .is_some_and(|end| end <= range.end)
     }
 
     #[inline]
     fn region_offset(&self, addr: VmAddr) -> usize {
-        addr.wrapping_offset_from(self.range.start).get()
+        addr.wrapping_offset_from(self.region.addr()).get()
     }
 
     /// Describes a contiguous mapped region and the load base used for ELF offsets.
@@ -58,26 +59,24 @@ impl<R: RegionAccess> ElfSegments<R> {
             start.wrapping_offset_from(base).checked_add(len).is_some(),
             "ELF mapped range overflowed"
         );
-        let end = start
-            .checked_add(VmOffset::new(len))
-            .expect("ELF mapped address range overflowed");
-        Self {
-            base,
-            region,
-            range: start..end,
-        }
+        assert!(
+            start.checked_add(VmOffset::new(len)).is_some(),
+            "ELF mapped address range overflowed"
+        );
+        Self { base, region }
     }
 
     /// Returns whether the mapping contains `addr`.
     #[inline]
     pub fn contains_addr(&self, addr: VmAddr) -> bool {
-        self.range.contains(&addr)
+        self.range().contains(&addr)
     }
 
     /// Returns the half-open range of runtime addresses covered by this mapping.
     #[inline]
-    pub const fn range(&self) -> Range<VmAddr> {
-        self.range.start..self.range.end
+    pub fn range(&self) -> Range<VmAddr> {
+        let start = self.region.addr();
+        start..start + VmOffset::new(self.region.len())
     }
 
     /// Borrows typed entries at an ELF virtual offset relative to the load base.
@@ -111,7 +110,7 @@ impl<R: RegionAccess> ElfSegments<R> {
 
         let addr = self.base + offset;
         let remaining = self
-            .range
+            .range()
             .end
             .checked_offset_from(addr)
             .ok_or(MmapError::InvalidMappedRegionRange)?
@@ -148,8 +147,9 @@ impl<R: RegionAccess> ImageMemory for ElfSegments<R> {
     }
 
     fn visit_ranges(&self, visit: &mut dyn FnMut(Range<VmAddr>)) {
-        if !self.range.is_empty() {
-            visit(self.range());
+        let range = self.range();
+        if !range.is_empty() {
+            visit(range);
         }
     }
 

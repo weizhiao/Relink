@@ -149,7 +149,7 @@
 //!   [`Relocator::new`] remains eager until a binder is configured.
 //! - `object`: enables `LoaderRun::load_object` and relocatable object (`ET_REL`) loading.
 //! - `version`: enables version-aware `get_version` symbol lookups.
-//! - `std`: enables standard-library integration and host-library imports on Linux/glibc.
+//! - `std`: enables standard-library integration and host-library imports on Linux with glibc or musl.
 //! - `log`, `portable-atomic`, and `use-syscall`: optional integrations for diagnostics and
 //!   specialized targets.
 //!
@@ -215,7 +215,11 @@ pub mod elf;
 mod entity;
 pub mod error;
 mod hint;
-#[cfg(all(feature = "std", target_os = "linux", target_env = "gnu"))]
+#[cfg(all(
+    feature = "std",
+    target_os = "linux",
+    any(target_env = "gnu", target_env = "musl")
+))]
 pub mod host;
 pub mod image;
 pub mod input;

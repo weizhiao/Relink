@@ -56,10 +56,10 @@ impl ImageMemory for UnmappedImageMemory {
 /// Owns its symbol metadata without loading an ELF image.
 pub struct SyntheticModule<Arch: RelocationArch = NativeArch, D = (), R = ()> {
     state: ModuleState,
-    name: String,
+    name: Box<[u8]>,
     memory: Box<dyn ImageMemory>,
     tls: Option<TlsRegistration>,
-    executor: Arc<dyn CodeExecutor<Arch>>,
+    pub(crate) executor: Arc<dyn CodeExecutor<Arch>>,
     resolve_hook: R,
     user_data: D,
     exports: ExportTable<Arch::Layout>,
@@ -102,7 +102,7 @@ impl<Arch: RelocationArch> SyntheticModule<Arch> {
     {
         Self::from_exports(
             domain,
-            name,
+            name.into().into_bytes().into_boxed_slice(),
             ModuleSourceId::fresh(),
             SymbolMap::new(symbols),
         )
@@ -110,13 +110,13 @@ impl<Arch: RelocationArch> SyntheticModule<Arch> {
 
     pub(crate) fn from_exports<Tls: TlsResolver<Arch>>(
         domain: &Domain<Arch, Tls>,
-        name: impl Into<String>,
+        name: Box<[u8]>,
         source: ModuleSourceId,
         exports: SymbolMap<Arch::Layout>,
     ) -> Self {
         Self {
             state: ModuleState::new(source, domain.id()),
-            name: name.into(),
+            name,
             memory: Box::new(UnmappedImageMemory),
             tls: None,
             executor: domain.shared_executor(),
@@ -243,7 +243,7 @@ where
 {
     #[inline]
     fn name(&self) -> &[u8] {
-        self.name.as_bytes()
+        &self.name
     }
 
     #[inline]
@@ -266,7 +266,7 @@ where
                     .module()
                     .resolve(
                         self.executor.as_ref(),
-                        CodeContext::new(self.name.as_bytes(), self.memory.as_ref()),
+                        CodeContext::new(&self.name, self.memory.as_ref()),
                         symbol.st_value(),
                     );
             }

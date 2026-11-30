@@ -282,7 +282,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
 
     /// Returns the half-open range of runtime addresses covered by the ELF mapping.
     #[inline]
-    pub const fn mapped_range(&self) -> Range<VmAddr> {
+    pub fn mapped_range(&self) -> Range<VmAddr> {
         self.segments.range()
     }
 

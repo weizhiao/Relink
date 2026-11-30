@@ -218,7 +218,7 @@ enum ExportStorage<L: ElfLayout> {
 /// [`ExportTable`] to expose the symbols from a module.
 pub struct SymbolMap<L: ElfLayout = NativeElfLayout> {
     names: Vec<SymbolName>,
-    symbols: Vec<ElfSymbol<L>>,
+    pub(crate) symbols: Vec<ElfSymbol<L>>,
     index: HashTable<IndexedName>,
     match_versions: bool,
 }
@@ -257,7 +257,7 @@ impl<L: ElfLayout> ExportTable<L> {
     }
 
     #[inline]
-    pub(super) fn symbols(&self) -> &SymbolMap<L> {
+    pub(crate) fn symbols(&self) -> &SymbolMap<L> {
         match &self.storage {
             ExportStorage::Symbols(symbols) => symbols,
             #[cfg(feature = "object")]
@@ -476,11 +476,19 @@ impl<L: ElfLayout> SymbolMap<L> {
                 entry.name.as_bytes() == lookup.name()
             })?
             .symbols;
-        let idx = match lookup.version_name() {
+        let idx = match lookup.version() {
             Some(version) if self.match_versions => entry
                 .versions
                 .iter()
-                .find_map(|(name, index)| (name == version).then_some(*index))?,
+                .find_map(|(name, index)| (name == version.name()).then_some(*index))
+                .or_else(|| {
+                    let default = entry.default?;
+                    // A versioned relocation can bind to an unversioned interposer.
+                    // An explicit version lookup always requires an exact definition.
+                    (version.accepts_unversioned()
+                        && !entry.versions.iter().any(|(_, i)| *i == default))
+                    .then_some(default)
+                })?,
             _ => entry.default?,
         };
         Some(&self.symbols[idx])

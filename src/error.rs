@@ -1065,7 +1065,11 @@ pub struct DomainMismatchError {
 /// ELF file loading, parsing, and relocation operations.
 pub enum Error {
     /// An error occurred while importing a native host library.
-    #[cfg(all(feature = "std", target_os = "linux", target_env = "gnu"))]
+    #[cfg(all(
+        feature = "std",
+        target_os = "linux",
+        any(target_env = "gnu", target_env = "musl")
+    ))]
     Host(Box<crate::host::HostError>),
 
     /// Modules from incompatible runtime domains were combined.
@@ -1223,7 +1227,11 @@ impl Display for Error {
                 "runtime domain {} cannot be linked into runtime domain {}",
                 err.actual, err.expected
             ),
-            #[cfg(all(feature = "std", target_os = "linux", target_env = "gnu"))]
+            #[cfg(all(
+                feature = "std",
+                target_os = "linux",
+                any(target_env = "gnu", target_env = "musl")
+            ))]
             Self::Host(err) => write!(f, "Host library error: {err}"),
             Self::Io(err) => write!(f, "I/O error: {err}"),
             Self::Mmap(err) => write!(f, "Memory mapping error: {err}"),
@@ -1246,7 +1254,11 @@ impl core::error::Error for Error {
     #[inline]
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
-            #[cfg(all(feature = "std", target_os = "linux", target_env = "gnu"))]
+            #[cfg(all(
+                feature = "std",
+                target_os = "linux",
+                any(target_env = "gnu", target_env = "musl")
+            ))]
             Self::Host(error) => Some(error.as_ref()),
             Self::Custom(error) => core::error::Error::source(error),
             _ => None,

@@ -49,8 +49,35 @@ fn zlib_checksum() {
     });
 }
 
+#[cfg(not(target_feature = "crt-static"))]
 #[test]
-fn host_zlib_memory() -> elf_loader::Result<()> {
+fn host_interpreter() -> elf_loader::Result<()> {
+    use elf_loader::{
+        AddressSpaceId, Domain, Loader, host::HostApi, image::SymbolLookup, memory::VmAddr,
+        tls::DefaultTlsResolver,
+    };
+
+    let domain = Domain::native(AddressSpaceId::PROCESS).with_tls(DefaultTlsResolver::new())?;
+    let exe = Loader::new()
+        .run(domain.clone())
+        .scan(Path::new("/proc/self/exe"))?;
+    let path = Path::new(exe.interp().unwrap());
+    let interpreter = unsafe { HostApi::default().open(&domain, path, path.file_name()) }?;
+    let name = c"_dl_allocate_tls";
+    let version = c"GLIBC_PRIVATE";
+    let mut lookup = SymbolLookup::with_version(name.to_bytes(), version.to_bytes());
+    let symbol = interpreter.exports().lookup(&mut lookup).unwrap();
+    let native = unsafe { libc::dlvsym(libc::RTLD_DEFAULT, name.as_ptr(), version.as_ptr()) };
+    assert!(!native.is_null());
+    assert_eq!(
+        interpreter.resolve_symbol(symbol)?,
+        VmAddr::from_ptr(native)
+    );
+    Ok(())
+}
+
+#[test]
+fn host_zlib() -> elf_loader::Result<()> {
     use elf_loader::{
         AddressSpaceId, Domain, LinkContext, host, linker::GraphModule, memory::VmAddr,
         tls::DefaultTlsResolver,
@@ -59,18 +86,37 @@ fn host_zlib_memory() -> elf_loader::Result<()> {
     let path = libraries::root_path(&libraries::LibraryCache::new(false), "libz.so.1");
     let path = Path::new(path.as_os_str().as_bytes());
     let domain = Domain::native(AddressSpaceId::PROCESS).with_tls(DefaultTlsResolver::new())?;
-    let zlib = unsafe { host::open(&domain, path, "zlib") }?;
+    let api = host::HostApi::default();
+    let zlib = unsafe { api.open(&domain, path, "zlib") }?;
+    {
+        let reopened = unsafe { api.open(&domain, path, "zlib") }?;
+        assert!(ptr::eq(zlib.phdrs(), reopened.phdrs()));
+    }
+    assert_eq!(zlib.search().path().as_path(), path);
+    assert!(zlib.needed_libs().any(|name| name == b"libc.so.6"));
+    assert!(!zlib.phdrs().is_empty());
     let mut context = LinkContext::new(domain);
     let leases = context.insert_batch([GraphModule::new("zlib", zlib)])?;
     let id = leases[0].id();
     let module = context.module(id)?;
+    assert_eq!(module.search().unwrap().soname(), Some(&b"libz.so.1"[..]));
     let version =
         unsafe { module.get::<unsafe extern "C" fn() -> *const c_char>("zlibVersion") }?.unwrap();
     let string = unsafe { std::ffi::CStr::from_ptr(version()) };
     let entry = VmAddr::from_ptr(version.into_raw());
-    assert_eq!(context.address_at(entry).unwrap().owner, id);
+    let found = context.address_at(entry).unwrap();
+    assert_eq!(found.owner, id);
 
+    // zlibVersion and its version string occupy different load segments of the same SO.
     let addr = VmAddr::from_ptr(string.as_ptr());
+    assert!(found.range.contains(&addr));
+    let span = found.range;
+    assert!(
+        module
+            .memory()
+            .host_ptr_range(span.start, span.end.wrapping_offset_from(span.start).get())
+            .is_some()
+    );
     let mut bytes = vec![0; string.to_bytes_with_nul().len()];
     unsafe { module.memory().read_bytes(addr, &mut bytes)? };
     assert_eq!(bytes, string.to_bytes_with_nul());

@@ -1,4 +1,8 @@
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    not(target_feature = "crt-static")
+))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use elf_loader::{
         AddressSpaceId, Domain, LinkContext, Linker, Loader, host,
@@ -30,14 +34,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let libc_path = library_path(&cache, "libc.so.6")?;
     let domain = Domain::native(AddressSpaceId::PROCESS).with_tls(DefaultTlsResolver::new())?;
+    let api = host::HostApi::default();
+    // SAFETY: this dynamically linked executable uses the process's native loader.
+    let main = unsafe { api.open_main(&domain) }?;
     // SAFETY: the cache candidate matches the native target and is the installed libc.
-    let libc = unsafe { host::open(&domain, libc_path, "libc.so.6") }?;
+    let libc = unsafe { api.open(&domain, libc_path, "libc.so.6") }?;
     let mut context = LinkContext::new(domain);
     context.insert_batch([GraphModule::new("libc.so.6", libc)])?;
 
     // Relink loads zlib and uses the imported host libc to satisfy its dependency.
-    let main_search = host::main_search()?;
-    let resolver = SearchPathResolver::with_config(&main_search, SearchConfig::new().cache(cache));
+    let resolver = SearchPathResolver::with_config(main.search(), SearchConfig::new().cache(cache));
     let loaded = Linker::new()
         .with_resolver(resolver)
         .run()
@@ -59,7 +65,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+#[cfg(not(all(
+    target_os = "linux",
+    target_env = "gnu",
+    not(target_feature = "crt-static")
+)))]
 fn main() {
-    eprintln!("This example requires Linux/glibc.");
+    eprintln!("This example requires dynamically linked Linux/glibc.");
 }

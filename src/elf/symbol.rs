@@ -628,20 +628,6 @@ impl<'symbol> SymbolLookup<'symbol> {
         self.info.name()
     }
 
-    /// Returns the requested GNU symbol version, when versioned lookup is
-    /// enabled and the request carries one.
-    #[inline]
-    pub(crate) fn version_name(&self) -> Option<&[u8]> {
-        #[cfg(feature = "version")]
-        {
-            self.info.version().map(|version| version.name())
-        }
-        #[cfg(not(feature = "version"))]
-        {
-            None
-        }
-    }
-
     #[inline]
     pub(crate) fn gnu_hash(&mut self) -> u32 {
         if let Some(hash) = self.precompute.gnuhash {
@@ -671,9 +657,15 @@ impl<'symbol> SymbolLookup<'symbol> {
     }
 
     #[inline]
-    #[cfg(feature = "version")]
     pub(crate) fn version(&self) -> Option<&super::version::SymbolVersion<'symbol>> {
-        self.info.version()
+        #[cfg(feature = "version")]
+        {
+            self.info.version()
+        }
+        #[cfg(not(feature = "version"))]
+        {
+            None
+        }
     }
 }
 

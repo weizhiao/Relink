@@ -37,7 +37,11 @@ pub(crate) fn gnu_hash(name: &[u8]) -> u32 {
     hash
 }
 
-#[cfg(all(feature = "std", target_os = "linux", target_env = "gnu"))]
+#[cfg(all(
+    feature = "std",
+    target_os = "linux",
+    any(target_env = "gnu", target_env = "musl")
+))]
 pub(crate) use gnu::ElfGnuHeader;
 mod gnu;
 mod sysv;

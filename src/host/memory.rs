@@ -1,44 +1,33 @@
-use super::native::NativeLibrary;
+//! Address span of a native library, including gaps between load segments.
 use crate::{
     MmapError, Result,
     elf::{ElfPhdr, ElfProgramType},
     memory::{ImageMemory, VmAddr, VmOffset},
-    sync::Arc,
 };
-use alloc::vec::Vec;
 use core::{ops::Range, ptr::NonNull};
 
 pub(super) struct HostMemory {
-    _library: Arc<NativeLibrary>,
     base: VmAddr,
-    ranges: Vec<Range<VmAddr>>,
+    range: Range<VmAddr>,
 }
 
 impl HostMemory {
-    pub(super) fn new(library: Arc<NativeLibrary>, headers: &[ElfPhdr]) -> Result<Self> {
-        let base = library.load_bias()?;
-        let mut ranges: Vec<Range<VmAddr>> = Vec::new();
-        // ELF orders PT_LOAD by virtual address. Merge contiguous coverage and keep holes.
-        for header in headers {
-            if header.program_type() != ElfProgramType::LOAD || header.p_memsz() == 0 {
-                continue;
-            }
-            let start = base + header.p_vaddr();
-            let end = start
-                .checked_add(VmOffset::new(header.p_memsz()))
-                .ok_or(MmapError::InvalidMappedRegionRange)?;
-            if let Some(previous) = ranges.last_mut()
-                && start <= previous.end
-            {
-                previous.end = previous.end.max(end);
-            } else {
-                ranges.push(start..end);
+    pub(super) fn new(base: VmAddr, phdrs: &[ElfPhdr]) -> Result<Self> {
+        let mut start = VmAddr::new(usize::MAX);
+        let mut end = VmAddr::null();
+        for header in phdrs {
+            if header.program_type() == ElfProgramType::LOAD && header.p_memsz() != 0 {
+                let addr = base + header.p_vaddr();
+                let limit = addr
+                    .checked_add(VmOffset::new(header.p_memsz()))
+                    .ok_or(MmapError::InvalidMappedRegionRange)?;
+                start = start.min(addr);
+                end = end.max(limit);
             }
         }
         Ok(Self {
-            _library: library,
             base,
-            ranges,
+            range: start..end,
         })
     }
 }
@@ -49,14 +38,16 @@ impl ImageMemory for HostMemory {
     }
 
     fn visit_ranges(&self, visit: &mut dyn FnMut(Range<VmAddr>)) {
-        self.ranges.iter().cloned().for_each(visit);
+        if !self.range.is_empty() {
+            visit(self.range.clone());
+        }
     }
 
     fn host_ptr_range(&self, addr: VmAddr, len: usize) -> Option<NonNull<u8>> {
         let end = addr.checked_add(VmOffset::new(len.max(1)))?;
-        self.ranges
-            .iter()
-            .find(|range| range.start <= addr && end <= range.end)?;
+        if addr < self.range.start || end > self.range.end {
+            return None;
+        }
         NonNull::new(addr.as_mut_ptr())
     }
 

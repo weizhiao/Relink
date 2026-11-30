@@ -1,8 +1,10 @@
-//! Import libraries managed by the Linux/glibc loader into a Relink scope.
+//! Import libraries managed by the native Linux loader into a Relink scope.
 //!
-//! Available with `std` on Linux GNU targets. Imports
+//! Available with `std` on Linux with glibc or dynamically linked musl. Imports
 //! retain the native handle and expose global/weak function, object and TLS
-//! exports, including GNU symbol versions. IFUNCs are resolved by glibc.
+//! exports. Both hosts preserve default and non-default GNU symbol versions.
+//! Programs that interpose libdl can use [`HostApi::discover`] during startup to find
+//! the original entry points before calling [`HostApi::open`].
 //! Libraries are opened locally and are never added to a Relink scope implicitly.
 //!
 //! ```no_run
@@ -12,17 +14,20 @@
 //! # fn main() -> Result<()> {
 //! let domain = Domain::native(AddressSpaceId::PROCESS)
 //!     .with_tls(DefaultTlsResolver::new())?;
-//! let module = unsafe { host::open(&domain, "/path/to/libhost.so", "libhost.so")? };
+//! let module = unsafe { host::HostApi::default().open(&domain, "/path/to/libhost.so", "libhost.so")? };
 //! // Pass `module` to RelocatorRun::with_modules or insert it in a LinkContext.
 //! # Ok(())
 //! # }
 //! ```
 
+mod api;
+mod elf;
 mod error;
-mod import;
 mod memory;
+mod module;
 mod native;
 mod tls;
 
+pub use api::HostApi;
 pub use error::HostError;
-pub use import::{main_search, open};
+pub use module::HostModule;

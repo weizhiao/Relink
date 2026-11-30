@@ -6,6 +6,7 @@ use super::VmAddr;
 
 /// Memory access backend for a mapped VM range.
 ///
+/// The region's base address and length remain fixed for its lifetime.
 /// The loader reads mapped bytes through [`Self::borrow_bytes`] and applies
 /// relocation writes through [`Self::write_bytes`].
 /// Reading requires initialized, readable bytes without concurrent writes.
@@ -64,14 +65,15 @@ pub trait ImageMemory: Send + Sync {
     /// Returns the load base used by this image.
     fn base(&self) -> VmAddr;
 
-    /// Enumerates the mapped intervals owned by this image, excluding holes.
+    /// Enumerates address intervals owned by this image. An ELF image can report a
+    /// single interval spanning gaps between its load segments.
     ///
     /// Empty images invoke no callbacks. Indexed mappings must remain unchanged
     /// until deregistration; changes require removing and registering the image again.
     fn visit_ranges(&self, visit: &mut dyn FnMut(Range<VmAddr>));
 
-    /// Translates a mapped address and byte length into a host-accessible pointer.
-    /// Returns `None` when the requested range is outside the host-accessible mapping.
+    /// Translates an image address range into a host pointer when available.
+    /// Dereferencing the pointer requires valid memory with the appropriate page permissions.
     fn host_ptr_range(&self, addr: VmAddr, len: usize) -> Option<NonNull<u8>>;
 
     /// Reads bytes from an image VM address.

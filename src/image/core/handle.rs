@@ -2,21 +2,13 @@ use super::{ElfModule, defs::LazyLookup};
 use crate::{
     Result,
     arch::NativeArch,
-    elf::{ElfDyn, ElfDynamic, ElfPhdr, ElfPhdrs, SymbolTable},
-    image::{
-        CoreRuntime, DynamicInfo, ExportTable, GlobalScope, LocalScope, Module, ModuleHandle,
-        ModuleSearch, ModuleState,
-    },
-    input::{ModulePath, ModuleSourceId},
-    memory::{HostRegion, MappedView, RegionAccess, VmAddr},
+    image::{GlobalScope, LocalScope, Module, ModuleHandle},
+    memory::{HostRegion, RegionAccess},
     relocation::{LookupOrder, RelocationArch, SymbolRegistry},
-    runtime::Domain,
-    segment::ElfSegments,
-    sync::{Arc, OnceCell, Weak, arc_downgrade_unsize, arc_unsize},
-    tls::{ImageTlsState, TlsResolver},
+    sync::{Arc, Weak, arc_downgrade_unsize, arc_unsize},
+    tls::TlsResolver,
 };
-use alloc::{boxed::Box, vec::Vec};
-use core::{fmt::Debug, ops::Deref, ptr::NonNull};
+use core::{fmt::Debug, ops::Deref};
 
 /// A non-owning reference to an [`ElfCore`].
 ///
@@ -187,69 +179,6 @@ impl<
     #[inline]
     fn from(core: &ElfCore<D, Arch, R, Tls>) -> Self {
         core.module_handle()
-    }
-}
-
-impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
-    ElfCore<D, Arch, R, Tls>
-{
-    /// Creates an `ElfCore` from raw components.
-    ///
-    /// # Safety
-    ///
-    /// The caller must ensure these arguments describe a valid loaded dynamic ELF
-    /// image and that all borrowed mapped views remain valid for the core's
-    /// lifetime.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) unsafe fn from_raw(
-        path: ModulePath,
-        source_id: ModuleSourceId,
-        dynamic_entries: MappedView<ElfDyn<Arch::Layout>>,
-        dynamic_addr: VmAddr,
-        phdrs: Vec<ElfPhdr<Arch::Layout>>,
-        eh_frame_hdr: Option<NonNull<u8>>,
-        segments: ElfSegments<R>,
-        tls: ImageTlsState,
-        domain: Domain<Arch, Tls>,
-        user_data: D,
-    ) -> Result<Self> {
-        let dynamic = ElfDynamic::<Arch>::new(dynamic_entries, dynamic_addr, &segments)?;
-        let symtab = SymbolTable::from_dynamic(&dynamic, &segments)?;
-        let needed_libs = dynamic
-            .needed_libs
-            .iter()
-            .map(|needed| symtab.strtab().get_cstr(needed.get()).to_bytes())
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-        let soname = dynamic
-            .soname_off
-            .map(|soname_off| symtab.strtab().get_cstr(soname_off.get()).to_bytes());
-        let rpath = dynamic
-            .rpath_off
-            .map(|rpath_off| symtab.strtab().get_cstr(rpath_off).to_bytes());
-        let runpath = dynamic
-            .runpath_off
-            .map(|runpath_off| symtab.strtab().get_cstr(runpath_off).to_bytes());
-        let search = ModuleSearch::from_dynamic(path, soname, runpath, rpath);
-        let inner = Arc::new_cyclic(|owner| ElfModule {
-            runtime: CoreRuntime::new(owner, dynamic.pltrel),
-            search,
-            state: ModuleState::initialized(source_id, domain.id()),
-            lifecycle: OnceCell::new(),
-            exports: ExportTable::from_elf(symtab),
-            dynamic_info: Some(Box::new(DynamicInfo::<Arch> {
-                eh_frame_hdr,
-                phdrs: ElfPhdrs::Vec(phdrs),
-                needed_libs,
-                symbolic: dynamic.symbolic,
-            })),
-            lazy_lookup: OnceCell::new(),
-            tls,
-            domain,
-            segments,
-            user_data,
-        });
-        Ok(Self { inner })
     }
 }
 

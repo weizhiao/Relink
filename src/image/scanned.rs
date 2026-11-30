@@ -13,7 +13,7 @@ use crate::{
     relocation::RelocationArch,
 };
 use alloc::{boxed::Box, vec::Vec};
-use core::{ffi::CStr, fmt, mem::size_of, num::NonZeroUsize, ops::Range};
+use core::{ffi::CStr, fmt, num::NonZeroUsize, ops::Range};
 
 fn string_range(bytes: &[u8], offset: usize) -> Option<Range<usize>> {
     let string = CStr::from_bytes_until_nul(bytes.get(offset..)?).ok()?;
@@ -30,38 +30,32 @@ struct DynamicScanParts {
 
 impl DynamicScanParts {
     fn new<L: ElfLayout>(object: &dyn ElfReader, phdrs: &[ElfPhdr<L>]) -> Result<Self> {
-        let dynamic_phdr = phdrs
+        let dynamic = phdrs
             .iter()
-            .find(|phdr| phdr.program_type() == ElfProgramType::DYNAMIC)
+            .find(|header| header.program_type() == ElfProgramType::DYNAMIC)
             .ok_or(ParsePhdrError::MissingDynamicSection)?;
-        let dynamic_entry_size = size_of::<ElfDyn<L>>();
-        if dynamic_phdr.p_filesz() % dynamic_entry_size != 0 {
-            return Err(ParseDynamicError::InvalidDynamicTableSize {
-                size: dynamic_phdr.p_filesz(),
-                entry_size: dynamic_entry_size,
-            }
-            .into());
+        let size = dynamic.p_filesz();
+        let entry_size = size_of::<ElfDyn<L>>();
+        if size % entry_size != 0 {
+            return Err(ParseDynamicError::InvalidDynamicTableSize { size, entry_size }.into());
         }
-
-        let dyns = object.read_to_vec::<ElfDyn<L>>(
-            dynamic_phdr.p_offset(),
-            dynamic_phdr.p_filesz() / dynamic_entry_size,
-        )?;
+        let entries = object.read_to_vec::<ElfDyn<L>>(dynamic.p_offset(), size / entry_size)?;
         let parsed = parse_dynamic_entries(
-            dyns.into_iter()
-                .map(|dynamic| (dynamic.tag(), dynamic.value())),
+            entries
+                .into_iter()
+                .map(|entry| (entry.tag(), entry.value())),
         );
 
         let strtab_vaddr =
             NonZeroUsize::new(parsed.strtab_off).ok_or(ParseDynamicError::AddressOverflow)?;
-        let strtab_file_off = vaddr_to_file_offset(strtab_vaddr.get(), phdrs)?;
         let strtab_size = parsed
             .strtab_size
             .ok_or(ParseDynamicError::MissingRequiredTag {
                 tag: ElfDynamicTag::STRSZ,
             })?
             .get();
-        let strtab = object.read_to_vec(strtab_file_off, strtab_size)?;
+        let offset = vaddr_to_file_offset(phdrs, strtab_vaddr.get(), strtab_size)?;
+        let strtab = object.read_to_vec::<u8>(offset, strtab_size)?;
 
         let string = |offset| {
             string_range(&strtab, offset).ok_or_else(|| {
@@ -91,6 +85,37 @@ impl DynamicScanParts {
             runpath,
         })
     }
+}
+
+/// Finds the file offset of a virtual range backed by a single PT_LOAD segment.
+fn vaddr_to_file_offset<L: ElfLayout>(
+    phdrs: &[ElfPhdr<L>],
+    vaddr: usize,
+    len: usize,
+) -> Result<usize> {
+    let end = vaddr
+        .checked_add(len)
+        .ok_or(ParseDynamicError::AddressOverflow)?;
+    for load in phdrs
+        .iter()
+        .filter(|p| p.program_type() == ElfProgramType::LOAD)
+    {
+        let start = load.p_vaddr().get();
+        let file_backed_end = start
+            .checked_add(load.p_filesz())
+            .ok_or(ParseDynamicError::AddressOverflow)?;
+        if start <= vaddr && end <= file_backed_end {
+            let offset = load
+                .p_offset()
+                .checked_add(vaddr - start)
+                .ok_or(ParseDynamicError::AddressOverflow)?;
+            offset
+                .checked_add(len)
+                .ok_or(ParseDynamicError::AddressOverflow)?;
+            return Ok(offset);
+        }
+    }
+    Err(ParsePhdrError::malformed("virtual range is outside file-backed PT_LOAD segments").into())
 }
 
 struct SectionTable<L: ElfLayout = NativeElfLayout> {
@@ -633,24 +658,4 @@ fn read_interp<L: ElfLayout>(
     let len = crate::elf::parse_interp(&bytes)?.len();
     bytes.truncate(len);
     Ok(Some(bytes.into_boxed_slice()))
-}
-
-fn vaddr_to_file_offset<L: ElfLayout>(vaddr: usize, phdrs: &[ElfPhdr<L>]) -> Result<usize> {
-    for phdr in phdrs
-        .iter()
-        .filter(|phdr| phdr.program_type() == ElfProgramType::LOAD)
-    {
-        let seg_start = phdr.p_vaddr().get();
-        let seg_end = seg_start
-            .checked_add(phdr.p_filesz())
-            .ok_or(ParseDynamicError::AddressOverflow)?;
-        if seg_start <= vaddr && vaddr < seg_end {
-            return phdr
-                .p_offset()
-                .checked_add(vaddr - seg_start)
-                .ok_or(ParseDynamicError::AddressOverflow.into());
-        }
-    }
-
-    Err(ParsePhdrError::malformed("virtual address is not covered by a PT_LOAD segment").into())
 }

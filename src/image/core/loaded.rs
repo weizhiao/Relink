@@ -1,22 +1,18 @@
 use super::{ElfCore, Symbol};
-use crate::runtime::Domain;
 use crate::{
-    ParsePhdrError, Result,
+    Result,
     arch::NativeArch,
-    elf::{ElfDyn, ElfPhdr, ElfProgramType, ElfSymbol},
+    elf::ElfSymbol,
     image::{
         ExportTable, GlobalScope, LocalScope, Module, ModuleHandle, ModuleSearch, ModuleState,
         SymbolLookup, module::lookup_symbol,
     },
-    input::{ModulePath, ModuleSourceId},
-    memory::{HostRegion, ImageMemory, MappedRegion, MappedView, RegionAccess, VmAddr},
+    memory::{HostRegion, ImageMemory, RegionAccess, VmAddr},
     relocation::{LookupOrder, RelocationArch, SymbolRegistry},
-    segment::ElfSegments,
     sync::Arc,
-    tls::{ImageTlsState, TlsModule, TlsRegistration, TlsResolver},
+    tls::{TlsModule, TlsResolver},
 };
-use alloc::vec::Vec;
-use core::{ffi::c_void, fmt::Debug, ops::Deref};
+use core::{fmt::Debug, ops::Deref};
 
 /// A relocated ELF module that retains its lookup scope.
 /// Used for shared libraries, dynamic executables, and object files.
@@ -250,114 +246,6 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
     #[inline]
     fn deref(&self) -> &Self::Target {
         &self.core
-    }
-}
-
-impl<D: Send + Sync + 'static, Arch: RelocationArch, Tls: TlsResolver<Arch>>
-    LoadedCore<D, Arch, HostRegion, Tls>
-{
-    fn read_dynamic_view(
-        segments: &ElfSegments,
-        phdr: &ElfPhdr<Arch::Layout>,
-    ) -> Result<MappedView<ElfDyn<Arch::Layout>>> {
-        if let Ok(view) =
-            segments.read_view::<ElfDyn<Arch::Layout>>(phdr.p_vaddr(), phdr.p_filesz())
-            && !view.is_empty()
-        {
-            return Ok(view);
-        }
-
-        let addr = segments.base() + phdr.p_vaddr();
-        let byte_len = phdr.p_filesz();
-        let region =
-            unsafe { MappedRegion::local_alias_no_unmap(addr.as_mut_ptr::<c_void>(), byte_len) };
-        let view = region.read_view::<ElfDyn<Arch::Layout>>(0, byte_len)?;
-        if view.is_empty() {
-            return Err(ParsePhdrError::malformed("PT_DYNAMIC is empty").into());
-        }
-        Ok(view)
-    }
-
-    /// Wraps an existing loaded ELF mapping and takes ownership of its TLS registration.
-    /// The registration is also released if construction fails.
-    ///
-    /// Preserve the original `source_id` for file-backed images; use an opaque ID
-    /// for custom sources or [`ModuleSourceId::fresh`] for a new anonymous source.
-    ///
-    /// # Safety
-    /// Metadata and segments must describe a valid, relocated image in `domain`.
-    /// Any TLS registration must belong to that domain and refer to initialized
-    /// storage. Its provider must retain the storage and runtime. Keep the mapping
-    /// valid while derived views use it, including readable `PT_TLS` initialization
-    /// bytes for the image's lifetime. No TLS template is published by this constructor.
-    #[inline]
-    pub unsafe fn new_unchecked(
-        path: ModulePath,
-        source_id: ModuleSourceId,
-        phdrs: impl Into<Vec<ElfPhdr<Arch::Layout>>>,
-        segments: ElfSegments,
-        domain: Domain<Arch, Tls>,
-        tls: Option<TlsRegistration>,
-        user_data: D,
-    ) -> Result<Self> {
-        let base = segments.base();
-        let mut dynamic = None;
-        let mut eh_frame_hdr = None;
-        let mut tls_phdr = None;
-        let phdrs = phdrs.into();
-
-        for phdr in &phdrs {
-            match phdr.program_type() {
-                ElfProgramType::DYNAMIC => {
-                    dynamic = Some((
-                        base + phdr.p_vaddr(),
-                        Self::read_dynamic_view(&segments, phdr)?,
-                    ));
-                }
-                ElfProgramType::GNU_EH_FRAME => {
-                    eh_frame_hdr = segments
-                        .host_ptr_range(base + phdr.p_vaddr(), phdr.p_filesz())
-                        .ok_or(ParsePhdrError::malformed(
-                            "PT_GNU_EH_FRAME is not directly readable from mapped segments",
-                        ))
-                        .map(Some)?;
-                }
-                ElfProgramType::TLS => {
-                    tls_phdr = Some(phdr);
-                }
-                _ => {}
-            }
-        }
-
-        let tls = match (tls_phdr, tls) {
-            (Some(phdr), Some(registration)) => {
-                registration.module().check_domain(domain.id())?;
-                let image = if phdr.p_filesz() == 0 {
-                    MappedView::empty()
-                } else {
-                    segments.read_view::<u8>(phdr.p_vaddr(), phdr.p_filesz())?
-                };
-                ImageTlsState::owned(registration, image)
-            }
-            (None, None) => ImageTlsState::empty(),
-            _ => return Err(crate::TlsError::ModuleMismatch.into()),
-        };
-        let (dynamic_addr, dynamic) = dynamic.ok_or(ParsePhdrError::MissingDynamicSection)?;
-        let core = unsafe {
-            ElfCore::from_raw(
-                path,
-                source_id,
-                dynamic,
-                dynamic_addr,
-                phdrs,
-                eh_frame_hdr,
-                segments,
-                tls,
-                domain,
-                user_data,
-            )
-        }?;
-        Ok(unsafe { Self::from_core(core) })
     }
 }
 

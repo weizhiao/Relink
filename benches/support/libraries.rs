@@ -93,31 +93,10 @@ pub fn root_path(cache: &LibraryCache, name: &str) -> PathBuf {
     path
 }
 
-struct HostModule {
-    soname: String,
-    module: ModuleHandle,
-}
-
-impl HostModule {
-    fn load(
-        domain: &Domain<elf_loader::arch::NativeArch, DefaultTlsResolver>,
-        soname: &str,
-        path: &Path,
-    ) -> Self {
-        let module =
-            unsafe { host::open(domain, ElfPath::new(path.as_os_str().as_bytes()), soname) }
-                .unwrap();
-        Self {
-            soname: soname.to_owned(),
-            module,
-        }
-    }
-}
-
-/// One shared set of native runtimes and their synthetic export tables.
+/// Native runtimes shared by the benchmark contexts.
 pub struct HostLibraries {
     domain: Domain<elf_loader::arch::NativeArch, DefaultTlsResolver>,
-    libraries: Vec<HostModule>,
+    libraries: Vec<ModuleHandle>,
 }
 
 impl HostLibraries {
@@ -125,14 +104,15 @@ impl HostLibraries {
         let domain = Domain::native(AddressSpaceId::PROCESS)
             .with_tls(DefaultTlsResolver::new())
             .unwrap();
+        let api = host::HostApi::default();
         let libraries = HOST_RUNTIMES
             .iter()
-            .filter_map(|soname| {
-                cache.find(soname).map(|path| {
-                    let module = HostModule::load(&domain, soname, &path);
-                    cache.record_file("host", soname, &path);
-                    module
-                })
+            .filter_map(|&soname| {
+                let path = cache.find(soname)?;
+                let module =
+                    unsafe { api.open(&domain, ElfPath::new(path.as_os_str()), soname) }.unwrap();
+                cache.record_file("host", soname, &path);
+                Some(module.into())
             })
             .collect();
         Self { domain, libraries }
@@ -143,7 +123,7 @@ impl HostLibraries {
         let modules = self
             .libraries
             .iter()
-            .map(|host| GraphModule::new(host.soname.clone(), host.module.clone()));
+            .map(|module| GraphModule::new(module.name().to_vec(), module.clone()));
         context.insert_batch(modules).unwrap();
         context
     }

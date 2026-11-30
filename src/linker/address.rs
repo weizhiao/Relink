@@ -6,13 +6,13 @@ use core::ops::Range;
 use super::ModuleId;
 use crate::memory::{ImageMemory, VmAddr};
 
-/// A committed module and the mapped interval containing the queried address.
+/// A committed module and the address interval containing the queried address.
 /// This value does not retain the module or its memory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AddressMatch {
     /// Identity of the committed module owning this interval.
     pub owner: ModuleId,
-    /// Actual mapped interval containing the queried address.
+    /// Address interval attributed to the module, including any gaps it reports.
     pub range: Range<VmAddr>,
 }
 
@@ -76,7 +76,7 @@ impl AddressIndex {
         self.entries.retain(|entry| keep(entry.owner));
     }
 
-    /// Finds the mapped interval containing the address.
+    /// Finds the address interval containing the address.
     pub fn find(&self, address: VmAddr) -> Option<(ModuleId, Range<VmAddr>)> {
         let cursor = self
             .entries

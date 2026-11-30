@@ -1,5 +1,9 @@
-use alloc::{boxed::Box, string::String};
-use core::fmt;
+use super::HostApi;
+use alloc::{
+    boxed::Box,
+    string::{String, ToString},
+};
+use core::{ffi::CStr, fmt};
 
 /// Errors returned when importing a library managed by the native loader.
 #[derive(Debug)]
@@ -11,7 +15,7 @@ pub enum HostError {
         /// Diagnostic copied from the native loader.
         message: String,
     },
-    /// The file cannot provide the metadata needed for an import.
+    /// The ELF image cannot provide the metadata needed for an import.
     Metadata {
         /// Description of the missing or invalid metadata.
         message: String,
@@ -40,4 +44,16 @@ pub(super) fn metadata(error: impl fmt::Display) -> crate::Error {
         message: alloc::format!("{error}"),
     }
     .into()
+}
+
+pub(super) fn last_error(api: &HostApi, operation: &'static str) -> crate::Error {
+    let error = unsafe { (api.dlerror)() };
+    let message = if error.is_null() {
+        "native loader returned no diagnostic".to_string()
+    } else {
+        unsafe { CStr::from_ptr(error) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    HostError::Native { operation, message }.into()
 }
