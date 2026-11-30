@@ -343,13 +343,8 @@ where
     Tls: TlsResolver<Arch> + 'static,
 {
     #[inline]
-    fn name(&self) -> &[u8] {
-        self.name()
-    }
-
-    #[inline]
-    fn search(&self) -> Option<&ModuleSearch> {
-        Some(&self.search)
+    fn search(&self) -> &ModuleSearch {
+        &self.search
     }
 
     #[inline]

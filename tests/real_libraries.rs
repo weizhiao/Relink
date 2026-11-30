@@ -62,7 +62,7 @@ fn host_interpreter() -> elf_loader::Result<()> {
         .run(domain.clone())
         .scan(Path::new("/proc/self/exe"))?;
     let path = Path::new(exe.interp().unwrap());
-    let interpreter = unsafe { HostApi::default().open(&domain, path, path.file_name()) }?;
+    let interpreter = unsafe { HostApi::default().open(&domain, path) }?;
     let name = c"_dl_allocate_tls";
     let version = c"GLIBC_PRIVATE";
     let mut lookup = SymbolLookup::with_version(name.to_bytes(), version.to_bytes());
@@ -87,19 +87,20 @@ fn host_zlib() -> elf_loader::Result<()> {
     let path = Path::new(path.as_os_str().as_bytes());
     let domain = Domain::native(AddressSpaceId::PROCESS).with_tls(DefaultTlsResolver::new())?;
     let api = host::HostApi::default();
-    let zlib = unsafe { api.open(&domain, path, "zlib") }?;
+    let zlib = unsafe { api.open(&domain, path) }?;
     {
-        let reopened = unsafe { api.open(&domain, path, "zlib") }?;
+        let reopened = unsafe { api.open(&domain, path) }?;
         assert!(ptr::eq(zlib.phdrs(), reopened.phdrs()));
     }
     assert_eq!(zlib.search().path().as_path(), path);
+    assert_eq!(zlib.search().name(), path.file_name());
     assert!(zlib.needed_libs().any(|name| name == b"libc.so.6"));
     assert!(!zlib.phdrs().is_empty());
     let mut context = LinkContext::new(domain);
     let leases = context.insert_batch([GraphModule::new("zlib", zlib)])?;
     let id = leases[0].id();
     let module = context.module(id)?;
-    assert_eq!(module.search().unwrap().soname(), Some(&b"libz.so.1"[..]));
+    assert_eq!(module.search().soname(), Some(&b"libz.so.1"[..]));
     let version =
         unsafe { module.get::<unsafe extern "C" fn() -> *const c_char>("zlibVersion") }?.unwrap();
     let string = unsafe { std::ffi::CStr::from_ptr(version()) };

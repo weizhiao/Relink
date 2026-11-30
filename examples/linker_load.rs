@@ -24,7 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     println!(
         "loaded {} with {} new modules; example_add(2, 3) = {value}",
-        module.name().escape_ascii(),
+        module.search().name().escape_ascii(),
         loaded.modules().len()
     );
     drop(loaded.release(&mut context)?);

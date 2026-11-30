@@ -1,17 +1,19 @@
-use super::{ExportTable, Module, ModuleHandle, ModuleState, SymbolMap, SyntheticSymbol};
+use super::{
+    ExportTable, Module, ModuleHandle, ModuleSearch, ModuleState, SymbolMap, SyntheticSymbol,
+};
 use crate::{
     Result,
     arch::NativeArch,
     custom_error,
     elf::{ElfSymbol, ElfSymbolType},
-    input::ModuleSourceId,
+    input::{ModulePath, ModuleSourceId, Path},
     memory::{ImageMemory, VmAddr, VmOffset},
     relocation::RelocationArch,
     runtime::{CodeContext, CodeExecutor, Domain},
     sync::Arc,
     tls::{TlsModule, TlsRegistration, TlsResolver},
 };
-use alloc::{boxed::Box, string::String};
+use alloc::boxed::Box;
 use core::ptr::NonNull;
 
 struct UnmappedImageMemory;
@@ -56,7 +58,7 @@ impl ImageMemory for UnmappedImageMemory {
 /// Owns its symbol metadata without loading an ELF image.
 pub struct SyntheticModule<Arch: RelocationArch = NativeArch, D = (), R = ()> {
     state: ModuleState,
-    name: Box<[u8]>,
+    search: ModuleSearch,
     memory: Box<dyn ImageMemory>,
     tls: Option<TlsRegistration>,
     pub(crate) executor: Arc<dyn CodeExecutor<Arch>>,
@@ -91,18 +93,22 @@ where
 
 impl<Arch: RelocationArch> SyntheticModule<Arch> {
     /// Creates a module from an ordered list of synthetic symbols in `domain`.
-    /// Pass `[]` to start empty and add symbols with [`Self::insert`].
+    /// The logical path supplies the module name. Pass `[]` to start without symbols.
+    ///
+    /// # Panics
+    /// Panics if the path contains a NUL byte.
     pub fn new<I, Tls: TlsResolver<Arch>>(
         domain: &Domain<Arch, Tls>,
-        name: impl Into<String>,
+        path: impl AsRef<Path>,
         symbols: I,
     ) -> Self
     where
         I: IntoIterator<Item = SyntheticSymbol>,
     {
+        let path = ModulePath::try_from(path.as_ref()).expect("synthetic module path contains NUL");
         Self::from_exports(
             domain,
-            name.into().into_bytes().into_boxed_slice(),
+            ModuleSearch::from_dynamic(path, None, None, None),
             ModuleSourceId::fresh(),
             SymbolMap::new(symbols),
         )
@@ -110,13 +116,13 @@ impl<Arch: RelocationArch> SyntheticModule<Arch> {
 
     pub(crate) fn from_exports<Tls: TlsResolver<Arch>>(
         domain: &Domain<Arch, Tls>,
-        name: Box<[u8]>,
+        search: ModuleSearch,
         source: ModuleSourceId,
         exports: SymbolMap<Arch::Layout>,
     ) -> Self {
         Self {
             state: ModuleState::new(source, domain.id()),
-            name,
+            search,
             memory: Box::new(UnmappedImageMemory),
             tls: None,
             executor: domain.shared_executor(),
@@ -133,7 +139,7 @@ impl<Arch: RelocationArch, D, R> SyntheticModule<Arch, D, R> {
     pub fn with_data<NewD>(self, user_data: NewD) -> SyntheticModule<Arch, NewD, R> {
         SyntheticModule {
             state: self.state,
-            name: self.name,
+            search: self.search,
             memory: self.memory,
             tls: self.tls,
             executor: self.executor,
@@ -153,6 +159,12 @@ impl<Arch: RelocationArch, D, R> SyntheticModule<Arch, D, R> {
     #[inline]
     pub fn user_data_mut(&mut self) -> &mut D {
         &mut self.user_data
+    }
+
+    /// Replaces the module's logical path and dynamic search tags.
+    pub fn with_search(mut self, search: ModuleSearch) -> Self {
+        self.search = search;
+        self
     }
 
     /// Uses a real image-memory backend for this synthetic module.
@@ -189,7 +201,7 @@ impl<Arch: RelocationArch, D, R> SyntheticModule<Arch, D, R> {
     {
         SyntheticModule {
             state: self.state,
-            name: self.name,
+            search: self.search,
             memory: self.memory,
             tls: self.tls,
             executor: self.executor,
@@ -242,8 +254,8 @@ where
     R: ResolveHook<Arch> + 'static,
 {
     #[inline]
-    fn name(&self) -> &[u8] {
-        &self.name
+    fn search(&self) -> &ModuleSearch {
+        &self.search
     }
 
     #[inline]
@@ -266,7 +278,7 @@ where
                     .module()
                     .resolve(
                         self.executor.as_ref(),
-                        CodeContext::new(&self.name, self.memory.as_ref()),
+                        CodeContext::new(self.search.name(), self.memory.as_ref()),
                         symbol.st_value(),
                     );
             }

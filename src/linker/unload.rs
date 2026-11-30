@@ -69,7 +69,7 @@ where
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UnloadedModule")
             .field("id", &self.id)
-            .field("name", &self.module().name())
+            .field("name", &self.module().search().name())
             .finish_non_exhaustive()
     }
 }

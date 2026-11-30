@@ -16,8 +16,8 @@ mod host {
     use elf_loader::{
         Error, LinkContext, Linker, Result,
         error::LinkerError,
-        image::{ModuleHandle, SyntheticModule, SyntheticSymbol},
-        input::PathBuf,
+        image::{Module, ModuleHandle, SyntheticModule, SyntheticSymbol},
+        input::{Path, PathBuf},
         linker::{KeyResolver, ResolveInput, ResolveRequest, ResolvedKey, SearchPathResolver},
     };
 
@@ -71,7 +71,13 @@ mod host {
                 size_of::<i32>(),
             )
         };
-        let host = ModuleHandle::from(SyntheticModule::new(
+        let search = context.search_paths_mut().module_search(
+            Path::new("/host/points.so").try_into().unwrap(),
+            Some(b"libpoints.so.1"),
+            None,
+            None,
+        );
+        let host = SyntheticModule::new(
             context.domain(),
             "libpoints.so",
             [
@@ -79,7 +85,10 @@ mod host {
                 base(&10).with_version("V1", false),
                 SyntheticSymbol::function(c"points", points as *const ()),
             ],
-        ));
+        );
+        assert_eq!(host.search().name(), b"libpoints.so");
+        let host = ModuleHandle::from(host.with_search(search));
+        assert_eq!(host.search().name(), b"points.so");
         #[cfg(feature = "version")]
         {
             let old = unsafe { host.get_version::<*const i32>("base_points", "V1") }?.unwrap();
@@ -88,6 +97,9 @@ mod host {
 
         let linker = Linker::new().with_resolver(HostImports(host));
         let plugin = linker.run().load(&mut context, path)?;
+        assert!(context.module_id(b"").is_none());
+        let points = context.module_id("libpoints.so.1").unwrap();
+        assert_eq!(context.module_id("libpoints.so"), Some(points));
         let module = context.module(plugin.root())?;
         let score = unsafe { module.get::<extern "C" fn() -> i32>("score") }?.unwrap();
         assert_eq!(score(), 42);

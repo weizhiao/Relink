@@ -170,7 +170,7 @@ impl HostApi {
         })
     }
 
-    /// Opens a native library and imports its exports into `domain` under `name`.
+    /// Opens a native library and imports its exports into `domain`.
     ///
     /// Uses `RTLD_NOW | RTLD_LOCAL`; the returned module retains the native handle.
     /// Its address span includes BSS and gaps between nonempty `PT_LOAD` segments.
@@ -199,24 +199,13 @@ impl HostApi {
         &self,
         domain: &Domain<NativeArch, DefaultTlsResolver>,
         path: impl AsRef<Path>,
-        name: impl AsRef<[u8]>,
     ) -> Result<HostModule> {
         let path = path.as_ref();
         let library = Arc::new(unsafe { NativeLibrary::open(self, Some(path)) }?);
         let map = library.link_map(self)?;
         let phdrs = unsafe { map.phdrs(self) }?;
         let tls = unsafe { HostTls::register(self, &library, &map, phdrs, domain.tls_resolver()) }?;
-        unsafe {
-            HostModule::new(
-                domain,
-                name.as_ref().into(),
-                &map,
-                path,
-                phdrs,
-                tls,
-                Some(library.clone()),
-            )
-        }
+        unsafe { HostModule::new(domain, &map, path, phdrs, tls, Some(library.clone())) }
     }
 
     /// Imports the kernel vDSO in the initial native namespace, if present.
@@ -244,26 +233,14 @@ impl HostApi {
         let map = unsafe { NativeMap::list(head.raw.as_ptr()) }
             .find(|map| map.base.get() == base)
             .ok_or_else(|| metadata("vDSO missing from native link map"))?;
-        unsafe {
-            HostModule::new(
-                domain,
-                map.name.to_bytes().into(),
-                &map,
-                Path::new(map.name),
-                phdrs,
-                None,
-                None,
-            )
-        }
-        .map(Some)
+        unsafe { HostModule::new(domain, &map, Path::new(map.name), phdrs, None, None) }.map(Some)
     }
 
     /// Imports the running main executable from its native mapping.
     ///
-    /// Uses the handle returned by `dlopen(NULL, RTLD_NOW)`. The module keeps the
-    /// host loader's name, which can be empty. Its program headers and dynamic
-    /// metadata come from the mapped executable. For `$ORIGIN`, the search path
-    /// uses `current_exe()`, falling back to the loader's name if unavailable.
+    /// Uses the handle returned by `dlopen(NULL, RTLD_NOW)` and reads the program
+    /// headers and dynamic metadata from the mapped executable. The module path
+    /// comes from `current_exe()`, falling back to the loader's name if unavailable.
     ///
     /// # Safety
     /// The callbacks must belong to the same native loader and describe a valid
@@ -283,16 +260,6 @@ impl HostApi {
             .as_ref()
             .map_or(Path::new(map.name), AsRef::as_ref);
         let tls = unsafe { HostTls::register(self, &library, &map, phdrs, domain.tls_resolver()) }?;
-        unsafe {
-            HostModule::new(
-                domain,
-                map.name.to_bytes().into(),
-                &map,
-                path,
-                phdrs,
-                tls,
-                Some(library.clone()),
-            )
-        }
+        unsafe { HostModule::new(domain, &map, path, phdrs, tls, Some(library.clone())) }
     }
 }

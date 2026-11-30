@@ -334,8 +334,8 @@ impl<'lib, Arch: RelocationArch> SymbolSearch<'lib, Arch> {
             {
                 logging::trace!(
                     "binding file [{}] to [{}]: symbol [{}]",
-                    self.source.name().escape_ascii(),
-                    module.source.name().escape_ascii(),
+                    self.source.search().name().escape_ascii(),
+                    module.source.search().name().escape_ascii(),
                     entry.name().escape_ascii()
                 );
                 return Some((symbol, module));

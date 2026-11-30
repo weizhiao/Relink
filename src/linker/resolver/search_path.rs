@@ -4,10 +4,7 @@ use super::{
 };
 use crate::{
     Error, IoError, ParseEhdrError, Result,
-    image::{
-        ModuleSearch, PathTokens, SharedDir, default_module_search, library_path_components,
-        normalize_dir,
-    },
+    image::{ModuleSearch, PathTokens, SharedDir, library_path_components, normalize_dir},
     input::{BufferedElfFile, ElfReader, ModulePath, Path, PathBuf},
     loader::read_ehdr,
     os::path_is_dir,
@@ -476,7 +473,7 @@ impl SearchPathResolver {
         };
         let request = ResolveRequest::root(
             root.into(),
-            search.unwrap_or_else(|| default_module_search()),
+            search.unwrap_or_else(|| ModuleSearch::empty()),
             tokens,
             &loaders,
         );

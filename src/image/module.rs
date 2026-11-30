@@ -401,7 +401,7 @@ where
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list()
-            .entries(self.modules.iter().map(|module| module.name()))
+            .entries(self.modules.iter().map(|module| module.search().name()))
             .finish()
     }
 }

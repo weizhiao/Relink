@@ -274,14 +274,11 @@ pub struct ModuleSearch {
     rpath: Option<Box<[SharedDir]>>,
 }
 
-pub(crate) fn default_module_search() -> &'static ModuleSearch {
-    static DEFAULT: OnceCell<ModuleSearch> = OnceCell::new();
-    DEFAULT.get_or_init(ModuleSearch::empty)
-}
-
 impl ModuleSearch {
-    fn empty() -> Self {
-        Self::from_dynamic(ModulePath::empty(), None, None, None)
+    /// Returns shared metadata with an empty path and no dynamic search tags.
+    pub fn empty() -> &'static Self {
+        static EMPTY: OnceCell<ModuleSearch> = OnceCell::new();
+        EMPTY.get_or_init(|| Self::from_dynamic(ModulePath::empty(), None, None, None))
     }
 
     pub(crate) fn from_dynamic(
@@ -319,7 +316,7 @@ impl ModuleSearch {
         }
     }
 
-    /// Returns the loaded path's file name for diagnostics.
+    /// Returns the file name of the module's path.
     #[inline]
     pub fn name(&self) -> &[u8] {
         self.path.file_name()

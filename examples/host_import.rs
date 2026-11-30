@@ -38,7 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // SAFETY: this dynamically linked executable uses the process's native loader.
     let main = unsafe { api.open_main(&domain) }?;
     // SAFETY: the cache candidate matches the native target and is the installed libc.
-    let libc = unsafe { api.open(&domain, libc_path, "libc.so.6") }?;
+    let libc = unsafe { api.open(&domain, libc_path) }?;
     let mut context = LinkContext::new(domain);
     context.insert_batch([GraphModule::new("libc.so.6", libc)])?;
 
@@ -58,7 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     println!(
         "{}: zlib {}",
-        module.name().escape_ascii(),
+        module.search().name().escape_ascii(),
         version.to_string_lossy()
     );
     drop(loaded.release(&mut context)?);

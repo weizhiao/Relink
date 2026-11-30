@@ -8,7 +8,7 @@ use super::{
 use crate::{
     LoaderRun, Result,
     entity::EntitySet,
-    image::{ModuleHandle, ModuleSearch, PathTokens, RawDynamic, default_module_search},
+    image::{ModuleHandle, ModuleSearch, PathTokens, RawDynamic},
     input::ModuleSourceId,
     memory::RegionAccess,
     observer::LoadObserver,
@@ -30,7 +30,7 @@ fn search_aliases(
     entry_key: &[u8],
 ) -> (Option<ModuleKey>, Option<ModuleKey>) {
     let path = search.path().as_bytes();
-    let path = (path != entry_key).then(|| ModuleKey::from(path));
+    let path = (!path.is_empty() && path != entry_key).then(|| ModuleKey::from(path));
     let soname = search
         .soname()
         .filter(|soname| *soname != entry_key && Some(*soname) != path.as_deref())
@@ -110,10 +110,7 @@ where
         module: ModuleHandle<Arch>,
         parent: Option<ModuleSlot>,
     ) -> ModuleSlot {
-        let (path, soname) = module
-            .search()
-            .map(|search| search_aliases(search, &entry_key))
-            .unwrap_or_default();
+        let (path, soname) = search_aliases(module.search(), &entry_key);
         let (slot, generation) =
             self.session
                 .reserve_source(self.committed, module.source_id(), parent);
@@ -204,15 +201,13 @@ where
     }
 
     fn search(&self, slot: ModuleSlot) -> Option<&ModuleSearch> {
+        if let Some(raw) = self.session.dynamic_payload(slot) {
+            return Some(&raw.search);
+        }
         self.session
-            .dynamic_payload(slot)
-            .map(|raw| &raw.search)
-            .or_else(|| self.session.staged_module(slot)?.search())
-            .or_else(|| {
-                self.committed
-                    .module(slot)
-                    .and_then(|module| module.handle().search())
-            })
+            .staged_module(slot)
+            .or_else(|| self.committed.module(slot).map(|module| module.handle()))
+            .map(|module| module.search())
     }
 
     fn visit_loaders(&self, mut slot: ModuleSlot, visitor: &mut LoaderVisitor<'_>) -> Result<()> {
@@ -244,7 +239,7 @@ where
     {
         let search = caller
             .and_then(|slot| self.search(slot))
-            .unwrap_or_else(|| default_module_search());
+            .unwrap_or_else(|| ModuleSearch::empty());
         let loaders = |visitor: &mut LoaderVisitor<'_>| match caller {
             Some(slot) => self.visit_loaders(slot, visitor),
             None => Ok(()),

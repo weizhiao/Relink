@@ -1,5 +1,5 @@
 use super::{
-    ExportTable, Symbol,
+    ExportTable, ModuleSearch, Symbol,
     module::{ModuleState, lookup_symbol},
 };
 use crate::{
@@ -13,20 +13,14 @@ use crate::{
 };
 use core::any::Any;
 
-use super::search::ModuleSearch;
-
 /// A loaded or synthetic module that supplies symbols for relocation.
 ///
 /// Implementations retain their TLS runtime and expose their domain through
 /// [`Self::state`], which scopes use to check compatibility.
 pub trait Module<Arch: RelocationArch = NativeArch>: Any + Send + Sync {
-    /// Returns the module name used for diagnostics.
-    fn name(&self) -> &[u8];
-
     /// Returns metadata used when this module initiates another load.
-    fn search(&self) -> Option<&ModuleSearch> {
-        None
-    }
+    /// Modules without a loaded path or dynamic search tags can return [`ModuleSearch::empty()`].
+    fn search(&self) -> &ModuleSearch;
 
     /// Returns this module's runtime exports. The table must remain stable
     /// while borrowed, since relocation may retain it for the entire pass.
@@ -136,12 +130,7 @@ where
     Arch: RelocationArch,
 {
     #[inline]
-    fn name(&self) -> &[u8] {
-        (**self).name()
-    }
-
-    #[inline]
-    fn search(&self) -> Option<&ModuleSearch> {
+    fn search(&self) -> &ModuleSearch {
         (**self).search()
     }
 

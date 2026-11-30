@@ -96,7 +96,7 @@ pub fn root_path(cache: &LibraryCache, name: &str) -> PathBuf {
 /// Native runtimes shared by the benchmark contexts.
 pub struct HostLibraries {
     domain: Domain<elf_loader::arch::NativeArch, DefaultTlsResolver>,
-    libraries: Vec<ModuleHandle>,
+    libraries: Vec<(&'static str, ModuleHandle)>,
 }
 
 impl HostLibraries {
@@ -109,10 +109,9 @@ impl HostLibraries {
             .iter()
             .filter_map(|&soname| {
                 let path = cache.find(soname)?;
-                let module =
-                    unsafe { api.open(&domain, ElfPath::new(path.as_os_str()), soname) }.unwrap();
+                let module = unsafe { api.open(&domain, ElfPath::new(path.as_os_str())) }.unwrap();
                 cache.record_file("host", soname, &path);
-                Some(module.into())
+                Some((soname, module.into()))
             })
             .collect();
         Self { domain, libraries }
@@ -123,7 +122,7 @@ impl HostLibraries {
         let modules = self
             .libraries
             .iter()
-            .map(|module| GraphModule::new(module.name().to_vec(), module.clone()));
+            .map(|(soname, module)| GraphModule::new(*soname, module.clone()));
         context.insert_batch(modules).unwrap();
         context
     }

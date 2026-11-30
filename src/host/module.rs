@@ -32,7 +32,6 @@ unsafe impl Sync for HostPhdrs {}
 /// Convert it into a [`ModuleHandle`] to share it across scopes or link contexts.
 pub struct HostModule {
     pub(super) inner: SyntheticModule,
-    pub(super) search: ModuleSearch,
     pub(super) needed: Box<[Box<[u8]>]>,
     pub(super) link_map: VmAddr,
     phdrs: HostPhdrs,
@@ -43,7 +42,6 @@ impl HostModule {
     /// retained, or for the process lifetime when importing the vDSO.
     pub(super) unsafe fn new(
         domain: &Domain<NativeArch, DefaultTlsResolver>,
-        name: Box<[u8]>,
         map: &NativeMap<'_>,
         path: &Path,
         phdrs: &[ElfPhdr],
@@ -55,13 +53,13 @@ impl HostModule {
         let link_map = VmAddr::from_ptr(map.raw.as_ptr());
         let source =
             ModuleSourceId::opaque(u64::from_be_bytes(*b"host.dso"), link_map.get() as u64);
-        let mut inner = SyntheticModule::from_exports(domain, name, source, dynamic.exports);
+        let mut inner =
+            SyntheticModule::from_exports(domain, dynamic.search, source, dynamic.exports);
         if let Some(tls) = tls {
             inner = inner.with_tls(tls)?;
         }
         Ok(Self {
             inner: inner.with_memory(memory),
-            search: dynamic.search,
             needed: dynamic.needed,
             link_map,
             phdrs: HostPhdrs {
@@ -73,7 +71,7 @@ impl HostModule {
 
     /// Returns the opened path, SONAME and dependency search paths.
     pub fn search(&self) -> &ModuleSearch {
-        &self.search
+        self.inner.search()
     }
 
     /// Iterates over direct dependency names in `DT_NEEDED` order.
@@ -93,12 +91,8 @@ impl HostModule {
 }
 
 impl Module for HostModule {
-    fn name(&self) -> &[u8] {
-        self.inner.name()
-    }
-
-    fn search(&self) -> Option<&ModuleSearch> {
-        Some(&self.search)
+    fn search(&self) -> &ModuleSearch {
+        self.inner.search()
     }
 
     fn exports(&self) -> &ExportTable {
@@ -124,10 +118,10 @@ impl Module for HostModule {
             } else {
                 self.memory().base() + VmOffset::new(definition.st_value())
             };
-            return self
-                .inner
-                .executor
-                .resolve_ifunc(CodeContext::new(self.name(), self.memory()), resolver);
+            return self.inner.executor.resolve_ifunc(
+                CodeContext::new(self.search().name(), self.memory()),
+                resolver,
+            );
         }
         self.inner.resolve_symbol(symbol)
     }

@@ -14,7 +14,7 @@
 //! # fn main() -> Result<()> {
 //! let domain = Domain::native(AddressSpaceId::PROCESS)
 //!     .with_tls(DefaultTlsResolver::new())?;
-//! let module = unsafe { host::HostApi::default().open(&domain, "/path/to/libhost.so", "libhost.so")? };
+//! let module = unsafe { host::HostApi::default().open(&domain, "/path/to/libhost.so")? };
 //! // Pass `module` to RelocatorRun::with_modules or insert it in a LinkContext.
 //! # Ok(())
 //! # }
