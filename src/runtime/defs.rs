@@ -155,7 +155,7 @@ impl<Arch: RelocationArch> Domain<Arch, ()> {
 impl Domain<NativeArch, ()> {
     /// Creates a TLS-disabled domain executing code in the current process.
     pub fn native(address_space: AddressSpaceId) -> Self {
-        Self::new(address_space, NativeCodeExecutor)
+        Self::new(address_space, NativeCodeExecutor::default())
     }
 }
 

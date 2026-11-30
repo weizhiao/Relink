@@ -103,7 +103,7 @@ fn generated_elf32() -> Result<()> {
         .with_text(*b"v1.2")
         .export(DsoExport::object("revision", 1, 3))
         .build()?;
-    let domain = Domain::new(AddressSpaceId::PROCESS, NativeCodeExecutor);
+    let domain = Domain::new(AddressSpaceId::PROCESS, NativeCodeExecutor::default());
     let raw = Loader::new()
         .with_arch::<X86Arch>()
         .with_mmap(AllocMmap::new())

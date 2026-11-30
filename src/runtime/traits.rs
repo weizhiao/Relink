@@ -58,8 +58,11 @@ impl<'a, Arch: RelocationArch> CodeContext<'a, Arch> {
 /// Executes code in the target runtime.
 /// Implement this for remote, guest, or other non-native execution environments.
 pub trait CodeExecutor<Arch: RelocationArch = NativeArch>: Send + Sync + 'static {
-    /// Executes an initialization or finalization function.
-    fn call_lifecycle(&self, ctx: CodeContext<'_, Arch>, function: VmAddr) -> Result<()>;
+    /// Executes an initialization function.
+    fn call_init(&self, ctx: CodeContext<'_, Arch>, function: VmAddr) -> Result<()>;
+
+    /// Executes a finalization function.
+    fn call_fini(&self, ctx: CodeContext<'_, Arch>, function: VmAddr) -> Result<()>;
 
     /// Executes an IFUNC resolver and returns the resolved implementation address.
     fn resolve_ifunc(&self, ctx: CodeContext<'_, Arch>, resolver: VmAddr) -> Result<VmAddr>;
@@ -79,8 +82,13 @@ where
     E: CodeExecutor<Arch> + ?Sized,
 {
     #[inline]
-    fn call_lifecycle(&self, ctx: CodeContext<'_, Arch>, function: VmAddr) -> Result<()> {
-        (**self).call_lifecycle(ctx, function)
+    fn call_init(&self, ctx: CodeContext<'_, Arch>, function: VmAddr) -> Result<()> {
+        (**self).call_init(ctx, function)
+    }
+
+    #[inline]
+    fn call_fini(&self, ctx: CodeContext<'_, Arch>, function: VmAddr) -> Result<()> {
+        (**self).call_fini(ctx, function)
     }
 
     #[inline]

@@ -172,7 +172,7 @@ where
             let memory = ObjectSegmentView::new(core.segments(), init_segments.as_ref());
             let ctx = CodeContext::<Arch>::new(core.name(), &memory);
             for addr in event.lifecycle().func_addrs() {
-                core.executor().call_lifecycle(ctx, addr)?;
+                core.executor().call_init(ctx, addr)?;
             }
             section_segments.mprotect_final(&memory)?;
             event.lifecycle_mut().clear();

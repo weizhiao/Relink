@@ -127,3 +127,53 @@ fn link_objects() -> Result<()> {
     assert_eq!(score(), 42);
     Ok(())
 }
+
+#[test]
+fn native_constructor_args() -> Result<()> {
+    use core::{
+        ffi::c_char,
+        ptr,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+    use elf_loader::{
+        AddressSpaceId, Domain,
+        runtime::{InitArgs, NativeCodeExecutor},
+    };
+
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn args() -> InitArgs {
+        static mut ARGV: [*const c_char; 2] = [c"app".as_ptr(), ptr::null()];
+        static mut ENVP: [*const c_char; 2] = [c"KEY=value".as_ptr(), ptr::null()];
+        CALLS.fetch_add(1, Ordering::Relaxed);
+        InitArgs {
+            argc: 1,
+            argv: (&raw const ARGV).cast(),
+            envp: (&raw const ENVP).cast(),
+        }
+    }
+
+    let path = compile(
+        "tests/fixtures/init_args.c",
+        "init_args.so",
+        &["-shared", "-fPIC", "-Wl,-init,init"],
+    );
+    // The fixture reads process-lifetime vectors and their static C strings.
+    let executor = unsafe { NativeCodeExecutor::with_init_args(args) };
+    let mut finalized = 0;
+    let mut context = LinkContext::<()>::new(Domain::new(AddressSpaceId::PROCESS, executor));
+    let loaded = Linker::new()
+        .with_resolver(SearchPathResolver::new())
+        .run()
+        .load(&mut context, path)?;
+    let observe = unsafe {
+        context
+            .module(loaded.root())?
+            .get::<unsafe extern "C" fn(*mut i32) -> i32>("observe")
+    }?
+    .unwrap();
+    assert_eq!(unsafe { observe(&mut finalized) }, 3);
+    drop(loaded.release(&mut context)?);
+    assert_eq!(finalized, 3);
+    assert_eq!(CALLS.load(Ordering::Relaxed), 2);
+    Ok(())
+}

@@ -1,6 +1,9 @@
 use super::traits::{CodeContext, CodeExecutor};
 use crate::{CodeError, Result, memory::VmAddr, relocation::RelocationArch, tls::TlsIndex};
-use core::ptr::NonNull;
+use core::{
+    ffi::{c_char, c_int},
+    ptr::NonNull,
+};
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[inline(always)]
@@ -187,11 +190,52 @@ unsafe fn resolve_native_ifunc(ptr: NonNull<u8>) -> Result<VmAddr> {
     Err(CodeError::NativeUnsupported.into())
 }
 
+/// Process arguments supplied to a native ELF initializer.
+#[derive(Clone, Copy, Debug)]
+pub struct InitArgs {
+    /// Number of arguments in `argv`, excluding the terminating null pointer.
+    pub argc: c_int,
+    /// Pointer to the null-terminated argument vector.
+    pub argv: *const *const c_char,
+    /// Pointer to the null-terminated environment vector.
+    pub envp: *const *const c_char,
+}
+
 /// Code executor for images mapped into the current process.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct NativeCodeExecutor;
+/// With `std` on Linux/glibc, the default executor passes the host's argument
+/// vector and current environment to initializers. Other defaults call them without arguments.
+/// The glibc default panics if an initializer runs before Relink's startup hook.
+#[derive(Clone, Copy, Debug)]
+pub struct NativeCodeExecutor {
+    init_args: Option<fn() -> InitArgs>,
+}
+
+impl Default for NativeCodeExecutor {
+    fn default() -> Self {
+        Self {
+            #[cfg(all(feature = "std", target_os = "linux", target_env = "gnu"))]
+            init_args: Some(super::glibc::init_args),
+            #[cfg(not(all(feature = "std", target_os = "linux", target_env = "gnu")))]
+            init_args: None,
+        }
+    }
+}
 
 impl NativeCodeExecutor {
+    /// Supplies process arguments immediately before each native ELF initializer.
+    /// This provider overrides the host default. Finalizers are called without arguments.
+    ///
+    /// # Safety
+    /// The loaded initializers must support the three-argument startup ABI.
+    /// The provider must return vectors and C strings valid for all accesses by
+    /// the loaded code, including any retained pointers. Null vectors are allowed
+    /// only when the initializers accept them.
+    pub const unsafe fn with_init_args(provider: fn() -> InitArgs) -> Self {
+        Self {
+            init_args: Some(provider),
+        }
+    }
+
     #[inline]
     fn ensure_supported<Arch: RelocationArch>() -> Result<()> {
         if Arch::SUPPORTS_NATIVE_RUNTIME {
@@ -204,7 +248,26 @@ impl NativeCodeExecutor {
 
 impl<Arch: RelocationArch> CodeExecutor<Arch> for NativeCodeExecutor {
     #[inline]
-    fn call_lifecycle(&self, ctx: CodeContext<'_, Arch>, function: VmAddr) -> Result<()> {
+    fn call_init(&self, ctx: CodeContext<'_, Arch>, function: VmAddr) -> Result<()> {
+        Self::ensure_supported::<Arch>()?;
+        let ptr = ctx.host_ptr(function)?;
+        if let Some(provider) = self.init_args {
+            let args = provider();
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            type InitFn =
+                unsafe extern "sysv64" fn(c_int, *const *const c_char, *const *const c_char);
+            #[cfg(not(all(windows, target_arch = "x86_64")))]
+            type InitFn = unsafe extern "C" fn(c_int, *const *const c_char, *const *const c_char);
+            let init: InitFn = unsafe { core::mem::transmute(ptr.as_ptr()) };
+            unsafe { init(args.argc, args.argv, args.envp) };
+        } else {
+            unsafe { call_native_no_args(ptr) };
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn call_fini(&self, ctx: CodeContext<'_, Arch>, function: VmAddr) -> Result<()> {
         Self::ensure_supported::<Arch>()?;
         let ptr = ctx.host_ptr(function)?;
         unsafe { call_native_no_args(ptr) };

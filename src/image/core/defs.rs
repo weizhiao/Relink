@@ -404,7 +404,7 @@ where
             .initializer();
         let executor = self.domain.executor();
         initializer.run(self.name(), &self.segments, |ctx, addr| {
-            executor.call_lifecycle(ctx, addr)
+            executor.call_init(ctx, addr)
         })
     }
 
@@ -415,7 +415,7 @@ where
         let finalizer = lifecycle.finalizer();
         let executor = self.domain.executor();
         finalizer.run(self.name(), &self.segments, |ctx, addr| {
-            executor.call_lifecycle(ctx, addr)
+            executor.call_fini(ctx, addr)
         })
     }
 }
