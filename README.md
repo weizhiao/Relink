@@ -118,12 +118,11 @@ More examples: [memory loading](https://github.com/weizhiao/Relink/blob/main/exa
 | `riscv64` | ✅ | ✅ |
 | `riscv32` | ✅ | 🚧 |
 | `loongarch64` | ✅ | 🚧 |
-| `xtensa` | 🔧 | 🚧 |
+| `xtensa` | ✅ | 🚧 |
 
-✅ Supported · 🔧 Partial support · 🚧 Pending.
+✅ Supported · 🚧 Pending.
 
-Little-endian Xtensa ELF32 shared libraries support TLS relocations and lazy PLT
-binding. Native execution is tested on ESP32 (windowed ABI) in QEMU. Bare-metal
+Native Xtensa execution is tested on ESP32 (windowed ABI) in QEMU. Bare-metal
 applications supply a `TlsResolver` for their thread storage. [ESP32 example](examples/xtensa-qemu)
 
 ## Feature Flags

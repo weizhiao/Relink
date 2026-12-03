@@ -110,11 +110,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `riscv64` | ✅ | ✅ |
 | `riscv32` | ✅ | 🚧 |
 | `loongarch64` | ✅ | 🚧 |
-| `xtensa` | 🔧 | 🚧 |
+| `xtensa` | ✅ | 🚧 |
 
-✅ 支持 · 🔧 部分支持 · 🚧 待补齐。
+✅ 支持 · 🚧 待补齐。
 
-Xtensa 小端 ELF32 共享库支持 TLS 重定位和 PLT 延迟绑定，已在 ESP32（窗口寄存器 ABI）的 QEMU 环境中验证。裸机应用通过 `TlsResolver` 提供线程存储。[ESP32 示例](examples/xtensa-qemu)
+已在 QEMU 模拟的 ESP32 上验证 Xtensa 原生执行（窗口寄存器 ABI）。裸机应用通过 `TlsResolver` 提供线程存储。[ESP32 示例](examples/xtensa-qemu)
 
 ## Feature 开关
 
