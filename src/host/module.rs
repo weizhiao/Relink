@@ -1,7 +1,7 @@
 use super::{
     error::metadata,
+    library::{NativeImage, NativeLibrary},
     memory::HostMemory,
-    native::{NativeLibrary, NativeMap},
 };
 use crate::{
     Domain, Result,
@@ -15,7 +15,7 @@ use crate::{
     tls::{DefaultTlsResolver, TlsModule, TlsRegistration},
 };
 use alloc::boxed::Box;
-use core::{ffi::c_void, ptr::NonNull};
+use core::ptr::NonNull;
 
 struct HostPhdrs {
     table: NonNull<[ElfPhdr]>,
@@ -33,6 +33,7 @@ unsafe impl Sync for HostPhdrs {}
 pub struct HostModule {
     pub(super) inner: SyntheticModule,
     pub(super) needed: Box<[Box<[u8]>]>,
+    #[cfg(target_os = "linux")]
     pub(super) link_map: VmAddr,
     phdrs: HostPhdrs,
 }
@@ -42,17 +43,19 @@ impl HostModule {
     /// retained, or for the process lifetime when importing the vDSO.
     pub(super) unsafe fn new(
         domain: &Domain<NativeArch, DefaultTlsResolver>,
-        map: &NativeMap<'_>,
+        map: &NativeImage<'_>,
         path: &Path,
-        phdrs: &[ElfPhdr],
         tls: Option<TlsRegistration>,
         library: Option<Arc<NativeLibrary>>,
     ) -> Result<Self> {
+        let phdrs = map.phdrs;
         let memory = HostMemory::new(map.base, phdrs)?;
         let dynamic = memory.dynamic(path, phdrs)?;
-        let link_map = VmAddr::from_ptr(map.raw.as_ptr());
-        let source =
-            ModuleSourceId::opaque(u64::from_be_bytes(*b"host.dso"), link_map.get() as u64);
+        #[cfg(target_os = "linux")]
+        let identity = map.link_map.as_ptr() as usize;
+        #[cfg(target_os = "android")]
+        let identity = phdrs.as_ptr() as usize;
+        let source = ModuleSourceId::opaque(u64::from_be_bytes(*b"host.dso"), identity as u64);
         let mut inner =
             SyntheticModule::from_exports(domain, dynamic.search, source, dynamic.exports);
         if let Some(tls) = tls {
@@ -61,7 +64,8 @@ impl HostModule {
         Ok(Self {
             inner: inner.with_memory(memory),
             needed: dynamic.needed,
-            link_map,
+            #[cfg(target_os = "linux")]
+            link_map: VmAddr::new(identity),
             phdrs: HostPhdrs {
                 table: NonNull::from(phdrs),
                 _library: library,
@@ -85,7 +89,8 @@ impl HostModule {
     }
 
     /// Borrows the native link map as an opaque pointer, valid while the module is retained.
-    pub fn link_map(&self) -> *mut c_void {
+    #[cfg(target_os = "linux")]
+    pub fn link_map(&self) -> *mut core::ffi::c_void {
         self.link_map.as_mut_ptr()
     }
 }

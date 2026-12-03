@@ -32,11 +32,7 @@ pub(crate) use symbol::ElfStringTable;
 pub use dynamic::{ElfDyn, ElfDynamicTag};
 /// Core ELF data types for program headers, relocations, and symbols.
 pub use ehdr::{ElfClass, ElfFileType, ElfHeader, ElfMachine, ElfTarget};
-#[cfg(all(
-    feature = "std",
-    target_os = "linux",
-    any(target_env = "gnu", target_env = "musl")
-))]
+#[cfg(relink_host)]
 pub(crate) use hash::ElfGnuHeader;
 pub(crate) use hash::HashTable;
 pub use layout::{Elf32Layout, Elf64Layout, ElfDataEncoding, ElfLayout, NativeElfLayout};

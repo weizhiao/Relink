@@ -1,16 +1,16 @@
-//! Ownership of a native dlopen reference.
+//! Resolve mapped images through the glibc or musl link map.
 use super::{
     HostApi,
-    api::DlClose,
     error::{last_error, metadata},
+    library::{NativeImage, NativeLibrary, mapped_phdrs},
 };
 use crate::{
-    IoError, Result,
-    elf::{ElfHeader, ElfPhdr},
+    Result,
+    elf::{ElfHeader, ElfPhdr, ElfProgramType},
     input::Path,
     memory::VmAddr,
 };
-use alloc::ffi::CString;
+use alloc::borrow::Cow;
 use core::{
     ffi::{CStr, c_char, c_int, c_void},
     ptr::NonNull,
@@ -64,14 +64,6 @@ impl NativeDebug {
     }
 }
 
-/// The ELF header and program headers must be mapped in file order at `ehdr`
-/// and remain readable for the borrowed lifetime.
-pub(super) unsafe fn mapped_phdrs<'a>(ehdr: *const ElfHeader) -> &'a [ElfPhdr] {
-    let header = unsafe { &*ehdr };
-    let ptr = unsafe { ehdr.byte_add(header.e_phoff()).cast::<ElfPhdr>() };
-    unsafe { core::slice::from_raw_parts(ptr, header.e_phnum()) }
-}
-
 pub(super) struct NativeMap<'a> {
     pub(super) raw: NonNull<c_void>,
     pub(super) base: VmAddr,
@@ -103,86 +95,9 @@ impl<'a> NativeMap<'a> {
             name,
         }
     }
-
-    /// Borrows the native program headers while the map is retained.
-    ///
-    /// The callback must provide an immutable table valid for the map's lifetime.
-    pub(super) unsafe fn phdrs(&self, api: &HostApi) -> Result<&[ElfPhdr]> {
-        struct Query {
-            base: usize,
-            result: Option<(*const ElfPhdr, usize)>,
-        }
-
-        unsafe extern "C" fn visit(
-            info: *mut libc::dl_phdr_info,
-            _: usize,
-            data: *mut c_void,
-        ) -> c_int {
-            let query = unsafe { &mut *data.cast::<Query>() };
-            if unsafe { (*info).dlpi_addr as usize } != query.base {
-                return 0;
-            }
-            let ptr = unsafe { (*info).dlpi_phdr.cast::<ElfPhdr>() };
-            let count = unsafe { (*info).dlpi_phnum as usize };
-            if !ptr.is_null() && count != 0 {
-                query.result = Some((ptr, count));
-            }
-            1
-        }
-        let mut query = Query {
-            base: self.base.get(),
-            result: None,
-        };
-        unsafe { (api.dl_iterate_phdr)(Some(visit), (&raw mut query).cast()) };
-        let (ptr, count) = query
-            .result
-            .ok_or_else(|| metadata("program headers missing from dl_iterate_phdr"))?;
-        Ok(unsafe { core::slice::from_raw_parts(ptr, count) })
-    }
 }
-
-pub(super) struct NativeLibrary {
-    handle: NonNull<c_void>,
-    close: DlClose,
-}
-
-// The native loader synchronizes access to its handles. The last owner closes it.
-unsafe impl Send for NativeLibrary {}
-unsafe impl Sync for NativeLibrary {}
 
 impl NativeLibrary {
-    pub(super) unsafe fn open(api: &HostApi, path: Option<&Path>) -> Result<Self> {
-        let path = path
-            .map(|path| {
-                let bytes = path.as_bytes();
-                // dlopen searches bare names. Open them relative to the current directory.
-                if bytes.contains(&b'/') {
-                    CString::new(bytes)
-                } else {
-                    CString::new([b"./".as_slice(), bytes].concat())
-                }
-                .map_err(|_| IoError::NullByteInPath)
-            })
-            .transpose()?;
-        let flags = libc::RTLD_NOW | libc::RTLD_LOCAL;
-        let handle = unsafe {
-            (api.dlopen)(
-                path.as_ref().map_or(core::ptr::null(), |p| p.as_ptr()),
-                flags,
-            )
-        };
-        NonNull::new(handle)
-            .map(|handle| Self {
-                handle,
-                close: api.dlclose,
-            })
-            .ok_or_else(|| last_error(api, "dlopen"))
-    }
-
-    pub(super) fn handle(&self) -> *mut c_void {
-        self.handle.as_ptr()
-    }
-
     pub(super) fn link_map(&self, api: &HostApi) -> Result<NativeMap<'_>> {
         let mut link_map: *mut c_void = core::ptr::null_mut();
         // Both glibc and musl define RTLD_DI_LINKMAP as 2 in dlfcn.h.
@@ -197,7 +112,7 @@ impl NativeLibrary {
     }
 
     #[cfg(target_env = "gnu")]
-    pub(super) fn tls_module_id(&self, api: &HostApi, _base: VmAddr) -> Result<usize> {
+    pub(super) fn tls_module_id(&self, api: &HostApi) -> Result<usize> {
         let mut id = 0usize;
         let status =
             unsafe { (api.dlinfo)(self.handle(), libc::RTLD_DI_TLS_MODID, (&raw mut id).cast()) };
@@ -207,38 +122,82 @@ impl NativeLibrary {
         Ok(id)
     }
 
-    #[cfg(target_env = "musl")]
-    pub(super) fn tls_module_id(&self, api: &HostApi, base: VmAddr) -> Result<usize> {
+    pub(super) unsafe fn image(
+        &self,
+        api: &HostApi,
+        _path: Option<&Path>,
+    ) -> Result<NativeImage<'_>> {
         struct Query {
-            base: VmAddr,
-            id: usize,
+            base: usize,
+            phdrs: Option<(*const ElfPhdr, usize)>,
+            #[cfg(target_env = "musl")]
+            tls_id: usize,
         }
 
         unsafe extern "C" fn visit(
             info: *mut libc::dl_phdr_info,
-            size: usize,
+            _size: usize,
             data: *mut c_void,
         ) -> c_int {
             let query = unsafe { &mut *data.cast::<Query>() };
-            if size < core::mem::offset_of!(libc::dl_phdr_info, dlpi_tls_modid) + size_of::<usize>()
-                || unsafe { (*info).dlpi_addr as usize } != query.base.get()
-            {
+            if unsafe { (*info).dlpi_addr as usize } != query.base {
                 return 0;
             }
-            query.id = unsafe { (*info).dlpi_tls_modid };
+            let ptr = unsafe { (*info).dlpi_phdr.cast::<ElfPhdr>() };
+            let count = unsafe { (*info).dlpi_phnum as usize };
+            if !ptr.is_null() && count != 0 {
+                query.phdrs = Some((ptr, count));
+                #[cfg(target_env = "musl")]
+                if _size
+                    >= core::mem::offset_of!(libc::dl_phdr_info, dlpi_tls_modid)
+                        + size_of::<usize>()
+                {
+                    query.tls_id = unsafe { (*info).dlpi_tls_modid };
+                }
+            }
             1
         }
-
-        let mut query = Query { base, id: 0 };
+        let map = self.link_map(api)?;
+        let mut query = Query {
+            base: map.base.get(),
+            phdrs: None,
+            #[cfg(target_env = "musl")]
+            tls_id: 0,
+        };
         unsafe { (api.dl_iterate_phdr)(Some(visit), (&raw mut query).cast()) };
-        Ok(query.id)
+        let (ptr, count) = query
+            .phdrs
+            .ok_or_else(|| metadata("program headers missing from dl_iterate_phdr"))?;
+        Ok(NativeImage {
+            base: map.base,
+            name: Cow::Borrowed(map.name),
+            phdrs: unsafe { core::slice::from_raw_parts(ptr, count) },
+            #[cfg(target_env = "musl")]
+            tls_id: query.tls_id,
+            link_map: map.raw,
+        })
     }
 }
 
-impl Drop for NativeLibrary {
-    fn drop(&mut self) {
-        unsafe {
-            (self.close)(self.handle());
-        }
-    }
+/// `ehdr` must point to the kernel's process-lifetime vDSO mapping.
+pub(super) unsafe fn vdso(api: &HostApi, ehdr: *const ElfHeader) -> Result<NativeImage<'static>> {
+    let phdrs = unsafe { mapped_phdrs(ehdr) };
+    let first = phdrs
+        .iter()
+        .find(|p| p.program_type() == ElfProgramType::LOAD && p.p_offset() == 0)
+        .ok_or_else(|| metadata("vDSO ELF header outside PT_LOAD"))?;
+    let base = VmAddr::new((ehdr as usize).wrapping_sub(first.p_vaddr().get()));
+    let main = unsafe { NativeLibrary::open(api, None) }?;
+    let head = main.link_map(api)?;
+    let map = unsafe { NativeMap::list(head.raw.as_ptr()) }
+        .find(|map| map.base == base)
+        .ok_or_else(|| metadata("vDSO missing from native link map"))?;
+    Ok(NativeImage {
+        base,
+        phdrs,
+        name: Cow::Owned(map.name.into()),
+        #[cfg(target_env = "musl")]
+        tls_id: 0,
+        link_map: map.raw,
+    })
 }

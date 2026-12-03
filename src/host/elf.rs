@@ -48,7 +48,7 @@ impl HostMemory {
         }
 
         let path = ModulePath::try_from(path).map_err(|_| IoError::NullByteInPath)?;
-        let search = search_metadata(path, search_offsets(&entries), &strings)?;
+        let search = search_metadata(path, &entries, &strings)?;
         let needed = dynamic
             .needed_libs
             .iter()
@@ -226,35 +226,21 @@ fn is_export(symbol: &ElfSymbol) -> bool {
     symbol.is_exported()
         && match symbol.symbol_type() {
             ElfSymbolType::FUNC | ElfSymbolType::OBJECT | ElfSymbolType::TLS => true,
-            ElfSymbolType::GNU_IFUNC => cfg!(target_env = "gnu"),
+            ElfSymbolType::GNU_IFUNC => cfg!(any(target_env = "gnu", target_os = "android")),
             _ => false,
         }
 }
 
-fn search_offsets(entries: &[ElfDyn]) -> [Option<usize>; 3] {
-    let (mut soname, mut runpath, mut rpath) = (None, None, None);
-    for entry in entries {
-        let offset = match entry.tag() {
-            ElfDynamicTag::SONAME => &mut soname,
-            ElfDynamicTag::RUNPATH => &mut runpath,
-            ElfDynamicTag::RPATH => &mut rpath,
-            _ => continue,
-        };
-        offset.get_or_insert(entry.value());
-    }
-    [soname, runpath, rpath]
-}
-
-fn search_metadata(
-    path: ModulePath,
-    [soname, runpath, rpath]: [Option<usize>; 3],
-    strings: &[u8],
-) -> Result<ModuleSearch> {
-    let string = |offset: Option<usize>| {
-        offset
+fn search_metadata(path: ModulePath, entries: &[ElfDyn], strings: &[u8]) -> Result<ModuleSearch> {
+    let string = |tag| {
+        dynamic_value(entries, tag)
             .map(|offset| read_string(strings, offset).map(CStr::to_bytes))
             .transpose()
     };
-    let mut pool = SearchPathPool::new();
-    Ok(pool.module_search(path, string(soname)?, string(runpath)?, string(rpath)?))
+    Ok(SearchPathPool::new().module_search(
+        path,
+        string(ElfDynamicTag::SONAME)?,
+        string(ElfDynamicTag::RUNPATH)?,
+        string(ElfDynamicTag::RPATH)?,
+    ))
 }

@@ -17,3 +17,17 @@ fixture compiler when cross-compiling.
 The [mini-loader](../crates/mini-loader) exercises process startup in CI. The
 [Xtensa example](../examples/xtensa-qemu) calls a plugin through a custom memory
 mapping in QEMU. The [benchmarks](../benches/README.md) measure huge-page policy.
+
+## Android host imports
+
+Build the `host` test binary for the device ABI with an Android NDK API 30+
+clang driver. Use the same driver to build the fixture:
+
+```sh
+python3 tests/fixtures/android_host.py "$CC" target/android-host-fixtures
+```
+
+Copy the test binary, `libcounter.so`, and `counter.apk` to one directory
+on the device, then run the binary from that directory. The tests exercise
+the main executable, vDSO, APK imports, duplicate mappings, and native TLS
+access on two threads.

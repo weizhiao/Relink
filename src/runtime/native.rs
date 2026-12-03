@@ -111,15 +111,27 @@ unsafe fn resolve_native_ifunc(ptr: NonNull<u8>) -> Result<VmAddr> {
     const AT_HWCAP: usize = 16;
 
     let hwcap = crate::os::getauxval(AT_HWCAP) as u64;
-    let hwprobe = riscv_hwprobe();
-    let ifunc: extern "C" fn(u64, *mut core::ffi::c_void, *mut core::ffi::c_void) -> usize =
-        unsafe { core::mem::transmute(ptr.as_ptr() as usize) };
-    Ok(VmAddr::new(ifunc(hwcap, hwprobe, core::ptr::null_mut())))
+    #[cfg(target_os = "android")]
+    {
+        let ifunc: extern "C" fn(u64, *mut core::ffi::c_void) -> usize =
+            unsafe { core::mem::transmute(ptr.as_ptr()) };
+        Ok(VmAddr::new(ifunc(hwcap, core::ptr::null_mut())))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let ifunc: extern "C" fn(u64, *mut core::ffi::c_void, *mut core::ffi::c_void) -> usize =
+            unsafe { core::mem::transmute(ptr.as_ptr()) };
+        Ok(VmAddr::new(ifunc(
+            hwcap,
+            riscv_hwprobe(),
+            core::ptr::null_mut(),
+        )))
+    }
 }
 
 #[cfg(all(
     any(target_arch = "riscv32", target_arch = "riscv64"),
-    any(target_os = "linux", target_os = "android"),
+    target_os = "linux",
     any(feature = "std", feature = "use-syscall")
 ))]
 #[inline(always)]

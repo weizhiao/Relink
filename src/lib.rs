@@ -215,11 +215,7 @@ pub mod elf;
 mod entity;
 pub mod error;
 mod hint;
-#[cfg(all(
-    feature = "std",
-    target_os = "linux",
-    any(target_env = "gnu", target_env = "musl")
-))]
+#[cfg(relink_host)]
 pub mod host;
 pub mod image;
 pub mod input;

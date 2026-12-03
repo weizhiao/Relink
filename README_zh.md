@@ -129,7 +129,7 @@ elf_loader = { version = "0.19.1", default-features = false, features = ["std"] 
 
 | Feature | 默认 | 作用 |
 | --- | --- | --- |
-| `std` | 是 | 启用标准库集成和默认线程存储；在 Linux/Android 上使用原生平台服务，在使用 glibc 或 musl 的 Linux 上提供 `host::HostApi::open` |
+| `std` | 是 | 启用标准库集成和默认线程存储；在 Linux/Android 上使用原生平台服务，在使用 glibc 或 musl 的 Linux 以及 Android API 30+ 上提供 `host::HostApi::open` |
 | `lazy-binding` | 是 | 启用内置的本机 PLT/GOT lazy binder |
 | `object` | 是 | 启用可重定位目标文件（`ET_REL`）加载和 `LoaderRun::load_object()` |
 | `version` | 否 | 启用带符号版本的查找，例如 `get_version()` |

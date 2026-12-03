@@ -138,7 +138,7 @@ elf_loader = { version = "0.19.1", default-features = false, features = ["std"] 
 
 | Feature | Default | Purpose |
 | --- | --- | --- |
-| `std` | Yes | Enable standard-library integration and default thread storage; use native platform services on Linux/Android and enable `host::HostApi::open` on Linux with glibc or musl |
+| `std` | Yes | Enable standard-library integration and default thread storage; use native platform services on Linux/Android and enable `host::HostApi::open` on Linux with glibc or musl and on Android API 30+ |
 | `lazy-binding` | Yes | Enable the built-in native PLT/GOT lazy binder |
 | `object` | Yes | Enable relocatable object (`ET_REL`) loading and `LoaderRun::load_object()` |
 | `version` | No | Enable version-aware symbol lookup such as `get_version()` |

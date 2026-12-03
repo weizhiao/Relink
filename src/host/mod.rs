@@ -1,9 +1,9 @@
 //! Import libraries managed by the native Linux loader into a Relink scope.
 //!
-//! Available with `std` on Linux with glibc or dynamically linked musl. Imports
-//! retain the native handle and expose global/weak function, object and TLS
-//! exports. Both hosts preserve default and non-default GNU symbol versions.
-//! Programs that interpose libdl can use [`HostApi::discover`] during startup to find
+//! Available with `std` on Linux with glibc or dynamically linked musl, and on
+//! Android from API level 30. Imports retain the native handle and expose global/weak function, object and TLS
+//! exports, including GNU symbol versions with the `version` feature.
+//! On Linux, programs that interpose libdl can use `HostApi::discover` during startup to find
 //! the original entry points before calling [`HostApi::open`].
 //! Libraries are opened locally and are never added to a Relink scope implicitly.
 //!
@@ -23,8 +23,10 @@
 mod api;
 mod elf;
 mod error;
+mod library;
 mod memory;
 mod module;
+#[cfg_attr(target_os = "android", path = "android.rs")]
 mod native;
 mod tls;
 
