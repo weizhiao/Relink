@@ -58,6 +58,13 @@ pub trait RegionAccess: Send + Sync + 'static {
     /// # Safety
     /// The caller must ensure `offset` is inside this region.
     unsafe fn host_ptr(&self, offset: usize) -> Option<NonNull<u8>>;
+
+    /// Translates an offset for native instruction fetch, or returns `None`
+    /// when the backend cannot supply a native code address.
+    ///
+    /// # Safety
+    /// The caller must ensure `offset` is inside this region.
+    unsafe fn code_ptr(&self, offset: usize) -> Option<NonNull<u8>>;
 }
 
 /// Address-space view for an image mapped at VM addresses.
@@ -75,6 +82,10 @@ pub trait ImageMemory: Send + Sync {
     /// Translates an image address range into a host pointer when available.
     /// Dereferencing the pointer requires valid memory with the appropriate page permissions.
     fn host_ptr_range(&self, addr: VmAddr, len: usize) -> Option<NonNull<u8>>;
+
+    /// Translates an image address to its native instruction address when available.
+    /// Calling through it requires executable code with the expected ABI.
+    fn code_ptr(&self, addr: VmAddr) -> Option<NonNull<u8>>;
 
     /// Reads bytes from an image VM address.
     ///
@@ -158,6 +169,11 @@ where
     #[inline]
     fn host_ptr_range(&self, addr: VmAddr, len: usize) -> Option<NonNull<u8>> {
         (**self).host_ptr_range(addr, len)
+    }
+
+    #[inline]
+    fn code_ptr(&self, addr: VmAddr) -> Option<NonNull<u8>> {
+        (**self).code_ptr(addr)
     }
 
     #[inline]

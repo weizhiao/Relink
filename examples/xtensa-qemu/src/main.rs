@@ -1,23 +1,14 @@
 #![no_std]
 #![no_main]
 
-use core::{
-    ffi::{CStr, c_char},
-    ptr::addr_of_mut,
-};
-use elf_loader::{AddressSpaceId, Domain};
-
+use core::ptr::addr_of_mut;
 use elf_loader::{
-    Loader, Relocator,
-    image::{SyntheticModule, SyntheticSymbol},
-    input::ElfBinary,
-    memory::VmAddr,
-    os::FixedMmap,
+    AddressSpaceId, Domain, Loader, Relocator, input::ElfBinary, memory::VmAddr, os::FixedMmap,
 };
 use esp_backtrace as _;
 use esp_println::println;
 
-const FIXTURE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fixture.so"));
+const PLUGIN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/plugin.so"));
 const CAPACITY: usize = 8 * 1024;
 const EXEC_ALIAS_OFFSET: usize = 0x14_0000;
 
@@ -35,44 +26,25 @@ fn plugin_memory() -> FixedMmap {
     unsafe { FixedMmap::new(addr, host, CAPACITY) }
 }
 
-unsafe extern "C" fn print(message: *const c_char) {
-    println!("{}", unsafe { CStr::from_ptr(message) }.to_str().unwrap());
-}
-
 #[esp_hal::main]
 fn main() -> ! {
     let _peripherals = esp_hal::init(esp_hal::Config::default());
     esp_alloc::heap_allocator!(size: 128 * 1024);
 
-    let host = SyntheticModule::new(
-        &Domain::<elf_loader::arch::NativeArch>::native(AddressSpaceId::PROCESS),
-        "__host",
-        [SyntheticSymbol::function(c"print", print as *const ())],
-    );
-    let plugin = Loader::new()
+    let raw = Loader::new()
         .with_mmap(plugin_memory())
         .run(Domain::native(AddressSpaceId::PROCESS))
-        .load_dylib(ElfBinary::new("fixture.so", FIXTURE))
-        .and_then(|raw| Relocator::new().run(raw).with_modules([host])?.relocate());
+        .load_dylib(ElfBinary::new("plugin.so", PLUGIN))
+        .expect("load plugin");
+    let plugin = Relocator::new()
+        .run(raw)
+        .relocate()
+        .expect("relocate plugin");
 
-    match plugin {
-        Ok(plugin) => {
-            let hello = unsafe {
-                plugin
-                    .get::<unsafe extern "C" fn()>("hello").expect("symbol lookup failed")
-                    .expect("missing hello")
-            };
-            let fibonacci = unsafe {
-                plugin
-                    .get::<unsafe extern "C" fn(u32) -> u32>("fibonacci").expect("symbol lookup failed")
-                    .expect("missing fibonacci")
-            };
-
-            unsafe { hello() };
-            println!("fibonacci(10) = {}", unsafe { fibonacci(10) });
-        }
-        Err(error) => println!("load failed: {error}"),
-    }
-
+    // fixture.c exports unsigned fibonacci(unsigned).
+    let fibonacci = unsafe { plugin.get::<extern "C" fn(u32) -> u32>("fibonacci") }
+        .expect("look up fibonacci")
+        .expect("plugin exports fibonacci");
+    println!("fibonacci(10) = {}", fibonacci(10));
     esp_hal::system::software_reset()
 }

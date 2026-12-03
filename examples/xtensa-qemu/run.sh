@@ -95,8 +95,9 @@ trap 'exit 130' INT TERM
     -no-reboot >"$log" 2>&1 &
 qemu_pid=$!
 
+expected="fibonacci(10) = 55"
 for _ in {1..200}; do
-    if grep -q "fibonacci(10) = 55\\|load failed:" "$log"; then
+    if grep -Fq "$expected" "$log"; then
         break
     fi
     if ! kill -0 "$qemu_pid" 2>/dev/null; then
@@ -108,8 +109,7 @@ done
 cleanup
 cat "$log"
 
-if grep -q "Hello, World!" "$log" &&
-    grep -q "fibonacci(10) = 55" "$log"; then
+if grep -Fq "$expected" "$log"; then
     exit 0
 fi
 

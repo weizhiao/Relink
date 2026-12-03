@@ -280,7 +280,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
                 let word = <Arch::Layout as ElfLayout>::Word::from_usize(resolved.get());
                 unsafe { helper.memory().write_value(place, word)? };
                 continue;
-            } else if unlikely(Arch::TLSDESC == Some(r_type)) {
+            } else if unlikely(Arch::is_tlsdesc(r_type)) {
                 // If the resolver cannot provide a TLSDESC binding, keep the
                 // specific TLS failure for the final error while still giving
                 // the post handler a chance.

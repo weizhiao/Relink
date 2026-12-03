@@ -160,10 +160,10 @@
 //!   and object loading.
 //! - The crate currently targets `x86_64`, `x86`, `aarch64`, `arm`, `riscv64`, `riscv32`,
 //!   and `loongarch64`.
-//! - Little-endian Xtensa ELF32 images have basic cross-architecture dynamic
-//!   relocation support; lazy binding, native runtime hooks, and TLS relocation
-//!   support are pending.
+//! - Little-endian Xtensa ELF32 shared libraries support TLS relocations and lazy PLT
+//!   binding. Native ABI support is tested on the ESP32 windowed ABI in QEMU.
 //! - Relocatable object support is currently centered on `x86_64` and `riscv64`.
+#![cfg_attr(target_arch = "xtensa", feature(asm_experimental_arch))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(not(feature = "std"), no_std)]
 #![warn(

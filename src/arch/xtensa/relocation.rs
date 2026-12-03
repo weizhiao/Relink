@@ -5,7 +5,7 @@ use elf::abi::EM_XTENSA;
 use crate::{
     LazyBindingError, RelocationError, Result,
     arch::ArchKind,
-    elf::{Elf32Layout, ElfLayout, ElfMachine, ElfRelEntry, ElfRela, ElfRelocationType, ElfWord},
+    elf::{Elf32Layout, ElfMachine, ElfRela, ElfRelocationType},
     lazy::LazyPlacement,
     memory::{ImageMemory, ImageMemoryExt, RegionAccess},
     relocation::{HandleResult, RelocationArch, RelocationEvent},
@@ -29,11 +29,8 @@ const R_XTENSA_TLS_CALL: u32 = 56;
 
 /// Xtensa 32-bit architecture marker.
 ///
-/// The current backend supports little-endian ELF32 images and eager dynamic
-/// relocation, including `TLS_DTPOFF` and `TLS_TPOFF` through a custom TLS
-/// resolver. Lazy binding is available through a custom binder; split TLSDESC
-/// relocations, object relocation, and same-process native runtime hooks are
-/// not yet supported.
+/// Supports little-endian ELF32 shared libraries, including split TLS descriptors.
+/// Native execution is tested on the ESP32 windowed ABI.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct XtensaArch;
 
@@ -54,7 +51,12 @@ impl RelocationArch for XtensaArch {
     const DTPMOD: Option<ElfRelocationType> = None;
     const DTPOFF: ElfRelocationType = ElfRelocationType::new(R_XTENSA_TLS_DTPOFF);
     const TPOFF: ElfRelocationType = ElfRelocationType::new(R_XTENSA_TLS_TPOFF);
+    const SUPPORTS_NATIVE_RUNTIME: bool = cfg!(target_arch = "xtensa");
     const LAZY_BINDING: LazyPlacement = LazyPlacement::Custom;
+
+    fn is_tlsdesc(r_type: ElfRelocationType) -> bool {
+        matches!(r_type.raw(), R_XTENSA_TLSDESC_FN | R_XTENSA_TLSDESC_ARG)
+    }
 
     #[inline]
     fn apply_relative<Memory>(rel: &Self::Relocation, memory: &Memory) -> Result<()>
@@ -63,10 +65,9 @@ impl RelocationArch for XtensaArch {
     {
         let base = memory.base();
         let place = base + rel.r_offset();
-        let addend =
-            unsafe { memory.read_value::<<Self::Layout as ElfLayout>::Word>(place)? }.to_usize();
-        let word = <Self::Layout as ElfLayout>::Word::from_usize(base.get().wrapping_add(addend));
-        unsafe { memory.write_value(place, word) }
+        unsafe {
+            memory.update_value::<u32>(place, |addend| addend.wrapping_add(base.get() as u32))
+        }
     }
 
     #[inline]
@@ -79,26 +80,30 @@ impl RelocationArch for XtensaArch {
         Tls: TlsResolver<Self>,
     {
         let rel = event.rel();
-        if rel.r_type().raw() != R_XTENSA_RTLD {
-            return Ok(HandleResult::Unhandled);
-        }
-
-        let place = event.lib().segments().base() + rel.r_offset();
-        let addend = rel.read_addend(event.lib().segments(), place)?;
-        let value = match addend {
-            1 => event.lazy().map(|lazy| lazy.resolver()),
-            2 => event.lazy().map(|lazy| lazy.context()),
-            _ => {
-                return Err(RelocationError::LazyBinding(LazyBindingError::Unsupported).into());
+        let memory = event.lib().segments();
+        let place = memory.base() + rel.r_offset();
+        let value = match (rel.r_type().raw(), event.tls_descriptor) {
+            (R_XTENSA_TLSDESC_FN, Some(desc)) => desc.resolver().get(),
+            (R_XTENSA_TLSDESC_ARG, Some(desc)) => desc.arg(),
+            (R_XTENSA_RTLD, _) => {
+                // Eager relocation replaces the jump slots directly.
+                let value = match rel.r_addend() {
+                    1 => event.lazy().map(|lazy| lazy.resolver()),
+                    2 => event.lazy().map(|lazy| lazy.context()),
+                    _ => {
+                        return Err(
+                            RelocationError::LazyBinding(LazyBindingError::Unsupported).into()
+                        );
+                    }
+                };
+                let Some(value) = value else {
+                    return Ok(HandleResult::Handled);
+                };
+                value.get()
             }
+            _ => return Ok(HandleResult::Unhandled),
         };
-
-        // Eager binding overwrites every JUMP_SLOT, so these runtime entries
-        // are only needed when a lazy binder is active.
-        if let Some(value) = value {
-            let word = <Self::Layout as ElfLayout>::Word::from_usize(value.get());
-            unsafe { event.lib().segments().write_value(place, word)? };
-        }
+        unsafe { memory.write_value(place, value as u32)? };
         Ok(HandleResult::Handled)
     }
 

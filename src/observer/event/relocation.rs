@@ -7,7 +7,7 @@ use crate::{
     lazy::LazyValues,
     memory::{HostRegion, RegionAccess, VmAddr},
     relocation::{BindingDeps, RelocationArch, SymDef, SymbolResolver},
-    tls::TlsResolver,
+    tls::{TlsDescBinding, TlsResolver},
 };
 
 /// Context passed to relocation observer hooks.
@@ -26,6 +26,7 @@ pub struct RelocationEvent<
     resolver: &'a SymbolResolver<'a, Arch>,
     bindings: &'a mut BindingDeps,
     symbols: SymbolTableView<'a, Arch::Layout>,
+    pub(crate) tls_descriptor: Option<&'a TlsDescBinding>,
 }
 
 impl<'a, D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
@@ -46,6 +47,7 @@ impl<'a, D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: T
             resolver,
             bindings,
             symbols,
+            tls_descriptor: None,
         }
     }
 

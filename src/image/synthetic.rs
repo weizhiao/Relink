@@ -32,6 +32,11 @@ impl ImageMemory for UnmappedImageMemory {
     }
 
     #[inline]
+    fn code_ptr(&self, _addr: VmAddr) -> Option<NonNull<u8>> {
+        None
+    }
+
+    #[inline]
     unsafe fn read_bytes(&self, _addr: VmAddr, dst: &mut [u8]) -> Result<()> {
         if dst.is_empty() {
             return Ok(());

@@ -1,10 +1,7 @@
 # Xtensa QEMU Example
 
-This example runs Relink on an ESP32 emulated by QEMU. The firmware:
-
-- loads an Xtensa shared library into RTC Fast Memory;
-- provides the shared library with a host `print` symbol;
-- calls its exported `hello()` and `fibonacci()` functions.
+The ESP32 firmware loads a C shared library into RTC Fast Memory, calls its
+exported `fibonacci` function, and prints the result.
 
 ## Setup
 
@@ -39,7 +36,6 @@ Run the example from the repository root:
 The relevant runtime output is:
 
 ```text
-Hello, World!
 fibonacci(10) = 55
 ```
 

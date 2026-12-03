@@ -1,6 +1,9 @@
 use super::{MadviseAdvice, MapFlags, PageSize, ProtFlags};
 use crate::memory::{MappedRegion, RegionAccess, VmAddr};
+#[cfg(not(target_has_atomic = "ptr"))]
+use crate::sync::Arc;
 use crate::{MmapError, Result};
+#[cfg(target_has_atomic = "ptr")]
 use alloc::sync::Arc;
 
 /// Address preference, size, and alignment of a newly created mapping.

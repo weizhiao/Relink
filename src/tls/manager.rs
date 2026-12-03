@@ -49,6 +49,9 @@ impl DefaultTlsResolver {
     }
 
     /// Returns the current thread pointer.
+    ///
+    /// # Panics
+    /// Panics on Xtensa cores without a hardware thread pointer.
     pub fn get_thread_pointer() -> *mut u8 {
         unsafe { get_thread_pointer() }
     }

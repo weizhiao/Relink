@@ -95,13 +95,13 @@ impl TlsDescBinding {
         Self { resolver, arg }
     }
 
-    /// Resolver function pointer written to the first TLSDESC word.
+    /// Target address of the descriptor resolver function.
     #[inline]
     pub const fn resolver(&self) -> VmAddr {
         self.resolver
     }
 
-    /// Resolver argument written to the second TLSDESC word.
+    /// Argument passed to the descriptor resolver.
     #[inline]
     pub const fn arg(&self) -> usize {
         self.arg

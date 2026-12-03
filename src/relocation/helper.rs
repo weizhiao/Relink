@@ -12,9 +12,9 @@ use crate::{
         BindingEffect, HandleResult, RelocationArch, RelocationEvent, SymDef, SymbolResolver,
     },
     segment::ElfSegments,
-    tls::{TLS_GET_ADDR_SYMBOL, TlsResolver},
+    tls::{TLS_GET_ADDR_SYMBOL, TlsDescBinding, TlsRelocOutcome, TlsResolver},
 };
-use alloc::vec::Vec;
+use alloc::{collections::BTreeMap, vec::Vec};
 
 /// Providers actually selected while relocating one module.
 ///
@@ -81,6 +81,7 @@ pub(crate) struct RelocHelper<
     pub(crate) core: &'find ElfCore<D, Arch, R, Tls>,
     resolver: &'find SymbolResolver<'find, Arch>,
     symbol_cache: Option<SymbolCache<'find, Arch>>,
+    pub(crate) split_tlsdesc: BTreeMap<(usize, isize), TlsDescBinding>,
     bindings: BindingDeps,
     symbols: SymbolTableView<'find, Arch::Layout>,
     memory: Memory,
@@ -108,6 +109,7 @@ where
             core,
             resolver,
             symbol_cache: None,
+            split_tlsdesc: Default::default(),
             bindings,
             symbols,
             memory,
@@ -150,6 +152,25 @@ where
         self.observer.on_relocation_post(&mut event)
     }
 
+    pub(crate) fn relocate_custom_tlsdesc(
+        &mut self,
+        rel: &ElfRelType<Arch>,
+        desc: &TlsDescBinding,
+    ) -> Result<TlsRelocOutcome> {
+        let mut event = RelocationEvent::new(
+            self.core,
+            rel,
+            self.resolver,
+            &mut self.bindings,
+            self.symbols,
+        );
+        event.tls_descriptor = Some(desc);
+        Ok(match Arch::relocate_custom(&mut event)? {
+            HandleResult::Handled => TlsRelocOutcome::Applied,
+            HandleResult::Unhandled => TlsRelocOutcome::Failed(RelocReason::Unsupported),
+        })
+    }
+
     #[inline]
     pub(crate) fn handle_fallback(
         &mut self,
@@ -164,6 +185,7 @@ where
             self.symbols,
         );
         if matches!(reason, RelocReason::Unsupported)
+            && !Arch::is_tlsdesc(rel.r_type())
             && !Arch::relocate_custom(&mut event)?.is_unhandled()
         {
             return Ok(());

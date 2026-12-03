@@ -160,6 +160,11 @@ impl<R: RegionAccess> ImageMemory for ObjectSegmentView<'_, R> {
     }
 
     #[inline]
+    fn code_ptr(&self, addr: VmAddr) -> Option<NonNull<u8>> {
+        self.segment_for_addr(addr).ok()?.code_ptr(addr)
+    }
+
+    #[inline]
     unsafe fn read_bytes(&self, addr: VmAddr, dst: &mut [u8]) -> Result<()> {
         unsafe { self.segment_for_addr(addr)?.read_bytes(addr, dst) }
     }

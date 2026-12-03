@@ -11,6 +11,13 @@ use crate::{
 use alloc::boxed::Box;
 use core::ptr::NonNull;
 
+// Assembly resolvers on other architectures use the same field layout.
+#[repr(C)]
+pub(crate) struct DynamicArg {
+    pub(crate) entry: usize,
+    pub(crate) index: TlsIndex,
+}
+
 /// Provides per-thread storage for a registered TLS module.
 ///
 /// The registry assigns IDs and metadata; the provider publishes templates and
@@ -95,23 +102,25 @@ pub trait TlsResolver<Arch: RelocationArch>: Clone + Send + Sync + 'static {
     ///
     /// The default uses native ABI stubs; non-native runtimes must override it.
     /// A defined symbol must belong to this resolver's namespace. Its module and
-    /// runtime must remain valid while the descriptor is in use.
+    /// runtime must remain valid while the descriptor is in use. On Xtensa the
+    /// linker may share a function literal across offsets of the same TLS symbol,
+    /// so the resolver entry must accept the arguments for all of those offsets.
     #[inline]
     fn bind_tlsdesc(&self, request: TlsDescRequest) -> Result<TlsDescSetup> {
-        // The containing image owns these arguments. Module dependencies keep the
-        // defining image alive; imported providers retain their original storage.
-        #[repr(C)]
-        struct DynamicArg {
-            entry: usize,
-            index: TlsIndex,
-        }
-
-        if !Arch::SUPPORTS_NATIVE_RUNTIME || Arch::TLSDESC.is_none() {
+        if !Arch::SUPPORTS_NATIVE_RUNTIME
+            || !cfg!(any(
+                target_arch = "aarch64",
+                target_arch = "x86_64",
+                target_arch = "xtensa"
+            ))
+        {
             return Err(TlsError::ResolverUnsupported.into());
         }
         match request {
             TlsDescRequest::Defined { module, offset } => {
-                if let Some(tp_offset) = module.tp_offset() {
+                if let Some(tp_offset) = module.tp_offset()
+                    && crate::arch::HAS_THREAD_POINTER
+                {
                     return Ok(TlsDescSetup::new(TlsDescBinding::new(
                         VmAddr::from_ptr(tlsdesc_resolver_static as *const ()),
                         VmAddr::new(offset)

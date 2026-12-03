@@ -162,6 +162,14 @@ impl<R: RegionAccess> ImageMemory for ElfSegments<R> {
     }
 
     #[inline]
+    fn code_ptr(&self, addr: VmAddr) -> Option<NonNull<u8>> {
+        if !self.contains_addr(addr) {
+            return None;
+        }
+        unsafe { self.region.code_ptr(self.region_offset(addr)) }
+    }
+
+    #[inline]
     unsafe fn read_bytes(&self, addr: VmAddr, dst: &mut [u8]) -> Result<()> {
         let offset = addr.wrapping_offset_from(self.base);
         dst.copy_from_slice(&self.read_view::<u8>(offset, dst.len())?);

@@ -2,7 +2,7 @@ use super::{TlsDescRequest, TlsModule};
 use crate::{
     ByteRepr, RelocReason, Result,
     elf::{ElfLayout, ElfRelEntry, ElfRelType, ElfWord},
-    memory::{ImageMemory, ImageMemoryExt, RegionAccess, VmAddr, VmOffset},
+    memory::{ImageMemory, ImageMemoryExt, RegionAccess, VmAddr},
     observer::RelocationObserver,
     relocation::{BindingEffect, RelocHelper, RelocationArch},
     tls::TlsResolver,
@@ -66,13 +66,20 @@ where
         let place = base + rel.r_offset();
         let r_addend = rel.read_addend(memory, place)?;
 
+        let is_descriptor = Arch::is_tlsdesc(r_type);
+        let is_split = is_descriptor && Arch::TLSDESC != Some(r_type);
+        let key = (r_sym, r_addend);
+        if is_split && let Some(desc) = self.split_tlsdesc.get(&key).copied() {
+            return self.relocate_custom_tlsdesc(rel, &desc);
+        }
+
         // Symbol zero refers to the current module. Undefined weak symbols leave
         // ordinary TLS relocations untouched, but require an explicit TLSDESC.
         let symbol = if r_sym == 0 {
             None
         } else {
             match self.tls_symbol(rel) {
-                Ok(TlsSymbol::UndefinedWeak) if Arch::TLSDESC != Some(r_type) => {
+                Ok(TlsSymbol::UndefinedWeak) if !is_descriptor => {
                     return Ok(TlsRelocOutcome::Applied);
                 }
                 Ok(symbol) => Some(symbol),
@@ -126,7 +133,7 @@ where
                     )?;
                 }
             }
-            value if Arch::TLSDESC == Some(value) => {
+            _ if is_descriptor => {
                 let request = if matches!(symbol, Some(TlsSymbol::UndefinedWeak)) {
                     TlsDescRequest::UndefinedWeak {
                         addend: r_addend as usize,
@@ -142,21 +149,16 @@ where
                             .get(),
                     }
                 };
-                let setup = self.core.tls_resolver().bind_tlsdesc(request)?;
-                let (desc, state) = setup.into_parts();
-                let arg_place = place
-                    + VmOffset::new(core::mem::size_of::<<Arch::Layout as ElfLayout>::Word>());
-                unsafe {
-                    memory.write_value(
-                        place,
-                        <Arch::Layout as ElfLayout>::Word::from_usize(desc.resolver().get()),
-                    )?;
-                    memory.write_value(
-                        arg_place,
-                        <Arch::Layout as ElfLayout>::Word::from_usize(desc.arg()),
-                    )?;
-                }
+                let (desc, state) = self.core.tls_resolver().bind_tlsdesc(request)?.into_parts();
                 self.core.retain_tls_descriptor(state);
+                if is_split {
+                    self.split_tlsdesc.insert(key, desc);
+                    self.record_binding(effect);
+                    return self.relocate_custom_tlsdesc(rel, &desc);
+                }
+                type Word<A> = <<A as RelocationArch>::Layout as ElfLayout>::Word;
+                let pair = [desc.resolver().get(), desc.arg()].map(Word::<Arch>::from_usize);
+                unsafe { memory.write_value(place, pair)? };
             }
             _ => unreachable!("handle_tls_reloc called with a non-TLS relocation"),
         }

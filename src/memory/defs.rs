@@ -320,6 +320,11 @@ impl<R: RegionAccess> MappedRegion<R> {
     }
 
     #[inline]
+    pub(crate) unsafe fn code_ptr(&self, offset: usize) -> Option<NonNull<u8>> {
+        unsafe { self.0.region.code_ptr(offset) }
+    }
+
+    #[inline]
     pub(crate) unsafe fn mprotect(&self, addr: VmAddr, len: usize, prot: ProtFlags) -> Result<()> {
         match &self.0.control {
             Some(control) => unsafe { control.mapper.mprotect(addr, len, prot) },

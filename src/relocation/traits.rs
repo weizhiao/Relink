@@ -79,7 +79,7 @@ pub trait RelocationArch: 'static {
     const DTPOFF: ElfRelocationType;
     /// TLS static thread-pointer offset relocation type.
     const TPOFF: ElfRelocationType;
-    /// TLSDESC relocation type, if the architecture defines one.
+    /// Relocation that writes a contiguous TLS descriptor (resolver and argument).
     const TLSDESC: Option<ElfRelocationType> = None;
     /// DTV offset used by this architecture's TLS ABI.
     const TLS_DTV_OFFSET: usize = 0;
@@ -125,7 +125,12 @@ pub trait RelocationArch: 'static {
         Self::DTPMOD == Some(r_type)
             || Self::DTPOFF == r_type
             || Self::TPOFF == r_type
-            || Self::TLSDESC == Some(r_type)
+            || Self::is_tlsdesc(r_type)
+    }
+
+    /// Whether a relocation installs all or part of a TLS descriptor.
+    fn is_tlsdesc(r_type: ElfRelocationType) -> bool {
+        Self::TLSDESC == Some(r_type)
     }
 
     /// Handles a dynamic relocation not covered by the common relocation classes.

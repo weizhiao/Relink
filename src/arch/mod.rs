@@ -130,6 +130,9 @@ impl core::fmt::Display for ArchKind {
     }
 }
 
+#[cfg(not(target_arch = "xtensa"))]
+pub(crate) const HAS_THREAD_POINTER: bool = true;
+
 pub mod aarch64;
 pub mod arm;
 pub mod loongarch64;

@@ -53,6 +53,14 @@ impl<'a, Arch: RelocationArch> CodeContext<'a, Arch> {
             .host_ptr_range(addr, 1)
             .ok_or(MmapError::HostPointerUnavailable.into())
     }
+
+    /// Translates an image address for native instruction fetch.
+    #[inline]
+    pub fn code_ptr(&self, addr: VmAddr) -> Result<core::ptr::NonNull<u8>> {
+        self.memory
+            .code_ptr(addr)
+            .ok_or(MmapError::HostPointerUnavailable.into())
+    }
 }
 
 /// Executes code in the target runtime.

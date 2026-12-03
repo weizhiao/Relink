@@ -51,6 +51,10 @@ impl ImageMemory for HostMemory {
         NonNull::new(addr.as_mut_ptr())
     }
 
+    fn code_ptr(&self, addr: VmAddr) -> Option<NonNull<u8>> {
+        self.host_ptr_range(addr, 1)
+    }
+
     unsafe fn read_bytes(&self, addr: VmAddr, dst: &mut [u8]) -> Result<()> {
         if !dst.is_empty() {
             let src = self

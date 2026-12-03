@@ -125,6 +125,11 @@ impl RegionAccess for HostRegion {
     unsafe fn host_ptr(&self, offset: usize) -> Option<NonNull<u8>> {
         Some(unsafe { NonNull::new_unchecked(self.host_ptr.cast::<u8>().add(offset)) })
     }
+
+    #[inline]
+    unsafe fn code_ptr(&self, offset: usize) -> Option<NonNull<u8>> {
+        unsafe { self.host_ptr(offset) }
+    }
 }
 
 // SAFETY: the backing remains valid across threads while a mapped handle exists.

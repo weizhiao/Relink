@@ -256,13 +256,21 @@ impl NativeCodeExecutor {
             Err(CodeError::NativeUnsupported.into())
         }
     }
+
+    #[inline]
+    fn code_ptr<Arch: RelocationArch>(
+        ctx: CodeContext<'_, Arch>,
+        addr: VmAddr,
+    ) -> Result<NonNull<u8>> {
+        Self::ensure_supported::<Arch>()?;
+        ctx.code_ptr(addr)
+    }
 }
 
 impl<Arch: RelocationArch> CodeExecutor<Arch> for NativeCodeExecutor {
     #[inline]
     fn call_init(&self, ctx: CodeContext<'_, Arch>, function: VmAddr) -> Result<()> {
-        Self::ensure_supported::<Arch>()?;
-        let ptr = ctx.host_ptr(function)?;
+        let ptr = Self::code_ptr(ctx, function)?;
         if let Some(provider) = self.init_args {
             let args = provider();
             #[cfg(all(windows, target_arch = "x86_64"))]
@@ -280,17 +288,14 @@ impl<Arch: RelocationArch> CodeExecutor<Arch> for NativeCodeExecutor {
 
     #[inline]
     fn call_fini(&self, ctx: CodeContext<'_, Arch>, function: VmAddr) -> Result<()> {
-        Self::ensure_supported::<Arch>()?;
-        let ptr = ctx.host_ptr(function)?;
+        let ptr = Self::code_ptr(ctx, function)?;
         unsafe { call_native_no_args(ptr) };
         Ok(())
     }
 
     #[inline]
     fn resolve_ifunc(&self, ctx: CodeContext<'_, Arch>, resolver: VmAddr) -> Result<VmAddr> {
-        Self::ensure_supported::<Arch>()?;
-        let ptr = ctx.host_ptr(resolver)?;
-        debug_assert!(Arch::SUPPORTS_NATIVE_RUNTIME);
+        let ptr = Self::code_ptr(ctx, resolver)?;
         unsafe { resolve_native_ifunc(ptr) }
     }
 
@@ -302,7 +307,6 @@ impl<Arch: RelocationArch> CodeExecutor<Arch> for NativeCodeExecutor {
         index: TlsIndex,
     ) -> Result<VmAddr> {
         Self::ensure_supported::<Arch>()?;
-        debug_assert!(Arch::SUPPORTS_NATIVE_RUNTIME);
         Ok(unsafe { resolve_native_tls(resolver, &index) })
     }
 }
