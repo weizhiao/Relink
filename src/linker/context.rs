@@ -140,10 +140,7 @@ where
 
     /// Finds the committed mapping containing `addr`.
     pub fn address_at(&self, addr: VmAddr) -> Option<AddressMatch> {
-        self.committed
-            .addresses
-            .find(addr)
-            .map(|(owner, range)| AddressMatch { owner, range })
+        self.committed.addresses.find(addr)
     }
 
     /// Retains a read-only address index for the current committed modules.

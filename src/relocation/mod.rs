@@ -13,7 +13,7 @@ mod traits;
 
 pub(crate) use dynamic::DynamicRelocation;
 pub use dynamic::{relocate_relative, relocate_relr};
-pub(crate) use helper::{BindingDeps, RelocHelper};
+pub(crate) use helper::{BindingDeps, RelocHelper, SymbolCache};
 pub(crate) use symbol::{BindingEffect, SymDef, SymbolRegistry, SymbolResolver, SymbolSearch};
 #[cfg(feature = "object")]
 pub(crate) use traits::ObjectRelocation;

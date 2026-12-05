@@ -7,7 +7,7 @@ use crate::{
     arch::NativeArch,
     elf::{ElfFileType, ElfHeader, ElfLayout, ElfPhdr, ElfProgramType, ElfShdr},
     image::{
-        RawDylib, RawDynamic, RawElf, RawExec, ScannedDynamic, ScannedDynamicLoadParts, ScannedElf,
+        RawDynamic, RawElf, RawExec, ScannedDynamic, ScannedDynamicLoadParts, ScannedElf,
         ScannedExec, SearchPathPool,
     },
     input::{ElfReader, IntoElfReader, ModuleSourceId, PathBuf},
@@ -245,7 +245,7 @@ where
                         self.search_paths.as_deref_mut(),
                         "Loaded dynamic image",
                     )
-                    .map(|image| RawElf::Dylib(image.into()))
+                    .map(RawElf::Dylib)
                 }
             }
             other => Err(ParseEhdrError::UnexpectedFileType {
@@ -271,16 +271,13 @@ where
     /// let raw = loader.load_dylib("path/to/liba.so").unwrap();
     /// let lib = Relocator::new().run(raw).relocate().unwrap();
     /// ```
-    pub fn load_dylib<I>(&mut self, input: I) -> Result<RawDylib<D, Arch, M::Region, Tls>>
+    pub fn load_dylib<I>(&mut self, input: I) -> Result<RawDynamic<D, Arch, M::Region, Tls>>
     where
         I: IntoElfReader,
     {
         let object = input.into_reader()?;
         let ehdr = self.read_expected_ehdr(&object, ExpectedElf::Dylib)?;
-        let dynamic = self.load_dynamic_impl(&object, ehdr)?;
-        let dylib = dynamic.into();
-
-        Ok(dylib)
+        self.load_dynamic_impl(&object, ehdr)
     }
 
     /// Maps an `ET_DYN` or `ET_EXEC` image containing a `PT_DYNAMIC` segment.

@@ -1,6 +1,6 @@
 use crate::Result;
 use crate::elf::{ElfLayout, ElfShdr, ElfStringTable, ElfSymbol, SymbolTableView};
-use crate::memory::{ImageMemory, MappedView};
+use crate::memory::{ImageMemory, MappedView, VmAddr, VmOffset};
 use crate::object::{section_bytes, section_entries_mut};
 use core::fmt::Debug;
 
@@ -53,5 +53,17 @@ impl<L: ElfLayout> ObjectSymbolTable<L> {
     #[inline]
     pub(crate) fn symbols_mut(&mut self) -> &mut [ElfSymbol<L>] {
         self.symbols
+    }
+}
+
+impl<L: ElfLayout> SymbolTableView<'_, L> {
+    pub(crate) fn object_symbol_addr(&self, base: VmAddr, index: usize) -> VmAddr {
+        if index == 0 {
+            return VmAddr::null();
+        }
+        let symbol = self
+            .get_raw(index)
+            .expect("relocation symbol index is out of bounds");
+        base + VmOffset::new(symbol.st_value())
     }
 }

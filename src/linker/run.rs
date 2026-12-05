@@ -138,7 +138,7 @@ where
         let slot = {
             let mut session: ResolveSession<D, Arch, M::Region, Tls> =
                 ResolveSession::new(context.committed.reservation_returns());
-            let tokens = context.search_paths.tokens();
+            let tokens = context.search_paths.tokens().clone();
             let resolve_context = ResolveContext::new(&mut context.committed, &mut session, tokens);
             resolve_context.resolve_committed_root(root, caller, &self.linker.resolver)?
         };
@@ -180,7 +180,7 @@ where
         let key = ModuleKey::from(key);
         let linker = self.linker;
         let mut session = ResolveSession::new(context.committed.reservation_returns());
-        let tokens = context.search_paths.tokens();
+        let tokens = context.search_paths.tokens().clone();
         let mut loader = linker
             .loader
             .run(context.domain.clone())
@@ -233,7 +233,7 @@ where
             session.bind_key(key, root);
             return Ok(PreparedLoad::new(root, session, context));
         }
-        let tokens = context.search_paths.tokens();
+        let tokens = context.search_paths.tokens().clone();
         let mut loader = linker
             .loader
             .run(context.domain.clone())

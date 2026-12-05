@@ -447,7 +447,7 @@ impl ElfStringTable {
 }
 
 /// Read-only symbol table view shared by dynamic and relocatable symbol tables.
-pub struct SymbolTableView<'symtab, L: ElfLayout = NativeElfLayout> {
+pub(crate) struct SymbolTableView<'symtab, L: ElfLayout = NativeElfLayout> {
     pub(crate) symbols: &'symtab [ElfSymbol<L>],
     pub(crate) strtab: &'symtab ElfStringTable,
     #[cfg(feature = "version")]
@@ -464,7 +464,7 @@ impl<'symtab, L: ElfLayout> Clone for SymbolTableView<'symtab, L> {
 }
 
 /// Read-only dynamic symbol table of an ELF file.
-pub struct SymbolTable<L: ElfLayout = NativeElfLayout> {
+pub(crate) struct SymbolTable<L: ElfLayout = NativeElfLayout> {
     /// Hash table for efficient symbol lookup.
     pub(crate) hashtab: HashTable<L>,
 
@@ -703,7 +703,7 @@ impl<'symtab, L: ElfLayout> SymbolEntry<'symtab, L> {
 impl<L: ElfLayout> SymbolTable<L> {
     /// Borrows the symbol entries, names, and version information.
     #[inline]
-    pub fn view(&self) -> SymbolTableView<'_, L> {
+    pub(crate) fn view(&self) -> SymbolTableView<'_, L> {
         SymbolTableView {
             symbols: self.symbols,
             strtab: &self.strtab,
@@ -722,12 +722,6 @@ impl<L: ElfLayout> SymbolTable<L> {
     pub(crate) fn lookup(&self, lookup: &mut SymbolLookup<'_>) -> Option<&ElfSymbol<L>> {
         self.hashtab.lookup(self.view(), lookup)
     }
-
-    /// Looks up a symbol by its name.
-    pub fn lookup_by_name(&self, name: impl AsRef<[u8]>) -> Option<&ElfSymbol<L>> {
-        let mut lookup = SymbolLookup::new(name.as_ref());
-        self.lookup(&mut lookup)
-    }
 }
 
 impl<'symtab, L: ElfLayout> SymbolTableView<'symtab, L> {
@@ -738,7 +732,7 @@ impl<'symtab, L: ElfLayout> SymbolTableView<'symtab, L> {
     }
 
     /// Returns the symbol table entry for the given index.
-    pub fn entry(&self, index: usize) -> SymbolEntry<'symtab, L> {
+    pub(crate) fn entry(&self, index: usize) -> SymbolEntry<'symtab, L> {
         let symbol = &self.symbols[index];
         SymbolEntry::new(
             symbol,

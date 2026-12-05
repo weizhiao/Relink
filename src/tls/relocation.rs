@@ -58,19 +58,21 @@ where
         }
     }
 
-    pub(crate) fn handle_tls_reloc(&mut self, rel: &ElfRelType<Arch>) -> Result<TlsRelocOutcome> {
+    pub(crate) fn handle_tls_reloc(
+        &mut self,
+        rel: &ElfRelType<Arch>,
+        place: VmAddr,
+    ) -> Result<TlsRelocOutcome> {
         let r_type = rel.r_type();
         let r_sym = rel.r_symbol();
         let memory = self.memory();
-        let base = memory.base();
-        let place = base + rel.r_offset();
         let r_addend = rel.read_addend(memory, place)?;
 
         let is_descriptor = Arch::is_tlsdesc(r_type);
         let is_split = is_descriptor && Arch::TLSDESC != Some(r_type);
         let key = (r_sym, r_addend);
         if is_split && let Some(desc) = self.split_tlsdesc.get(&key).copied() {
-            return self.relocate_custom_tlsdesc(rel, &desc);
+            return self.relocate_custom_tlsdesc(rel, place, &desc);
         }
 
         // Symbol zero refers to the current module. Undefined weak symbols leave
@@ -154,7 +156,7 @@ where
                 if is_split {
                     self.split_tlsdesc.insert(key, desc);
                     self.record_binding(effect);
-                    return self.relocate_custom_tlsdesc(rel, &desc);
+                    return self.relocate_custom_tlsdesc(rel, place, &desc);
                 }
                 type Word<A> = <<A as RelocationArch>::Layout as ElfLayout>::Word;
                 let pair = [desc.resolver().get(), desc.arg()].map(Word::<Arch>::from_usize);

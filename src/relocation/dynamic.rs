@@ -251,16 +251,16 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         // Process PLT relocations
         let pltrel = reloc.pltrel.as_slice();
         for rel in pltrel {
-            if !helper.handle_pre(rel)?.is_unhandled() {
+            let place = base + rel.r_offset();
+            if !helper.handle_pre(rel, place)?.is_unhandled() {
                 continue;
             }
             let r_type = rel.r_type();
-            let place = base + rel.r_offset();
             let mut failure_reason = RelocReason::Unsupported;
 
             // Handle jump slot relocations
             if likely(r_type == Arch::JUMP_SLOT) {
-                if relocate_jump_slot::<Arch, _>(lazy, helper.memory(), base, rel)? {
+                if relocate_jump_slot::<Arch, _>(lazy, helper.memory(), base, place)? {
                     continue;
                 }
 
@@ -284,13 +284,13 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
                 // If the resolver cannot provide a TLSDESC binding, keep the
                 // specific TLS failure for the final error while still giving
                 // the post handler a chance.
-                match helper.handle_tls_reloc(rel)? {
+                match helper.handle_tls_reloc(rel, place)? {
                     TlsRelocOutcome::Applied => continue,
                     TlsRelocOutcome::Failed(reason) => failure_reason = reason,
                 }
             }
 
-            helper.handle_fallback(rel, failure_reason)?;
+            helper.handle_fallback(rel, place, failure_reason)?;
         }
         Ok(self)
     }
@@ -338,11 +338,11 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         // Process each dynamic relocation entry
         let dynrel = reloc.dynrel.as_slice();
         for rel in dynrel.iter().chain(reloc.packed_rela.iter()) {
-            if !helper.handle_pre(rel)?.is_unhandled() {
+            let place = base + rel.r_offset();
+            if !helper.handle_pre(rel, place)?.is_unhandled() {
                 continue;
             }
             let r_type = rel.r_type();
-            let place = base + rel.r_offset();
             let mut failure_reason = RelocReason::Unsupported;
 
             // Handle `REL_NONE` first because some architectures use `0` as a
@@ -399,13 +399,13 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
                 // Resolver-provided TLS metadata is enough for DTPMOD/DTPOFF/TPOFF.
                 // TLSDESC uses resolver hooks so custom runtimes can supply
                 // target-visible descriptors without the built-in TLS manager.
-                match helper.handle_tls_reloc(rel)? {
+                match helper.handle_tls_reloc(rel, place)? {
                     TlsRelocOutcome::Applied => continue,
                     TlsRelocOutcome::Failed(reason) => failure_reason = reason,
                 }
             }
 
-            helper.handle_fallback(rel, failure_reason)?;
+            helper.handle_fallback(rel, place, failure_reason)?;
         }
         Ok(self)
     }

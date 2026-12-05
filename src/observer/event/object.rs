@@ -1,8 +1,7 @@
 use crate::{
     Result,
     elf::{
-        ElfHeader, ElfLayout, ElfSectionId, ElfSectionType, ElfShdr, NativeElfLayout,
-        SymbolTableView,
+        ElfHeader, ElfLayout, ElfSectionId, ElfSectionType, ElfShdr, NativeElfLayout, SymbolEntry,
     },
     image::{ElfCore, RawObject, SymbolMap},
     input::{ElfReader, Path},
@@ -175,15 +174,18 @@ impl<
         self.sections.section_is_mapped(id)
     }
 
-    /// Returns the relocated object symbol table view.
+    /// Returns the relocated symbol at its ELF symbol table index.
+    ///
+    /// # Panics
+    /// Panics if `index` is out of bounds.
     #[inline]
-    pub fn symtab(&self) -> SymbolTableView<'event, Arch::Layout> {
-        self.symtab.view()
+    pub fn symbol(&self, index: usize) -> SymbolEntry<'event, Arch::Layout> {
+        self.symtab.view().entry(index)
     }
 
     /// Iterates over relocated object symbols.
     #[inline]
-    pub fn symbols(&self) -> impl Iterator<Item = crate::elf::SymbolEntry<'event, Arch::Layout>> {
+    pub fn symbols(&self) -> impl Iterator<Item = SymbolEntry<'event, Arch::Layout>> {
         let view = self.symtab.view();
         (0..self.symtab.symbols().len()).map(move |index| view.entry(index))
     }

@@ -132,7 +132,7 @@ impl ObjectRelocation for RiscV64Arch {
         state: &mut Self::State,
         helper: &mut RelocHelper<'_, D, Self, R, Tls, Obs, Memory>,
         rel: &ElfRelType<Self>,
-        target: &ElfShdr<<Self as RelocationArch>::Layout>,
+        place: VmAddr,
         pltgot: &mut PltGotSection,
     ) -> Result<()>
     where
@@ -143,7 +143,6 @@ impl ObjectRelocation for RiscV64Arch {
         Memory: ImageMemory,
     {
         let r_type = rel.r_type().raw();
-        let place = VmAddr::new(target.sh_addr()) + rel.r_offset();
         let addend = rel.read_addend(helper.memory(), place)?;
 
         match r_type {
@@ -228,7 +227,7 @@ impl ObjectRelocation for RiscV64Arch {
                 };
             }
             R_RISCV_PCREL_LO12_I | R_RISCV_PCREL_LO12_S => {
-                let lo12 = Self::resolve_pcrel_lo12(state, helper, rel, target, pltgot)?;
+                let lo12 = Self::resolve_pcrel_lo12(state, helper, rel, addend, pltgot)?;
                 let imm_type = if r_type == R_RISCV_PCREL_LO12_I {
                     ImmType::I
                 } else {
@@ -397,7 +396,7 @@ impl RiscV64Arch {
         state: &ObjectState,
         helper: &mut RelocHelper<'_, D, Self, R, Tls, Obs, Memory>,
         rel: &ElfRelType<Self>,
-        target: &ElfShdr<<Self as RelocationArch>::Layout>,
+        addend: isize,
         pltgot: &mut PltGotSection,
     ) -> Result<i64>
     where
@@ -421,10 +420,9 @@ impl RiscV64Arch {
             got_addr.get() as i64 - auipc_addr.get() as i64
         } else {
             let sym = helper.symbol_addr(hi20.symbol);
-            let place = VmAddr::new(target.sh_addr()) + rel.r_offset();
             let target = sym
                 .wrapping_add_signed(hi20.addend)
-                .wrapping_add_signed(rel.read_addend(helper.memory(), place)?);
+                .wrapping_add_signed(addend);
             target.get() as i64 - auipc_addr.get() as i64
         };
 

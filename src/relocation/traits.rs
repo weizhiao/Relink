@@ -16,7 +16,7 @@ use crate::{
     tls::TlsResolver,
 };
 #[cfg(feature = "object")]
-use crate::{RelocReason, object::layout::PltGotSection};
+use crate::{RelocReason, memory::VmAddr, object::layout::PltGotSection};
 
 /// Result of a relocation hook.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,7 +190,7 @@ pub(crate) trait ObjectRelocation: RelocationArch {
         _state: &mut Self::State,
         helper: &mut RelocHelper<'_, D, Self, R, Tls, Obs, Memory>,
         rel: &ElfRelType<Self>,
-        _target: &ElfShdr<Self::Layout>,
+        _place: VmAddr,
         _pltgot: &mut PltGotSection,
     ) -> Result<()>
     where

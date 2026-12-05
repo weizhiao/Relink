@@ -1,19 +1,20 @@
 use super::lifecycle::{LifecycleHandlers, LifecycleRunner};
 use crate::{
+    Result,
     arch::NativeArch,
     elf::{ElfRelEntry, ElfRelType, ElfSymbol, SymbolEntry, SymbolTableView},
-    image::{ElfCore, LocalScope},
+    image::ElfCore,
     input::Path,
     lazy::LazyValues,
-    memory::{HostRegion, RegionAccess, VmAddr},
-    relocation::{BindingDeps, RelocationArch, SymDef, SymbolResolver},
+    memory::{HostRegion, ImageMemory, RegionAccess, VmAddr},
+    relocation::{BindingDeps, RelocationArch, SymbolCache, SymbolResolver},
     tls::{TlsDescBinding, TlsResolver},
 };
 
 /// Context passed to relocation observer hooks.
 ///
 /// This struct provides access to the relocation entry, the module being relocated,
-/// and the current symbol resolution scope.
+/// and the symbol referenced by the relocation.
 pub struct RelocationEvent<
     'a,
     D: Send + Sync + 'static,
@@ -23,6 +24,8 @@ pub struct RelocationEvent<
 > {
     core: &'a ElfCore<D, Arch, R, Tls>,
     rel: &'a ElfRelType<Arch>,
+    place: VmAddr,
+    memory: &'a dyn ImageMemory,
     resolver: &'a SymbolResolver<'a, Arch>,
     bindings: &'a mut BindingDeps,
     symbols: SymbolTableView<'a, Arch::Layout>,
@@ -37,6 +40,8 @@ impl<'a, D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: T
     pub(crate) const fn new(
         core: &'a ElfCore<D, Arch, R, Tls>,
         rel: &'a ElfRelType<Arch>,
+        place: VmAddr,
+        memory: &'a dyn ImageMemory,
         resolver: &'a SymbolResolver<'a, Arch>,
         bindings: &'a mut BindingDeps,
         symbols: SymbolTableView<'a, Arch::Layout>,
@@ -44,6 +49,8 @@ impl<'a, D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: T
         Self {
             core,
             rel,
+            place,
+            memory,
             resolver,
             bindings,
             symbols,
@@ -57,19 +64,49 @@ impl<'a, D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: T
         self.rel
     }
 
+    /// Returns the target VM address of the relocation field.
+    /// Object-file offsets are relative to the relocated target section.
+    #[inline]
+    pub const fn place(&self) -> VmAddr {
+        self.place
+    }
+
+    /// Returns the memory used to apply this relocation, including init-only object sections.
+    #[inline]
+    pub fn memory(&self) -> &'a dyn ImageMemory {
+        self.memory
+    }
+
     /// Access the core component where the relocation appears.
     #[inline]
     pub fn lib(&self) -> &ElfCore<D, Arch, R, Tls> {
         self.core
     }
 
-    /// Returns the local lookup scope.
+    /// Binds the current relocation's symbol and returns its runtime address.
     ///
-    /// [`bind_symdef`](Self::bind_symdef) also searches the linker-global scope
-    /// active for this relocation.
+    /// Returns `None` for symbol index zero or a missing definition. An unresolved
+    /// weak symbol has address zero. Lookup and address resolution errors propagate.
+    /// Dynamic images use the active lookup order and record the selected provider
+    /// without re-entering the observer. Objects reuse the address bound before
+    /// their relocation callbacks.
     #[inline]
-    pub fn scope(&self) -> &LocalScope<Arch> {
-        self.resolver.scope()
+    pub fn bind_symbol(&mut self) -> Result<Option<VmAddr>> {
+        let index = self.rel.r_symbol();
+        if index == 0 {
+            return Ok(None);
+        }
+        #[cfg(feature = "object")]
+        if self.core.inner.dynamic_info.is_none() {
+            return Ok(Some(
+                self.symbols
+                    .object_symbol_addr(self.core.segments().base(), index),
+            ));
+        }
+        let binding = SymbolCache::lookup(self.core, self.resolver, self.symbols, index);
+        let (addr, effect) = binding.resolve(&**self.core)?;
+        self.bindings.record(effect);
+        Ok(addr)
     }
 
     /// Returns values supplied by the lazy binder, when active.
@@ -78,27 +115,11 @@ impl<'a, D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: T
         self.lib().inner.runtime.lazy_values()
     }
 
-    /// Access a symbol table entry by index for this relocation context.
+    /// Returns the symbol referenced by this relocation, if any.
     #[inline]
-    pub fn symbol(&self, r_sym: usize) -> SymbolEntry<'a, Arch::Layout> {
-        self.symbols.entry(r_sym)
-    }
-
-    /// Access the symbol referenced by the current relocation, if it has one.
-    #[inline]
-    pub fn relocation_symbol(&self) -> Option<SymbolEntry<'a, Arch::Layout>> {
+    pub fn symbol(&self) -> Option<SymbolEntry<'a, Arch::Layout>> {
         let r_sym = self.rel.r_symbol();
-        (r_sym != 0).then(|| self.symbol(r_sym))
-    }
-
-    /// Finds a symbol definition and records its provider as a runtime dependency.
-    #[inline]
-    pub fn bind_symdef(&mut self, r_sym: usize) -> Option<SymDef<'_, Arch>> {
-        let definition = self.resolver.find(&self.symbol(r_sym));
-        if let Some(definition) = &definition {
-            self.bindings.record(definition.effect(&**self.core));
-        }
-        definition
+        (r_sym != 0).then(|| self.symbols.entry(r_sym))
     }
 }
 

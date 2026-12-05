@@ -1,8 +1,8 @@
 use crate::{
     Error, RelocReason, Result,
     elf::{
-        ElfLayout, ElfRelType, ElfSectionId, ElfSectionIndex, ElfSectionType, ElfShdr, ElfSymbol,
-        ElfSymbolType,
+        ElfLayout, ElfRelEntry, ElfRelType, ElfSectionId, ElfSectionIndex, ElfSectionType, ElfShdr,
+        ElfSymbol, ElfSymbolType,
     },
     image::{
         ElfCore, GlobalScope, LoadedCore, LoadedObject, RawObject, SymbolLookup, SymbolMap,
@@ -121,13 +121,14 @@ where
                 relocation_shdr,
             )?;
             for rel in rels {
-                if !helper.handle_pre(rel)?.is_unhandled() {
+                let place = VmAddr::new(target.sh_addr()) + rel.r_offset();
+                if !helper.handle_pre(rel, place)?.is_unhandled() {
                     continue;
                 }
-                match Arch::relocate(&mut state, &mut helper, rel, target, &mut self.pltgot) {
+                match Arch::relocate(&mut state, &mut helper, rel, place, &mut self.pltgot) {
                     Ok(()) => continue,
                     Err(err) => {
-                        if helper.handle_post(rel)?.is_unhandled() {
+                        if helper.handle_post(rel, place)?.is_unhandled() {
                             return Err(err);
                         }
                     }

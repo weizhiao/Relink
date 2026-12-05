@@ -123,7 +123,7 @@ impl fmt::Debug for SharedDir {
 
 /// Target values used to expand dynamic search paths.
 #[derive(Clone, Default)]
-pub struct PathTokens {
+pub(crate) struct PathTokens {
     lib: Option<Arc<str>>,
     platform: Option<Arc<str>>,
 }
@@ -226,10 +226,10 @@ impl SearchPathPool {
             .collect()
     }
 
-    /// Returns a snapshot of the configured path-token values.
+    /// Returns the configured path-token values.
     #[inline]
-    pub fn tokens(&self) -> PathTokens {
-        self.tokens.clone()
+    pub(crate) fn tokens(&self) -> &PathTokens {
+        &self.tokens
     }
 
     fn intern(dirs: &mut BTreeSet<SharedDir>, path: PathBuf) -> SharedDir {

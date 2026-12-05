@@ -26,7 +26,7 @@ pub mod write;
 // Internal module re-exports for use within the crate
 pub(crate) use dynamic::{ElfDynamic, ElfDynamicHashTab, LifecycleSpec, parse_dynamic_entries};
 pub(crate) use phdr::{ElfPhdrs, parse_interp};
-pub(crate) use symbol::ElfStringTable;
+pub(crate) use symbol::{ElfStringTable, SymbolTable, SymbolTableView};
 
 // Public API exports
 pub use dynamic::{ElfDyn, ElfDynamicTag};
@@ -44,7 +44,7 @@ pub use rel::{ElfRel, ElfRelEntry, ElfRelType, ElfRela, ElfRelocationType, ElfRe
 pub use shdr::{ElfSectionFlags, ElfSectionId, ElfSectionType, ElfShdr};
 pub use symbol::{
     ElfSectionIndex, ElfSymbol, ElfSymbolBind, ElfSymbolType, ElfSymbolVisibility, SymbolEntry,
-    SymbolLookup, SymbolTable, SymbolTableView,
+    SymbolLookup,
 };
 
 unsafe impl<L: layout::ElfLayout> ByteRepr for dynamic::ElfDyn<L> {}

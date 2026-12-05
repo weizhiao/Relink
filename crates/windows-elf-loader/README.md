@@ -2,7 +2,7 @@
 
 Load ELF shared libraries on Windows using [Relink](https://github.com/weizhiao/Relink).
 `WinElfLoader::load_file` reads a library from disk; `load_dylib` accepts a named
-byte buffer. Both return an unrelocated `RawDylib` for use with `Relocator`.
+byte buffer. Both return an unrelocated `RawDynamic` for use with `Relocator`.
 
 ## Example
 

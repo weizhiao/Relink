@@ -16,12 +16,6 @@ pub struct AddressMatch {
     pub range: Range<VmAddr>,
 }
 
-#[derive(Clone)]
-struct Entry {
-    owner: ModuleId,
-    range: Range<VmAddr>,
-}
-
 /// Index over non-overlapping mappings of committed modules.
 ///
 /// The caller supplies module identities and serializes mutations with lookups.
@@ -32,7 +26,7 @@ struct Entry {
 /// Mapped intervals must not overlap within an index. Lookup costs O(log R).
 #[derive(Clone, Default)]
 pub struct AddressIndex {
-    entries: Vec<Entry>,
+    entries: Vec<AddressMatch>,
 }
 
 impl AddressIndex {
@@ -51,7 +45,7 @@ impl AddressIndex {
         for (owner, memory) in images {
             memory.visit_ranges(&mut |range| {
                 if !range.is_empty() {
-                    self.entries.push(Entry { owner, range });
+                    self.entries.push(AddressMatch { owner, range });
                 }
             });
         }
@@ -77,14 +71,11 @@ impl AddressIndex {
     }
 
     /// Finds the address interval containing the address.
-    pub fn find(&self, address: VmAddr) -> Option<(ModuleId, Range<VmAddr>)> {
+    pub fn find(&self, address: VmAddr) -> Option<AddressMatch> {
         let cursor = self
             .entries
             .partition_point(|entry| entry.range.start <= address);
         let entry = self.entries.get(cursor.checked_sub(1)?)?;
-        entry
-            .range
-            .contains(&address)
-            .then(|| (entry.owner, entry.range.clone()))
+        entry.range.contains(&address).then(|| entry.clone())
     }
 }

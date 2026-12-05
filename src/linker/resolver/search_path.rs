@@ -4,7 +4,9 @@ use super::{
 };
 use crate::{
     Error, IoError, ParseEhdrError, Result,
-    image::{ModuleSearch, PathTokens, SharedDir, library_path_components, normalize_dir},
+    image::{
+        ModuleSearch, PathTokens, SearchPathPool, SharedDir, library_path_components, normalize_dir,
+    },
     input::{BufferedElfFile, ElfReader, ModulePath, Path, PathBuf},
     loader::read_ehdr,
     os::path_is_dir,
@@ -459,13 +461,14 @@ impl SearchPathResolver {
         Ok(None)
     }
     /// Open a root using the caller's search metadata and candidate validation.
+    /// Expands path tokens using the values configured in `search_paths`.
     /// Handle existing modules and synthetic providers before calling this.
     /// Incompatible candidates are skipped for names; direct-path errors are returned.
     pub fn open_file(
         &self,
         root: impl Into<PathBuf>,
         search: Option<&ModuleSearch>,
-        tokens: &PathTokens,
+        search_paths: &SearchPathPool,
         validate: &impl Fn(&dyn ElfReader) -> Result<()>,
     ) -> Result<Box<dyn ElfReader>> {
         let loaders = |visitor: &mut LoaderVisitor<'_>| {
@@ -474,7 +477,7 @@ impl SearchPathResolver {
         let request = ResolveRequest::root(
             root.into(),
             search.unwrap_or_else(|| ModuleSearch::empty()),
-            tokens,
+            search_paths.tokens(),
             &loaders,
         );
         self.search_file(request, validate).map(|(file, ())| file)

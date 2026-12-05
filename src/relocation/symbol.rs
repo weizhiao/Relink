@@ -95,7 +95,7 @@ impl BindingEffect {
 ///
 /// Local definitions are relative to the resolver's requesting module.
 /// Supply that same module when using the definition.
-pub enum SymDef<'lib, Arch: RelocationArch> {
+pub(crate) enum SymDef<'lib, Arch: RelocationArch> {
     /// An ordinary definition from the exact requesting module.
     Local {
         symbol: &'lib ElfSymbol<Arch::Layout>,
@@ -171,7 +171,6 @@ impl<'lib, Arch: RelocationArch> SymDef<'lib, Arch> {
 /// Resolves symbols through a fixed, ordered set of borrowed module exports.
 pub(crate) struct SymbolResolver<'lib, Arch: RelocationArch> {
     search: SymbolSearch<'lib, Arch>,
-    scope: &'lib LocalScope<Arch>,
     modules: Vec<LookupModule<'lib, Arch>>,
 }
 
@@ -212,16 +211,7 @@ where
         let search = SymbolSearch::new(source, registry, symbolic);
         let mut modules = Vec::with_capacity(scope.len() + global.map_or(0, |scope| scope.len()));
         modules.extend(search.ordered_modules(scope.groups(), global, order));
-        Self {
-            search,
-            scope,
-            modules,
-        }
-    }
-
-    #[inline]
-    pub(crate) const fn scope(&self) -> &LocalScope<Arch> {
-        self.scope
+        Self { search, modules }
     }
 
     #[inline]

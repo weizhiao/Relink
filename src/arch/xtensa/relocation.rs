@@ -80,8 +80,6 @@ impl RelocationArch for XtensaArch {
         Tls: TlsResolver<Self>,
     {
         let rel = event.rel();
-        let memory = event.lib().segments();
-        let place = memory.base() + rel.r_offset();
         let value = match (rel.r_type().raw(), event.tls_descriptor) {
             (R_XTENSA_TLSDESC_FN, Some(desc)) => desc.resolver().get(),
             (R_XTENSA_TLSDESC_ARG, Some(desc)) => desc.arg(),
@@ -103,7 +101,7 @@ impl RelocationArch for XtensaArch {
             }
             _ => return Ok(HandleResult::Unhandled),
         };
-        unsafe { memory.write_value(place, value as u32)? };
+        unsafe { event.memory().write_value(event.place(), value as u32)? };
         Ok(HandleResult::Handled)
     }
 

@@ -1,11 +1,11 @@
 use crate::{
     RelocReason, Result,
     arch::x86_64::X86_64Arch,
-    elf::{ElfRelEntry, ElfRelType, ElfRelocationType, ElfShdr},
+    elf::{ElfRelEntry, ElfRelType, ElfRelocationType},
     memory::{ImageMemory, ImageMemoryExt, RegionAccess, VmAddr},
     object::layout::{GotEntry, ObjectRelocKey, PltEntry, PltGotSection},
     observer::RelocationObserver,
-    relocation::{ObjectRelocation, RelocHelper, RelocationArch},
+    relocation::{ObjectRelocation, RelocHelper},
     tls::TlsResolver,
 };
 use elf::abi::*;
@@ -33,7 +33,7 @@ impl ObjectRelocation for X86_64Arch {
         _state: &mut Self::State,
         helper: &mut RelocHelper<'_, D, Self, R, Tls, Obs, Memory>,
         rel: &ElfRelType<Self>,
-        target: &ElfShdr<<Self as RelocationArch>::Layout>,
+        place: VmAddr,
         pltgot: &mut PltGotSection,
     ) -> Result<()>
     where
@@ -43,7 +43,6 @@ impl ObjectRelocation for X86_64Arch {
         Obs: RelocationObserver<Self> + ?Sized,
         Memory: ImageMemory,
     {
-        let place = VmAddr::new(target.sh_addr()) + rel.r_offset();
         let addend = rel.read_addend(helper.memory(), place)?;
         let out_of_range = |_| helper.reloc_error(rel, RelocReason::IntConversionOutOfRange);
         match rel.r_type().raw() {

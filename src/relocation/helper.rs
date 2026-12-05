@@ -1,10 +1,8 @@
-#[cfg(feature = "object")]
-use crate::memory::VmOffset;
 use crate::{
     Error, RelocReason, Result,
     elf::{ElfRelEntry, ElfRelType, ElfSymbol, SymbolEntry, SymbolTableView},
     hint::unlikely,
-    image::{ElfCore, ModuleInstanceId, ModuleState},
+    image::{ElfCore, Module, ModuleInstanceId, ModuleState},
     memory::{ImageMemory, RegionAccess, VmAddr},
     observer::{RelocationObserver, SymbolBindingEvent},
     relocate_context_error,
@@ -61,11 +59,51 @@ enum CachedDefinition<'find, Arch: RelocationArch> {
     TlsEntry(VmAddr),
 }
 
-struct SymbolCache<'find, Arch: RelocationArch> {
+pub(crate) struct SymbolCache<'find, Arch: RelocationArch> {
     index: usize,
     symbol: &'find ElfSymbol<Arch::Layout>,
     name: &'find [u8],
     definition: CachedDefinition<'find, Arch>,
+}
+
+impl<'find, Arch: RelocationArch> SymbolCache<'find, Arch> {
+    pub(crate) fn lookup<D: Send + Sync + 'static, R: RegionAccess, Tls: TlsResolver<Arch>>(
+        core: &ElfCore<D, Arch, R, Tls>,
+        resolver: &'find SymbolResolver<'find, Arch>,
+        symbols: SymbolTableView<'find, Arch::Layout>,
+        index: usize,
+    ) -> Self {
+        let entry = symbols.entry(index);
+        let definition = if Tls::OVERRIDE_TLS_GET_ADDR && entry.name() == TLS_GET_ADDR_SYMBOL {
+            CachedDefinition::TlsEntry(
+                core.domain()
+                    .id()
+                    .tls_entry()
+                    .expect("TLS entry override requires a TLS-enabled domain"),
+            )
+        } else {
+            CachedDefinition::Symbol(resolver.find(&entry))
+        };
+        Self {
+            index,
+            symbol: entry.symbol(),
+            name: entry.name(),
+            definition,
+        }
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        local: &impl Module<Arch>,
+    ) -> Result<(Option<VmAddr>, BindingEffect)> {
+        match &self.definition {
+            CachedDefinition::TlsEntry(addr) => Ok((Some(*addr), BindingEffect::default())),
+            CachedDefinition::Symbol(Some(definition)) => {
+                Ok((Some(definition.resolve(local)?), definition.effect(local)))
+            }
+            CachedDefinition::Symbol(None) => Ok((None, BindingEffect::default())),
+        }
+    }
 }
 
 /// Internal context for managing relocation state and handlers.
@@ -128,42 +166,51 @@ where
     }
 
     #[inline]
-    pub(crate) fn handle_pre(&mut self, rel: &ElfRelType<Arch>) -> Result<HandleResult> {
-        let mut event = RelocationEvent::new(
+    fn event<'a>(
+        &'a mut self,
+        rel: &'a ElfRelType<Arch>,
+        place: VmAddr,
+    ) -> (RelocationEvent<'a, D, Arch, R, Tls>, &'a mut Obs) {
+        let event = RelocationEvent::new(
             self.core,
             rel,
+            place,
+            &self.memory,
             self.resolver,
             &mut self.bindings,
             self.symbols,
         );
-        self.observer.on_relocation_pre(&mut event)
+        (event, self.observer)
+    }
+
+    #[inline]
+    pub(crate) fn handle_pre(
+        &mut self,
+        rel: &ElfRelType<Arch>,
+        place: VmAddr,
+    ) -> Result<HandleResult> {
+        let (mut event, observer) = self.event(rel, place);
+        observer.on_relocation_pre(&mut event)
     }
 
     #[cfg(feature = "object")]
     #[inline]
-    pub(crate) fn handle_post(&mut self, rel: &ElfRelType<Arch>) -> Result<HandleResult> {
-        let mut event = RelocationEvent::new(
-            self.core,
-            rel,
-            self.resolver,
-            &mut self.bindings,
-            self.symbols,
-        );
-        self.observer.on_relocation_post(&mut event)
+    pub(crate) fn handle_post(
+        &mut self,
+        rel: &ElfRelType<Arch>,
+        place: VmAddr,
+    ) -> Result<HandleResult> {
+        let (mut event, observer) = self.event(rel, place);
+        observer.on_relocation_post(&mut event)
     }
 
     pub(crate) fn relocate_custom_tlsdesc(
         &mut self,
         rel: &ElfRelType<Arch>,
+        place: VmAddr,
         desc: &TlsDescBinding,
     ) -> Result<TlsRelocOutcome> {
-        let mut event = RelocationEvent::new(
-            self.core,
-            rel,
-            self.resolver,
-            &mut self.bindings,
-            self.symbols,
-        );
+        let (mut event, _) = self.event(rel, place);
         event.tls_descriptor = Some(desc);
         Ok(match Arch::relocate_custom(&mut event)? {
             HandleResult::Handled => TlsRelocOutcome::Applied,
@@ -175,22 +222,17 @@ where
     pub(crate) fn handle_fallback(
         &mut self,
         rel: &ElfRelType<Arch>,
+        place: VmAddr,
         reason: RelocReason,
     ) -> Result<()> {
-        let mut event = RelocationEvent::new(
-            self.core,
-            rel,
-            self.resolver,
-            &mut self.bindings,
-            self.symbols,
-        );
+        let (mut event, observer) = self.event(rel, place);
         if matches!(reason, RelocReason::Unsupported)
             && !Arch::is_tlsdesc(rel.r_type())
             && !Arch::relocate_custom(&mut event)?.is_unhandled()
         {
             return Ok(());
         }
-        if self.observer.on_relocation_post(&mut event)?.is_unhandled() {
+        if observer.on_relocation_post(&mut event)?.is_unhandled() {
             return Err(self.reloc_error(rel, reason));
         }
         Ok(())
@@ -215,14 +257,8 @@ where
     #[inline]
     #[cfg(feature = "object")]
     pub(crate) fn symbol_addr(&self, r_sym: usize) -> VmAddr {
-        if r_sym == 0 {
-            return VmAddr::null();
-        }
-        let symbol = self
-            .symbols
-            .get_raw(r_sym)
-            .expect("relocation symbol index is out of bounds");
-        self.core.segments().base() + VmOffset::new(symbol.st_value())
+        self.symbols
+            .object_symbol_addr(self.core.segments().base(), r_sym)
     }
 
     #[inline]
@@ -262,40 +298,15 @@ where
             .as_ref()
             .is_none_or(|cached| cached.index != rel.r_symbol())
         {
-            let entry = self.symbol_entry(rel);
-            let definition = if Tls::OVERRIDE_TLS_GET_ADDR && entry.name() == TLS_GET_ADDR_SYMBOL {
-                CachedDefinition::TlsEntry(
-                    self.core
-                        .domain()
-                        .id()
-                        .tls_entry()
-                        .expect("TLS entry override requires a TLS-enabled domain"),
-                )
-            } else {
-                CachedDefinition::Symbol(self.resolver.find(&entry))
-            };
-            self.symbol_cache = Some(SymbolCache {
-                index: rel.r_symbol(),
-                symbol: entry.symbol(),
-                name: entry.name(),
-                definition,
-            });
+            self.symbol_cache = Some(SymbolCache::lookup(
+                self.core,
+                self.resolver,
+                self.symbols,
+                rel.r_symbol(),
+            ));
         }
         let cached = self.symbol_cache.as_ref().unwrap();
-        let (resolved, effect) = match &cached.definition {
-            CachedDefinition::TlsEntry(addr) => (Some(*addr), BindingEffect::default()),
-            CachedDefinition::Symbol(definition) => {
-                let effect = definition
-                    .as_ref()
-                    .map(|definition| definition.effect(&**self.core))
-                    .unwrap_or_default();
-                let resolved = definition
-                    .as_ref()
-                    .map(|definition| definition.resolve(&**self.core))
-                    .transpose()?;
-                (resolved, effect)
-            }
-        };
+        let (resolved, effect) = cached.resolve(&**self.core)?;
         let mut event =
             SymbolBindingEvent::new(self.core, Some(rel), cached.symbol, cached.name, resolved);
         self.observer.on_symbol_binding(&mut event)?;

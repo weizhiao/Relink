@@ -147,7 +147,7 @@ pub trait ElfRelEntry<L: ElfLayout = NativeElfLayout> {
     /// Reads the relocation addend, loading implicit addends from the relocation place.
     fn read_addend<Memory>(&self, memory: &Memory, place: VmAddr) -> Result<isize>
     where
-        Memory: ImageMemory,
+        Memory: ImageMemory + ?Sized,
         L::Word: ByteRepr;
     /// Returns this entry as an explicit-addend relocation, when applicable.
     fn as_rela(&self) -> Option<&ElfRela<L>>;
@@ -186,7 +186,7 @@ impl<L: ElfLayout> ElfRelEntry<L> for ElfRela<L> {
     #[inline]
     fn read_addend<Memory>(&self, _memory: &Memory, _place: VmAddr) -> Result<isize>
     where
-        Memory: ImageMemory,
+        Memory: ImageMemory + ?Sized,
         L::Word: ByteRepr,
     {
         Ok(ElfRela::r_addend(self))
@@ -230,7 +230,7 @@ impl<L: ElfLayout> ElfRelEntry<L> for ElfRel<L> {
     #[inline]
     fn read_addend<Memory>(&self, memory: &Memory, place: VmAddr) -> Result<isize>
     where
-        Memory: ImageMemory,
+        Memory: ImageMemory + ?Sized,
         L::Word: ByteRepr,
     {
         let word = unsafe { memory.read_value::<L::Word>(place)? };

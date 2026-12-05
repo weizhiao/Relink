@@ -1,4 +1,3 @@
-mod dylib;
 mod dynamic;
 mod exec;
 #[cfg(feature = "object")]
@@ -18,7 +17,6 @@ use crate::{
     tls::TlsResolver,
 };
 
-pub use dylib::RawDylib;
 pub(crate) use dynamic::DynamicInfo;
 pub use dynamic::RawDynamic;
 pub use exec::{LoadedExec, RawExec, StaticExec};
@@ -39,7 +37,7 @@ where
     Arch: ObjectArch,
 {
     /// A dynamic library (shared object, typically `.so`).
-    Dylib(RawDylib<D, Arch, R, Tls>),
+    Dylib(RawDynamic<D, Arch, R, Tls>),
 
     /// An executable file (typically a PIE or non-PIE executable).
     Exec(RawExec<D, Arch, R, Tls>),

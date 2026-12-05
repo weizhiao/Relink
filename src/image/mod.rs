@@ -1,6 +1,6 @@
 //! Raw and relocated ELF images, synthetic modules, and symbol scopes.
 //!
-//! [`crate::LoaderRun`] returns mapped raw images such as [`RawDylib`] and [`RawExec`].
+//! [`crate::LoaderRun`] returns mapped raw images such as [`RawDynamic`] and [`RawExec`].
 //! Relocate them with [`crate::Relocator::run`] to obtain loaded images with symbol lookup.
 
 mod core;
@@ -18,7 +18,7 @@ pub use crate::segment::ElfSegments;
 pub(crate) use core::CoreRuntime;
 pub use core::{ElfCore, ElfCoreRef, ElfModule, LoadedCore, Symbol};
 pub(crate) use elf::DynamicInfo;
-pub use elf::{LoadedElf, LoadedExec, RawDylib, RawDynamic, RawElf, RawExec, StaticExec};
+pub use elf::{LoadedElf, LoadedExec, RawDynamic, RawElf, RawExec, StaticExec};
 #[cfg(feature = "object")]
 pub use elf::{LoadedObject, RawObject};
 pub use exports::{ExportTable, SymbolMap, SymbolVersion, SyntheticSymbol};
@@ -28,8 +28,8 @@ pub use module::{
 };
 pub(crate) use scanned::ScannedDynamicLoadParts;
 pub use scanned::{ScannedDynamic, ScannedElf, ScannedExec, ScannedSection};
-pub use search::{ModuleSearch, PathTokens, SearchPathPool};
-pub(crate) use search::{SharedDir, library_path_components, normalize_dir};
+pub use search::{ModuleSearch, SearchPathPool};
+pub(crate) use search::{PathTokens, SharedDir, library_path_components, normalize_dir};
 pub use symbol_name::SymbolName;
 pub use synthetic::{ResolveHook, SyntheticModule};
 pub use traits::Module;

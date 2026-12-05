@@ -3,7 +3,7 @@
 use super::{LazyPlacement, LazyRuntime, LazySetup};
 use crate::{
     ByteRepr, LazyBindingError, RelocationError, Result,
-    elf::{ElfLayout, ElfRelEntry, ElfRelType, ElfWord},
+    elf::{ElfLayout, ElfWord},
     image::RawDynamic,
     memory::{ImageMemory, ImageMemoryExt, RegionAccess, VmAddr, VmOffset},
     relocation::RelocationArch,
@@ -51,7 +51,7 @@ pub(crate) fn relocate_jump_slot<Arch, Memory>(
     lazy: bool,
     memory: &Memory,
     base: VmAddr,
-    rel: &ElfRelType<Arch>,
+    place: VmAddr,
 ) -> Result<bool>
 where
     Arch: RelocationArch,
@@ -63,14 +63,11 @@ where
     }
 
     unsafe {
-        memory.update_value(
-            base + rel.r_offset(),
-            |word: <Arch::Layout as ElfLayout>::Word| {
-                <Arch::Layout as ElfLayout>::Word::from_usize(
-                    (base + VmOffset::new(word.to_usize())).get(),
-                )
-            },
-        )?
+        memory.update_value(place, |word: <Arch::Layout as ElfLayout>::Word| {
+            <Arch::Layout as ElfLayout>::Word::from_usize(
+                (base + VmOffset::new(word.to_usize())).get(),
+            )
+        })?
     };
     Ok(true)
 }
