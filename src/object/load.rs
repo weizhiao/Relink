@@ -4,10 +4,9 @@ use super::{
 };
 use crate::{
     LoaderRun, ParseShdrError, RelocationError, Result,
-    elf::{ElfHeader, ElfLayout, ElfRelEntry, ElfRelType, ElfSectionType, ElfShdr},
+    elf::{ElfFileType, ElfHeader, ElfLayout, ElfRelEntry, ElfRelType, ElfSectionType, ElfShdr},
     image::RawObject,
     input::{ElfReader, ElfReaderExt, IntoElfReader, PathBuf},
-    loader::ExpectedElf,
     logging,
     observer::{AfterObjectLoadEvent, BeforeObjectLoadEvent, LoadObserver},
     os::Mmap,
@@ -59,7 +58,8 @@ where
         let object = input.into_reader()?;
         logging::debug!("Loading object: {}", object.path());
 
-        let ehdr = self.read_expected_ehdr(&object, ExpectedElf::Relocatable)?;
+        let ehdr = self.read_ehdr(&object)?;
+        ehdr.check_file_type(&[ElfFileType::REL])?;
         self.load_object_from_ehdr(object, ehdr)
     }
 

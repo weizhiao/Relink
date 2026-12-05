@@ -34,7 +34,7 @@ fn main() -> ! {
     let raw = Loader::new()
         .with_mmap(plugin_memory())
         .run(Domain::native(AddressSpaceId::PROCESS))
-        .load_dylib(ElfBinary::new("plugin.so", PLUGIN))
+        .load_dynamic(ElfBinary::new("plugin.so", PLUGIN))
         .expect("load plugin");
     let plugin = Relocator::new()
         .run(raw)

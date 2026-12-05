@@ -121,7 +121,11 @@ fn generated_elf32() -> Result<()> {
         .with_mmap(AllocMmap::new())
         .run(domain)
         .load(ElfBinary::new(image.soname, &image.bytes))?;
-    let library = Relocator::new().run(raw).relocate()?.into_dylib().unwrap();
+    let library = Relocator::new()
+        .run(raw)
+        .relocate()?
+        .into_dynamic()
+        .unwrap();
     let revision = unsafe { library.get::<*const [u8; 3]>("revision") }?.unwrap();
     assert_eq!(unsafe { &**revision }, b"1.2");
     Ok(())

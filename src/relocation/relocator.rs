@@ -24,7 +24,7 @@ use super::BindingMode;
 ///         [SyntheticSymbol::function(c"host_log", host_log as *const ())],
 ///     );
 ///
-///     let raw = Loader::new().run(domain).load_dylib("plugin.so")?;
+///     let raw = Loader::new().run(domain).load_dynamic("plugin.so")?;
 ///     let loaded = Relocator::new()
 ///         .run(raw)
 ///         .with_modules([host])?

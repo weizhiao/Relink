@@ -8,8 +8,7 @@ use crate::{
         ElfSectionType, ElfShdr, NativeElfLayout, parse_dynamic_entries,
     },
     image::{ModuleSearch, SearchPathPool},
-    input::{ElfReader, ElfReaderExt, ModulePath, ModuleSourceId, Path, PathBuf},
-    loader::ScanBuilder,
+    input::{ElfReader, ElfReaderExt, ModulePath, ModuleSourceId, Path},
     relocation::RelocationArch,
 };
 use alloc::{boxed::Box, vec::Vec};
@@ -186,20 +185,16 @@ impl<L: ElfLayout> SectionTable<L> {
 pub struct ScannedDynamic<Arch: RelocationArch = NativeArch> {
     source_id: ModuleSourceId,
     search: ModuleSearch,
-    ehdr: ElfHeader<Arch::Layout>,
-    phdrs: Box<[ElfPhdr<Arch::Layout>]>,
+    mapping: ScannedLoadParts<Arch>,
     interp: Option<Box<[u8]>>,
     strtab: Box<[u8]>,
     section_table: Option<SectionTable<Arch::Layout>>,
     needed_libs: Box<[Range<usize>]>,
-    reader: Box<dyn ElfReader + 'static>,
 }
 
 /// A static executable that has been parsed but not yet mapped into memory.
 pub struct ScannedExec<Arch: RelocationArch = NativeArch> {
-    path: PathBuf,
-    ehdr: ElfHeader<Arch::Layout>,
-    phdrs: Box<[ElfPhdr<Arch::Layout>]>,
+    mapping: ScannedLoadParts<Arch>,
     interp: Option<Box<[u8]>>,
     section_table: Option<SectionTable<Arch::Layout>>,
 }
@@ -213,7 +208,7 @@ pub enum ScannedElf<Arch: RelocationArch = NativeArch> {
     StaticExec(ScannedExec<Arch>),
 }
 
-pub(crate) struct ScannedDynamicLoadParts<Arch: RelocationArch = NativeArch> {
+pub(crate) struct ScannedLoadParts<Arch: RelocationArch = NativeArch> {
     pub(crate) ehdr: ElfHeader<Arch::Layout>,
     pub(crate) phdrs: Box<[ElfPhdr<Arch::Layout>]>,
     pub(crate) reader: Box<dyn ElfReader + 'static>,
@@ -287,7 +282,7 @@ impl<Arch: RelocationArch> fmt::Debug for ScannedDynamic<Arch> {
 impl<Arch: RelocationArch> fmt::Debug for ScannedExec<Arch> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ScannedExec")
-            .field("path", &self.path)
+            .field("path", &self.path())
             .field(
                 "sections",
                 &self
@@ -300,6 +295,13 @@ impl<Arch: RelocationArch> fmt::Debug for ScannedExec<Arch> {
 }
 
 impl<Arch: RelocationArch> ScannedElf<Arch> {
+    pub(crate) fn into_load_parts(self) -> ScannedLoadParts<Arch> {
+        match self {
+            Self::Dynamic(image) => image.mapping,
+            Self::StaticExec(image) => image.mapping,
+        }
+    }
+
     /// Returns the loader source path or caller-provided source identifier.
     #[inline]
     pub fn path(&self) -> &Path {
@@ -419,30 +421,26 @@ impl<Arch: RelocationArch> ScannedElf<Arch> {
 }
 
 impl<Arch: RelocationArch> ScannedDynamic<Arch> {
-    pub(crate) fn from_builder(
-        builder: ScanBuilder<Arch::Layout>,
+    pub(crate) fn from_mapping(
+        mapping: ScannedLoadParts<Arch>,
         search_paths: Option<&mut SearchPathPool>,
     ) -> Result<Self> {
-        let ScanBuilder {
-            path,
-            ehdr,
-            phdrs,
-            mut reader,
-        } = builder;
+        let reader = mapping.reader.as_ref();
         let source_id = reader.source_id();
-        let interp = read_interp(reader.as_mut(), &phdrs)?;
+        let interp = read_interp(reader, &mapping.phdrs)?;
         let DynamicScanParts {
             strtab,
             needed_libs,
             soname,
             rpath,
             runpath,
-        } = DynamicScanParts::new(reader.as_mut(), &phdrs)?;
-        let section_table = SectionTable::new(reader.as_mut(), &ehdr)?;
+        } = DynamicScanParts::new(reader, &mapping.phdrs)?;
+        let section_table = SectionTable::new(reader, &mapping.ehdr)?;
         let soname = soname.map(|range| &strtab[range]);
         let runpath = runpath.map(|range| &strtab[range]);
         let rpath = rpath.map(|range| &strtab[range]);
-        let path = ModulePath::try_from(path).map_err(|_| crate::IoError::NullByteInPath)?;
+        let path =
+            ModulePath::try_from(reader.path()).map_err(|_| crate::IoError::NullByteInPath)?;
         let search = match search_paths {
             Some(paths) => paths.module_search(path, soname, runpath, rpath),
             None => ModuleSearch::from_dynamic(path, soname, runpath, rpath),
@@ -450,13 +448,11 @@ impl<Arch: RelocationArch> ScannedDynamic<Arch> {
         Ok(Self {
             source_id,
             search,
-            ehdr,
-            phdrs,
+            mapping,
             interp,
             strtab,
             section_table,
             needed_libs,
-            reader,
         })
     }
 
@@ -481,13 +477,13 @@ impl<Arch: RelocationArch> ScannedDynamic<Arch> {
     /// Returns the parsed ELF header.
     #[inline]
     pub fn ehdr(&self) -> &ElfHeader<Arch::Layout> {
-        &self.ehdr
+        &self.mapping.ehdr
     }
 
     /// Returns the parsed program headers.
     #[inline]
     pub fn phdrs(&self) -> &[ElfPhdr<Arch::Layout>] {
-        &self.phdrs
+        &self.mapping.phdrs
     }
 
     /// Returns the bytes of the interpreter path, excluding the NUL terminator.
@@ -549,38 +545,16 @@ impl<Arch: RelocationArch> ScannedDynamic<Arch> {
     pub fn sections(&self) -> impl ExactSizeIterator<Item = ScannedSection<'_, Arch::Layout>> {
         SectionTable::iter(self.section_table.as_ref())
     }
-
-    pub(crate) fn into_load_parts(self) -> ScannedDynamicLoadParts<Arch> {
-        let Self {
-            ehdr,
-            phdrs,
-            reader,
-            ..
-        } = self;
-
-        ScannedDynamicLoadParts {
-            ehdr,
-            phdrs,
-            reader,
-        }
-    }
 }
 
 impl<Arch: RelocationArch> ScannedExec<Arch> {
-    pub(crate) fn from_builder(builder: ScanBuilder<Arch::Layout>) -> Result<Self> {
-        let ScanBuilder {
-            path,
-            ehdr,
-            phdrs,
-            mut reader,
-        } = builder;
-        let interp = read_interp(reader.as_mut(), &phdrs)?;
-        let section_table = SectionTable::new(reader.as_mut(), &ehdr)?;
+    pub(crate) fn from_mapping(mapping: ScannedLoadParts<Arch>) -> Result<Self> {
+        let reader = mapping.reader.as_ref();
+        let interp = read_interp(reader, &mapping.phdrs)?;
+        let section_table = SectionTable::new(reader, &mapping.ehdr)?;
 
         Ok(Self {
-            path,
-            ehdr,
-            phdrs,
+            mapping,
             interp,
             section_table,
         })
@@ -589,7 +563,7 @@ impl<Arch: RelocationArch> ScannedExec<Arch> {
     /// Returns the loader source path or caller-provided source identifier.
     #[inline]
     pub fn path(&self) -> &Path {
-        self.path.as_path()
+        self.mapping.reader.path()
     }
 
     /// Returns the executable identity used for diagnostics.
@@ -601,13 +575,13 @@ impl<Arch: RelocationArch> ScannedExec<Arch> {
     /// Returns the parsed ELF header.
     #[inline]
     pub fn ehdr(&self) -> &ElfHeader<Arch::Layout> {
-        &self.ehdr
+        &self.mapping.ehdr
     }
 
     /// Returns the parsed program headers.
     #[inline]
     pub fn phdrs(&self) -> &[ElfPhdr<Arch::Layout>] {
-        &self.phdrs
+        &self.mapping.phdrs
     }
 
     /// Returns the bytes of the interpreter path, excluding the NUL terminator.

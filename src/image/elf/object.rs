@@ -33,7 +33,7 @@ use core::{fmt::Debug, ops::Deref};
 /// all the necessary information to perform the relocation process.
 pub struct RawObject<
     D: Send + Sync + 'static = (),
-    Arch: ObjectArch = NativeArch,
+    Arch: RelocationArch = NativeArch,
     R: RegionAccess = HostRegion,
     Tls: TlsResolver<Arch> = (),
 > {
@@ -62,7 +62,7 @@ pub struct RawObject<
     pub(crate) fini: Lifecycle,
 }
 
-impl<D: Send + Sync + 'static, Arch: ObjectArch, R: RegionAccess, Tls: TlsResolver<Arch>> Deref
+impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>> Deref
     for RawObject<D, Arch, R, Tls>
 {
     type Target = ElfCore<D, Arch, R, Tls>;
@@ -107,7 +107,7 @@ where
     }
 }
 
-impl<D: Send + Sync + 'static, Arch: ObjectArch, R: RegionAccess, Tls: TlsResolver<Arch>>
+impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
     RawObject<D, Arch, R, Tls>
 {
     /// Returns the retained object section metadata.
@@ -122,7 +122,7 @@ impl<D: Send + Sync + 'static, Arch: ObjectArch, R: RegionAccess, Tls: TlsResolv
     }
 }
 
-impl<D: Send + Sync + 'static, Arch: ObjectArch, R: RegionAccess, Tls: TlsResolver<Arch>> Debug
+impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>> Debug
     for RawObject<D, Arch, R, Tls>
 {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

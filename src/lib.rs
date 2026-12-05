@@ -8,12 +8,10 @@
 //!
 //! Bind a runtime domain with [`Loader::run`] before loading an image.
 //!
-//! - Use [`LoaderRun::load`] to auto-detect whether the input is a dylib, executable, or
-//!   relocatable object.
-//! - Use [`LoaderRun::load_dylib`] or [`LoaderRun::load_exec`] when you want strict type checks.
+//! - Use [`LoaderRun::load`] to classify and map dynamic images, static images, and object files.
 //! - Use [`LoaderRun::load_dynamic`] when you want any `PT_DYNAMIC` image, including a dynamic
 //!   `ET_EXEC`.
-//! - Use [`LoaderRun::scan`] and [`LoaderRun::load_scanned_dynamic`] to split dynamic metadata
+//! - Use [`LoaderRun::scan`] and [`LoaderRun::load_scanned`] to split metadata
 //!   discovery from mapping.
 //! - Use `LoaderRun::load_object` to load `ET_REL` object files when the `object` feature is enabled.
 //! - Inputs can come from file paths, [`input::Path`] / [`input::PathBuf`], raw bytes,
@@ -44,7 +42,7 @@
 //!     );
 //!
 //!     let lib = Relocator::new()
-//!         .run(Loader::new().run(domain).load_dylib("path/to/plugin.so")?)
+//!         .run(Loader::new().run(domain).load_dynamic("path/to/plugin.so")?)
 //!         .with_modules([host])?
 //!         .relocate()?;
 //!
@@ -129,7 +127,7 @@
 //!     let _raw = Loader::new()
 //!         .run(Domain::native(AddressSpaceId::PROCESS))
 //!         .with_observer(TraceLoads)
-//!         .load_dylib("path/to/lib.so")?;
+//!         .load_dynamic("path/to/lib.so")?;
 //!
 //!     Ok(())
 //! }

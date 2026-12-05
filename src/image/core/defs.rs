@@ -254,6 +254,14 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         &self.user_data
     }
 
+    /// Returns the runtime entry address, or zero for a relocatable object.
+    #[inline]
+    pub fn entry(&self) -> usize {
+        self.dynamic_info
+            .as_ref()
+            .map_or(0, |info| info.entry.get())
+    }
+
     /// Returns the retained program headers, when available.
     #[inline]
     pub fn phdrs(&self) -> Option<&[ElfPhdr<Arch::Layout>]> {

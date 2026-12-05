@@ -19,7 +19,7 @@ use elf_loader::{
 
 type ElfDylib = RawDynamic<(), NativeArch, HostRegion, DefaultTlsResolver>;
 
-/// Reusable Windows configuration for mapping ELF shared libraries.
+/// Maps `ET_DYN` and `ET_EXEC` images containing `PT_DYNAMIC` on Windows.
 pub struct WinElfLoader {
     loader: Loader,
 }
@@ -31,7 +31,7 @@ impl WinElfLoader {
         Self { loader }
     }
 
-    /// Loads a named ELF shared library from an in-memory byte buffer.
+    /// Loads a named dynamic ELF image from an in-memory byte buffer.
     ///
     /// `name` is used for diagnostics and ELF search metadata; it does not
     /// cause filesystem access.
@@ -40,7 +40,7 @@ impl WinElfLoader {
         self.load_reader(object)
     }
 
-    /// Opens and loads an ELF shared library from `name`.
+    /// Opens and loads a dynamic ELF image from `name`.
     pub fn load_file(&mut self, name: &str) -> Result<ElfDylib, Error> {
         let object = ElfFile::from_path(name)?;
         self.load_reader(object)
@@ -49,6 +49,6 @@ impl WinElfLoader {
     fn load_reader(&self, object: impl ElfReader) -> Result<ElfDylib, Error> {
         self.loader
             .run(Domain::native(AddressSpaceId::PROCESS).with_tls(DefaultTlsResolver::new())?)
-            .load_dylib(object)
+            .load_dynamic(object)
     }
 }

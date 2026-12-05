@@ -54,7 +54,7 @@ fn load_plugin() -> Result<()> {
 
 #[test]
 fn interpreter_path() -> Result<()> {
-    use elf_loader::{AddressSpaceId, Domain, Loader};
+    use elf_loader::{AddressSpaceId, Domain, Loader, Relocator};
 
     let path = compile(
         "tests/fixtures/interpreter.c",
@@ -76,8 +76,35 @@ fn interpreter_path() -> Result<()> {
     let mapped = run.load(path)?;
     assert_eq!(scanned.interp(), Some(b"/runtime/\xff".as_slice()));
     assert_eq!(mapped.interp(), scanned.interp());
-    let dynamic = run.load_scanned_dynamic(scanned.into_dynamic().unwrap())?;
-    assert_eq!(dynamic.interp(), mapped.interp());
+    let from_scan = run.load_scanned(scanned)?;
+    assert_eq!(from_scan.interp(), mapped.interp());
+
+    let entry = mapped.entry();
+    let loaded = Relocator::new().run(mapped).relocate()?;
+    assert_eq!(loaded.into_dynamic().unwrap().entry(), entry);
+    Ok(())
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn load_scanned_static() -> Result<()> {
+    use elf_loader::{AddressSpaceId, Domain, Loader, image::RawElf};
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let path = compile(
+        "tests/fixtures/points.c",
+        "points-static",
+        &["-static", "-no-pie", "-Wl,-e,points"],
+    );
+    let loader = Loader::new();
+    let mut run = loader.run(Domain::native(AddressSpaceId::PROCESS));
+    let scanned = run.scan(path.clone())?;
+    let entry = scanned.ehdr().e_entry();
+    std::fs::remove_file(OsStr::from_bytes(path.as_bytes())).unwrap();
+    let RawElf::Static(image) = run.load_scanned(scanned)? else {
+        panic!("expected a static image");
+    };
+    assert_eq!(image.entry(), entry);
     Ok(())
 }
 
@@ -92,7 +119,7 @@ fn thread_local_counter() -> Result<()> {
         &["-fPIC", "-shared"],
     );
     let domain = Domain::native(AddressSpaceId::PROCESS).with_tls(DefaultTlsResolver::new())?;
-    let raw = Loader::new().run(domain).load_dylib(path)?;
+    let raw = Loader::new().run(domain).load_dynamic(path)?;
     let counter = Relocator::new().run(raw).relocate()?;
     let increment = unsafe { counter.get::<extern "C" fn() -> u64>("tls_increment") }?.unwrap();
 

@@ -302,13 +302,22 @@ impl<L: ElfLayout> ElfHeader<L> {
         Ok(ehdr)
     }
 
-    /// Returns `true` if the ELF file is a dynamic library (shared object).
+    pub(crate) fn check_file_type(&self, expected: &'static [ElfFileType]) -> Result<()> {
+        let found = self.file_type();
+        if expected.contains(&found) {
+            Ok(())
+        } else {
+            Err(ParseEhdrError::UnexpectedFileType { expected, found }.into())
+        }
+    }
+
+    /// Returns `true` for an `ET_DYN` header, including shared libraries and PIEs.
     #[inline]
     pub fn is_dylib(&self) -> bool {
         self.file_type() == ElfFileType::DYN
     }
 
-    /// Returns `true` if the ELF file is an executable.
+    /// Returns `true` for either loadable file type, `ET_EXEC` or `ET_DYN`.
     #[inline]
     pub fn is_executable(&self) -> bool {
         let file_type = self.file_type();

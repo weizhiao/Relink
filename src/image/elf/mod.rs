@@ -19,7 +19,7 @@ use crate::{
 
 pub(crate) use dynamic::DynamicInfo;
 pub use dynamic::RawDynamic;
-pub use exec::{LoadedExec, RawExec, StaticExec};
+pub use exec::StaticExec;
 #[cfg(feature = "object")]
 pub use object::{LoadedObject, RawObject};
 
@@ -34,20 +34,20 @@ pub use object::{LoadedObject, RawObject};
 pub enum RawElf<D, Arch = NativeArch, R: RegionAccess = HostRegion, Tls: TlsResolver<Arch> = ()>
 where
     D: Send + Sync + 'static,
-    Arch: ObjectArch,
+    Arch: RelocationArch,
 {
-    /// A dynamic library (shared object, typically `.so`).
-    Dylib(RawDynamic<D, Arch, R, Tls>),
+    /// An image with a `PT_DYNAMIC` segment.
+    Dynamic(RawDynamic<D, Arch, R, Tls>),
 
-    /// An executable file (typically a PIE or non-PIE executable).
-    Exec(RawExec<D, Arch, R, Tls>),
+    /// A mapped image without a `PT_DYNAMIC` segment.
+    Static(StaticExec<D, Arch, R, Tls>),
 
     /// A relocatable object file (typically `.o`).
     #[cfg(feature = "object")]
     Object(RawObject<D, Arch, R, Tls>),
 }
 
-impl<D: Send + Sync + 'static, Arch: ObjectArch, R: RegionAccess, Tls: TlsResolver<Arch>>
+impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
     SupportLazy for RawElf<D, Arch, R, Tls>
 {
 }
@@ -63,11 +63,11 @@ pub enum LoadedElf<
     R: RegionAccess = HostRegion,
     Tls: TlsResolver<Arch> = (),
 > {
-    /// A relocated dynamic library.
-    Dylib(LoadedCore<D, Arch, R, Tls>),
+    /// A relocated image with a `PT_DYNAMIC` segment.
+    Dynamic(LoadedCore<D, Arch, R, Tls>),
 
-    /// A relocated executable.
-    Exec(LoadedExec<D, Arch, R, Tls>),
+    /// A mapped image without a `PT_DYNAMIC` segment.
+    Static(StaticExec<D, Arch, R, Tls>),
 
     /// A relocated object file.
     #[cfg(feature = "object")]
@@ -81,23 +81,23 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
     #[inline]
     fn clone(&self) -> Self {
         match self {
-            Self::Dylib(dylib) => Self::Dylib(dylib.clone()),
-            Self::Exec(exec) => Self::Exec(exec.clone()),
+            Self::Dynamic(dynamic) => Self::Dynamic(dynamic.clone()),
+            Self::Static(exec) => Self::Static(exec.clone()),
             #[cfg(feature = "object")]
             Self::Object(object) => Self::Object(object.clone()),
         }
     }
 }
 
-impl<D: Send + Sync + 'static, Arch: ObjectArch, R: RegionAccess, Tls: TlsResolver<Arch>>
+impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
     RawElf<D, Arch, R, Tls>
 {
     /// Returns the loader source path or caller-provided source identifier.
     #[inline]
     pub fn path(&self) -> &Path {
         match self {
-            RawElf::Dylib(dylib) => dylib.path(),
-            RawElf::Exec(exec) => exec.path(),
+            RawElf::Dynamic(dynamic) => dynamic.path(),
+            RawElf::Static(exec) => exec.path(),
             #[cfg(feature = "object")]
             RawElf::Object(object) => object.path(),
         }
@@ -113,8 +113,8 @@ impl<D: Send + Sync + 'static, Arch: ObjectArch, R: RegionAccess, Tls: TlsResolv
     #[inline]
     pub fn entry(&self) -> usize {
         match self {
-            RawElf::Dylib(dylib) => dylib.entry(),
-            RawElf::Exec(exec) => exec.entry(),
+            RawElf::Dynamic(dynamic) => dynamic.entry(),
+            RawElf::Static(exec) => exec.entry(),
             #[cfg(feature = "object")]
             RawElf::Object(_) => 0,
         }
@@ -124,8 +124,8 @@ impl<D: Send + Sync + 'static, Arch: ObjectArch, R: RegionAccess, Tls: TlsResolv
     #[inline]
     pub fn interp(&self) -> Option<&[u8]> {
         match self {
-            RawElf::Dylib(dylib) => dylib.interp(),
-            RawElf::Exec(exec) => exec.interp(),
+            RawElf::Dynamic(dynamic) => dynamic.interp(),
+            RawElf::Static(exec) => exec.interp(),
             #[cfg(feature = "object")]
             RawElf::Object(_) => None,
         }
@@ -135,8 +135,8 @@ impl<D: Send + Sync + 'static, Arch: ObjectArch, R: RegionAccess, Tls: TlsResolv
     #[inline]
     pub fn phdrs(&self) -> Option<&[ElfPhdr<Arch::Layout>]> {
         match self {
-            RawElf::Dylib(dylib) => Some(dylib.phdrs()),
-            RawElf::Exec(exec) => exec.phdrs(),
+            RawElf::Dynamic(dynamic) => Some(dynamic.phdrs()),
+            RawElf::Static(exec) => exec.phdrs(),
             #[cfg(feature = "object")]
             RawElf::Object(_) => None,
         }
@@ -146,8 +146,8 @@ impl<D: Send + Sync + 'static, Arch: ObjectArch, R: RegionAccess, Tls: TlsResolv
     #[inline]
     pub fn base(&self) -> VmAddr {
         match self {
-            RawElf::Dylib(dylib) => dylib.segments().base(),
-            RawElf::Exec(exec) => exec.base(),
+            RawElf::Dynamic(dynamic) => dynamic.segments().base(),
+            RawElf::Static(exec) => exec.base(),
             #[cfg(feature = "object")]
             RawElf::Object(object) => object.segments().base(),
         }
@@ -157,20 +157,20 @@ impl<D: Send + Sync + 'static, Arch: ObjectArch, R: RegionAccess, Tls: TlsResolv
 impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
     LoadedElf<D, Arch, R, Tls>
 {
-    /// Consumes a dynamic library, returning `None` for other variants.
+    /// Consumes a dynamic image, returning `None` for other variants.
     #[inline]
-    pub fn into_dylib(self) -> Option<LoadedCore<D, Arch, R, Tls>> {
+    pub fn into_dynamic(self) -> Option<LoadedCore<D, Arch, R, Tls>> {
         match self {
-            LoadedElf::Dylib(dylib) => Some(dylib),
+            LoadedElf::Dynamic(dynamic) => Some(dynamic),
             _ => None,
         }
     }
 
-    /// Consumes an executable, returning `None` for other variants.
+    /// Consumes a static image, returning `None` for other variants.
     #[inline]
-    pub fn into_exec(self) -> Option<LoadedExec<D, Arch, R, Tls>> {
+    pub fn into_static(self) -> Option<StaticExec<D, Arch, R, Tls>> {
         match self {
-            LoadedElf::Exec(exec) => Some(exec),
+            LoadedElf::Static(exec) => Some(exec),
             _ => None,
         }
     }
@@ -185,20 +185,20 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         }
     }
 
-    /// Borrows a dynamic library, returning `None` for other variants.
+    /// Borrows a dynamic image, returning `None` for other variants.
     #[inline]
-    pub fn as_dylib(&self) -> Option<&LoadedCore<D, Arch, R, Tls>> {
+    pub fn as_dynamic(&self) -> Option<&LoadedCore<D, Arch, R, Tls>> {
         match self {
-            LoadedElf::Dylib(dylib) => Some(dylib),
+            LoadedElf::Dynamic(dynamic) => Some(dynamic),
             _ => None,
         }
     }
 
-    /// Borrows an executable, returning `None` for other variants.
+    /// Borrows a static image, returning `None` for other variants.
     #[inline]
-    pub fn as_exec(&self) -> Option<&LoadedExec<D, Arch, R, Tls>> {
+    pub fn as_static(&self) -> Option<&StaticExec<D, Arch, R, Tls>> {
         match self {
-            LoadedElf::Exec(exec) => Some(exec),
+            LoadedElf::Static(exec) => Some(exec),
             _ => None,
         }
     }
@@ -217,8 +217,8 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
     #[inline]
     pub fn path(&self) -> &Path {
         match self {
-            LoadedElf::Dylib(dylib) => dylib.path(),
-            LoadedElf::Exec(exec) => exec.path(),
+            LoadedElf::Dynamic(dynamic) => dynamic.path(),
+            LoadedElf::Static(exec) => exec.path(),
             #[cfg(feature = "object")]
             LoadedElf::Object(object) => object.path(),
         }
@@ -234,8 +234,8 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
     #[inline]
     pub fn contains_addr(&self, addr: VmAddr) -> bool {
         match self {
-            LoadedElf::Dylib(dylib) => dylib.segments().contains_addr(addr),
-            LoadedElf::Exec(exec) => exec.contains_addr(addr),
+            LoadedElf::Dynamic(dynamic) => dynamic.segments().contains_addr(addr),
+            LoadedElf::Static(exec) => exec.segments().contains_addr(addr),
             #[cfg(feature = "object")]
             LoadedElf::Object(object) => object.segments().contains_addr(addr),
         }
@@ -251,8 +251,8 @@ impl<D: Send + Sync + 'static, Arch: ObjectArch, R: RegionAccess, Tls: TlsResolv
 
     fn domain(&self) -> &Domain<Arch, Tls> {
         match self {
-            Self::Dylib(image) => Relocatable::domain(image),
-            Self::Exec(image) => Relocatable::domain(image),
+            Self::Dynamic(image) => Relocatable::domain(image),
+            Self::Static(image) => image.domain(),
             #[cfg(feature = "object")]
             Self::Object(image) => Relocatable::domain(image),
         }
@@ -267,8 +267,10 @@ impl<D: Send + Sync + 'static, Arch: ObjectArch, R: RegionAccess, Tls: TlsResolv
         Binder: LazyBinder<Arch> + ?Sized,
     {
         match self {
-            RawElf::Dylib(dylib) => Ok(LoadedElf::Dylib(Relocatable::relocate(dylib, args)?)),
-            RawElf::Exec(exec) => Ok(LoadedElf::Exec(Relocatable::relocate(exec, args)?)),
+            RawElf::Dynamic(dynamic) => {
+                Ok(LoadedElf::Dynamic(Relocatable::relocate(dynamic, args)?))
+            }
+            RawElf::Static(exec) => Ok(LoadedElf::Static(exec)),
             #[cfg(feature = "object")]
             RawElf::Object(relocatable) => {
                 Ok(LoadedElf::Object(Relocatable::relocate(relocatable, args)?))

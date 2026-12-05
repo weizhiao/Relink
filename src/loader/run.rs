@@ -7,8 +7,8 @@ use crate::{
     arch::NativeArch,
     elf::{ElfFileType, ElfHeader, ElfLayout, ElfPhdr, ElfProgramType, ElfShdr},
     image::{
-        RawDynamic, RawElf, RawExec, ScannedDynamic, ScannedDynamicLoadParts, ScannedElf,
-        ScannedExec, SearchPathPool,
+        RawDynamic, RawElf, ScannedDynamic, ScannedElf, ScannedExec, ScannedLoadParts,
+        SearchPathPool,
     },
     input::{ElfReader, IntoElfReader, ModuleSourceId, PathBuf},
     logging,
@@ -25,7 +25,7 @@ use crate::{
 };
 use alloc::{boxed::Box, vec::Vec};
 
-use super::{ElfBuf, ExpectedElf, ImageBuilder, Loader, ScanBuilder, read_ehdr};
+use super::{ElfBuf, ImageBuilder, Loader, read_ehdr};
 
 /// Per-run loader state.
 ///
@@ -118,34 +118,6 @@ where
         self.buf.prepare_shdrs(ehdr, object)
     }
 
-    pub(crate) fn read_expected_ehdr(
-        &self,
-        object: &impl ElfReader,
-        expected: ExpectedElf,
-    ) -> Result<ElfHeader<Arch::Layout>> {
-        let ehdr = self.read_ehdr(object)?;
-        Self::validate_expected_ehdr(object, ehdr, expected)
-    }
-
-    fn validate_expected_ehdr(
-        object: &impl ElfReader,
-        ehdr: ElfHeader<Arch::Layout>,
-        expected: ExpectedElf,
-    ) -> Result<ElfHeader<Arch::Layout>> {
-        if expected.matches(&ehdr) {
-            return Ok(ehdr);
-        }
-
-        let file_type = ehdr.file_type();
-        logging::error!(
-            "[{}] Type mismatch: expected {}, found {:?}",
-            object.path(),
-            expected.label(),
-            file_type
-        );
-        Err(expected.error(file_type).into())
-    }
-
     /// Scans an executable or dynamic ELF image without mapping its segments.
     ///
     /// Images with `PT_DYNAMIC` are returned as [`ScannedElf::Dynamic`]. Executable
@@ -159,26 +131,22 @@ where
         let ehdr = self.read_ehdr(&object)?;
         logging::debug!("Scanning ELF metadata: {}", object.path());
 
-        if !ExpectedElf::Executable.matches(&ehdr) {
-            return Err(ExpectedElf::Executable.error(ehdr.file_type()).into());
-        }
+        ehdr.check_file_type(&[ElfFileType::EXEC, ElfFileType::DYN])?;
         let phdrs = self.buf.prepare_phdrs(&ehdr, &object)?.unwrap_or_default();
         let has_dynamic = has_dynamic_phdr(phdrs);
         let phdrs = Box::from(phdrs);
-        let path = PathBuf::from(object.path());
-        let builder = ScanBuilder {
-            path,
+        let mapping = ScannedLoadParts {
             ehdr,
             phdrs,
             reader: Box::new(object),
         };
 
         if has_dynamic {
-            return ScannedDynamic::<Arch>::from_builder(builder, self.search_paths.as_deref_mut())
+            return ScannedDynamic::<Arch>::from_mapping(mapping, self.search_paths.as_deref_mut())
                 .map(ScannedElf::Dynamic);
         }
 
-        ScannedExec::<Arch>::from_builder(builder).map(ScannedElf::StaticExec)
+        ScannedExec::<Arch>::from_mapping(mapping).map(ScannedElf::StaticExec)
     }
 }
 
@@ -190,8 +158,8 @@ where
     Arch: RelocationArch,
     M: Mmap,
 {
-    /// Loads an ELF image, detecting whether it is a shared object, executable, or object file.
-    /// `ET_DYN` images are classified using their program headers.
+    /// Maps an ELF image. Both `ET_EXEC` and `ET_DYN` yield [`RawElf::Dynamic`] when
+    /// they contain `PT_DYNAMIC`, and [`RawElf::Static`] otherwise.
     pub fn load<I>(&mut self, input: I) -> Result<RawElf<D, Arch, M::Region, Tls>>
     where
         Arch: ObjectArch,
@@ -214,11 +182,6 @@ where
             }
             ElfFileType::EXEC | ElfFileType::DYN => {
                 let phdrs = self.buf.prepare_phdrs(&ehdr, &object)?.unwrap_or_default();
-                let is_exec = ehdr.file_type() == ElfFileType::EXEC
-                    || phdrs
-                        .iter()
-                        .any(|phdr| phdr.program_type() == ElfProgramType::INTERP)
-                    || !has_dynamic_phdr(phdrs);
                 let (builder, has_dynamic) = Self::prepare_image(
                     self.loader,
                     self.domain.clone(),
@@ -226,27 +189,15 @@ where
                     &object,
                     ehdr,
                     phdrs,
-                    !is_exec,
+                    false,
                 )?;
-                if is_exec {
-                    Self::finish_exec_load(
-                        builder,
-                        phdrs,
-                        has_dynamic,
-                        &mut self.observer,
-                        self.search_paths.as_deref_mut(),
-                    )
-                    .map(RawElf::Exec)
-                } else {
-                    Self::finish_dynamic_load(
-                        builder,
-                        phdrs,
-                        &mut self.observer,
-                        self.search_paths.as_deref_mut(),
-                        "Loaded dynamic image",
-                    )
-                    .map(RawElf::Dylib)
-                }
+                Self::finish_image(
+                    builder,
+                    phdrs,
+                    has_dynamic,
+                    &mut self.observer,
+                    self.search_paths.as_deref_mut(),
+                )
             }
             other => Err(ParseEhdrError::UnexpectedFileType {
                 expected: &[ElfFileType::EXEC, ElfFileType::DYN],
@@ -254,30 +205,6 @@ where
             }
             .into()),
         }
-    }
-
-    /// Maps a shared object (`ET_DYN`) from a path, bytes, or another [`IntoElfReader`] input.
-    /// Pass the raw image to [`crate::Relocator::run`] to relocate it.
-    /// Select non-native targets with [`Loader::with_arch`] before creating this run.
-    ///
-    /// # Examples
-    /// ```no_run
-    /// use elf_loader::{Loader, Relocator};
-    ///
-    /// let config = Loader::new();
-    /// use elf_loader::{AddressSpaceId, Domain};
-    /// let domain = Domain::native(AddressSpaceId::PROCESS);
-    /// let mut loader = config.run(domain);
-    /// let raw = loader.load_dylib("path/to/liba.so").unwrap();
-    /// let lib = Relocator::new().run(raw).relocate().unwrap();
-    /// ```
-    pub fn load_dylib<I>(&mut self, input: I) -> Result<RawDynamic<D, Arch, M::Region, Tls>>
-    where
-        I: IntoElfReader,
-    {
-        let object = input.into_reader()?;
-        let ehdr = self.read_expected_ehdr(&object, ExpectedElf::Dylib)?;
-        self.load_dynamic_impl(&object, ehdr)
     }
 
     /// Maps an `ET_DYN` or `ET_EXEC` image containing a `PT_DYNAMIC` segment.
@@ -299,8 +226,24 @@ where
     ) -> Result<RawDynamic<D, Arch, M::Region, Tls>> {
         logging::debug!("Loading dynamic image: {}", object.path());
 
-        let ehdr = Self::validate_expected_ehdr(&object, ehdr, ExpectedElf::Dynamic)?;
-        self.load_dynamic_impl(&object, ehdr)
+        ehdr.check_file_type(&[ElfFileType::EXEC, ElfFileType::DYN])?;
+        let phdrs = self.buf.prepare_phdrs(&ehdr, &object)?.unwrap_or_default();
+        let (builder, _) = Self::prepare_image(
+            self.loader,
+            self.domain.clone(),
+            &mut self.observer,
+            &object,
+            ehdr,
+            phdrs,
+            true,
+        )?;
+        Self::finish_dynamic_load(
+            builder,
+            phdrs,
+            &mut self.observer,
+            self.search_paths.as_deref_mut(),
+            "Loaded dynamic image",
+        )
     }
 
     /// Builds the shared mapped-image state after headers have been read.
@@ -347,6 +290,27 @@ where
         Ok((builder, has_dynamic))
     }
 
+    fn finish_image(
+        builder: ImageBuilder<Tls, D, Arch, M::Region>,
+        phdrs: &[ElfPhdr<Arch::Layout>],
+        has_dynamic: bool,
+        observer: &mut Obs,
+        search_paths: Option<&mut SearchPathPool>,
+    ) -> Result<RawElf<D, Arch, M::Region, Tls>> {
+        if has_dynamic {
+            Self::finish_dynamic_load(
+                builder,
+                phdrs,
+                observer,
+                search_paths,
+                "Loaded dynamic image",
+            )
+            .map(RawElf::Dynamic)
+        } else {
+            builder.build_static_exec(phdrs).map(RawElf::Static)
+        }
+    }
+
     fn finish_dynamic_load(
         builder: ImageBuilder<Tls, D, Arch, M::Region>,
         phdrs: &[ElfPhdr<Arch::Layout>],
@@ -365,45 +329,21 @@ where
         Ok(image)
     }
 
-    fn load_dynamic_impl(
+    /// Maps a scanned dynamic or static image using its saved headers and reader.
+    /// User data is initialized as for ordinary loads.
+    pub fn load_scanned(
         &mut self,
-        object: &impl ElfReader,
-        ehdr: ElfHeader<Arch::Layout>,
-    ) -> Result<RawDynamic<D, Arch, M::Region, Tls>> {
-        let phdrs = self.buf.prepare_phdrs(&ehdr, object)?.unwrap_or_default();
-        let (builder, _) = Self::prepare_image(
-            self.loader,
-            self.domain.clone(),
-            &mut self.observer,
-            object,
-            ehdr,
-            phdrs,
-            true,
-        )?;
-        Self::finish_dynamic_load(
-            builder,
-            phdrs,
-            &mut self.observer,
-            self.search_paths.as_deref_mut(),
-            "Loaded dynamic image",
-        )
-    }
-
-    /// Maps a scanned dynamic image using its saved metadata and reader.
-    /// User data is initialized as for ordinary dynamic loads.
-    pub fn load_scanned_dynamic(
-        &mut self,
-        scanned: ScannedDynamic<Arch>,
-    ) -> Result<RawDynamic<D, Arch, M::Region, Tls>> {
-        let ScannedDynamicLoadParts {
+        scanned: ScannedElf<Arch>,
+    ) -> Result<RawElf<D, Arch, M::Region, Tls>> {
+        let ScannedLoadParts {
             ehdr,
             phdrs,
             reader,
         } = scanned.into_load_parts();
 
-        logging::debug!("Loading scanned dynamic image: {}", reader.path());
+        logging::debug!("Loading scanned image: {}", reader.path());
 
-        let (builder, _) = Self::prepare_image(
+        let (builder, has_dynamic) = Self::prepare_image(
             self.loader,
             self.domain.clone(),
             &mut self.observer,
@@ -412,12 +352,12 @@ where
             &phdrs,
             false,
         )?;
-        Self::finish_dynamic_load(
+        Self::finish_image(
             builder,
             &phdrs,
+            has_dynamic,
             &mut self.observer,
             self.search_paths.as_deref_mut(),
-            "Loaded scanned dynamic image",
         )
     }
 
@@ -466,81 +406,6 @@ where
             self.search_paths.as_deref_mut(),
             "Borrowed dynamic image",
         )
-    }
-
-    /// Loads an executable image into memory and returns a raw executable.
-    ///
-    /// Both static executables and dynamically-linked / PIE-style executables are supported.
-    /// Dynamic executables can later be relocated with
-    /// [`crate::Relocator::run`].
-    ///
-    /// # Examples
-    /// ```no_run
-    /// use elf_loader::Loader;
-    ///
-    /// let config = Loader::new();
-    /// use elf_loader::{AddressSpaceId, Domain};
-    /// let domain = Domain::native(AddressSpaceId::PROCESS);
-    /// let mut loader = config.run(domain);
-    /// let exec = loader.load_exec("path/to/program").unwrap();
-    /// println!("entry = 0x{:x}", exec.entry());
-    /// ```
-    pub fn load_exec<I>(&mut self, input: I) -> Result<RawExec<D, Arch, M::Region, Tls>>
-    where
-        I: IntoElfReader,
-    {
-        let object = input.into_reader()?;
-        logging::info!("Loading executable: {}", object.path());
-
-        let ehdr = self.read_expected_ehdr(&object, ExpectedElf::Executable)?;
-        self.load_exec_from_ehdr(&object, ehdr)
-    }
-
-    fn load_exec_from_ehdr(
-        &mut self,
-        object: &impl ElfReader,
-        ehdr: ElfHeader<Arch::Layout>,
-    ) -> Result<RawExec<D, Arch, M::Region, Tls>> {
-        let phdrs = self.buf.prepare_phdrs(&ehdr, object)?.unwrap_or_default();
-        let (builder, has_dynamic) = Self::prepare_image(
-            self.loader,
-            self.domain.clone(),
-            &mut self.observer,
-            object,
-            ehdr,
-            phdrs,
-            false,
-        )?;
-        Self::finish_exec_load(
-            builder,
-            phdrs,
-            has_dynamic,
-            &mut self.observer,
-            self.search_paths.as_deref_mut(),
-        )
-    }
-
-    fn finish_exec_load(
-        builder: ImageBuilder<Tls, D, Arch, M::Region>,
-        phdrs: &[ElfPhdr<Arch::Layout>],
-        has_dynamic: bool,
-        observer: &mut Obs,
-        search_paths: Option<&mut SearchPathPool>,
-    ) -> Result<RawExec<D, Arch, M::Region, Tls>> {
-        let mut exec = builder.build_exec(phdrs, has_dynamic, search_paths)?;
-        if let RawExec::Dynamic(dynamic) = &mut exec {
-            observer.on_after_dynamic_load(AfterDynamicLoadEvent::new(dynamic))?;
-        }
-        let base = exec.base();
-
-        logging::debug!(
-            "Load executable: {} at {} ({})",
-            exec.name().escape_ascii(),
-            base,
-            if has_dynamic { "dynamic" } else { "static" }
-        );
-
-        Ok(exec)
     }
 }
 

@@ -7,7 +7,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("usage: load_exec <ELF executable>")?;
     let exec = Loader::new()
         .run(Domain::native(AddressSpaceId::PROCESS))
-        .load_exec(path)?;
+        .load(path)?;
 
     println!("Loaded executable: {}", exec.name().escape_ascii());
     println!("Entry point: 0x{:x}", exec.entry());

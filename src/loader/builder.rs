@@ -1,8 +1,8 @@
 use crate::{
     ParsePhdrError, Result,
     arch::NativeArch,
-    elf::{ElfDyn, ElfHeader, ElfLayout, ElfPhdr, ElfPhdrs, ElfProgramType, NativeElfLayout},
-    input::{ElfReader, ModuleSourceId, PathBuf},
+    elf::{ElfDyn, ElfHeader, ElfLayout, ElfPhdr, ElfPhdrs, ElfProgramType},
+    input::{ModuleSourceId, PathBuf},
     memory::{HostRegion, ImageMemory, MappedView, RegionAccess, VmAddr},
     os::ProtFlags,
     relocation::RelocationArch,
@@ -10,7 +10,7 @@ use crate::{
     segment::{ElfSegments, MemoryProtection},
     tls::{TlsInfo, TlsResolver},
 };
-use alloc::{boxed::Box, vec::Vec};
+use alloc::vec::Vec;
 use core::ptr::NonNull;
 
 pub(crate) struct DynamicSection<L: ElfLayout> {
@@ -73,13 +73,6 @@ pub(crate) struct ImageBuilder<
 
     /// Pointer to the .eh_frame_hdr section (PT_GNU_EH_FRAME)
     pub(crate) eh_frame_hdr: Option<NonNull<u8>>,
-}
-
-pub(crate) struct ScanBuilder<L: ElfLayout = NativeElfLayout> {
-    pub(crate) path: PathBuf,
-    pub(crate) ehdr: ElfHeader<L>,
-    pub(crate) phdrs: Box<[ElfPhdr<L>]>,
-    pub(crate) reader: Box<dyn ElfReader + 'static>,
 }
 
 impl<Tls, D: Send + Sync + 'static, Arch, R> ImageBuilder<Tls, D, Arch, R>

@@ -38,7 +38,7 @@ pub(crate) fn section_prot(sh_flags: ElfSectionFlags) -> ProtFlags {
 }
 
 /// Manages segments created from ELF section headers
-pub(crate) struct SectionSegments<Arch: ObjectArch = NativeArch> {
+pub(crate) struct SectionSegments<Arch: RelocationArch = NativeArch> {
     core: SectionSegmentSet,
     init: SectionSegmentSet,
     _arch: core::marker::PhantomData<fn() -> Arch>,

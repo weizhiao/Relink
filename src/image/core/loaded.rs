@@ -138,7 +138,7 @@ impl<
     /// # use elf_loader::{AddressSpaceId, Domain};
     /// # let domain = Domain::native(AddressSpaceId::PROCESS);
     /// # let mut loader = config.run(domain);
-    /// # let raw = loader.load_dylib(ElfBinary::new("target/liba.so", &[])).unwrap();
+    /// # let raw = loader.load_dynamic(ElfBinary::new("target/liba.so", &[])).unwrap();
     /// # let lib = Relocator::new().run(raw).relocate().unwrap();
     /// unsafe {
     ///     let awesome_function = lib.get::<unsafe extern "C" fn(f64) -> f64>("awesome_function").expect("symbol lookup failed").unwrap();
@@ -153,7 +153,7 @@ impl<
     /// # use elf_loader::{AddressSpaceId, Domain};
     /// # let domain = Domain::native(AddressSpaceId::PROCESS);
     /// # let mut loader = config.run(domain);
-    /// # let raw = loader.load_dylib(ElfBinary::new("target/liba.so", &[])).unwrap();
+    /// # let raw = loader.load_dynamic(ElfBinary::new("target/liba.so", &[])).unwrap();
     /// # let lib = Relocator::new().run(raw).relocate().unwrap();
     /// unsafe {
     ///     let awesome_variable = lib.get::<*mut f64>("awesome_variable").expect("symbol lookup failed").unwrap();
@@ -184,7 +184,7 @@ impl<
     /// # use elf_loader::{AddressSpaceId, Domain};
     /// # let domain = Domain::native(AddressSpaceId::PROCESS);
     /// # let mut loader = config.run(domain);
-    /// # let raw = loader.load_dylib(ElfFile::from_path("target/liba.so").unwrap()).unwrap();
+    /// # let raw = loader.load_dynamic(ElfFile::from_path("target/liba.so").unwrap()).unwrap();
     /// # let lib = Relocator::new().run(raw).relocate().unwrap();
     /// let symbol = unsafe { lib.get_version::<fn()>("function_name", "1.0").expect("symbol lookup failed").unwrap() };
     /// ```

@@ -10,7 +10,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::init();
     let raw = Loader::new()
         .run(Domain::native(AddressSpaceId::PROCESS))
-        .load_dylib(LIBRARY)?;
+        .load_dynamic(LIBRARY)?;
     let library = Relocator::new().run(raw).relocate()?;
 
     // SAFETY: examples/library/example.c defines int example_add(int, int).

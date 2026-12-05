@@ -77,6 +77,7 @@ impl<L: ElfLayout> SymbolTable<L> {
 }
 
 pub(crate) struct DynamicInfo<Arch: RelocationArch = NativeArch> {
+    pub(crate) entry: VmAddr,
     pub(crate) eh_frame_hdr: Option<NonNull<u8>>,
     pub(crate) phdrs: ElfPhdrs<Arch::Layout>,
     pub(crate) needed_libs: Box<[&'static [u8]]>,
@@ -133,8 +134,6 @@ pub struct RawDynamic<
     D: Send + Sync + 'static,
     Arch: RelocationArch,
 {
-    /// Entry point of the ELF object.
-    entry: VmAddr,
     /// PT_INTERP segment value (interpreter path).
     interp: Option<&'static [u8]>,
     /// Core component containing the basic ELF object information
@@ -148,7 +147,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
 {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("RawDynamic")
-            .field("entry", &format_args!("0x{:x}", self.entry.get()))
+            .field("entry", &format_args!("0x{:x}", self.entry()))
             .field("module", &self.module)
             .field("extra", &self.extra)
             .finish()
@@ -163,17 +162,6 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
 impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
     RawDynamic<D, Arch, R, Tls>
 {
-    /// Gets the entry point of the ELF object.
-    #[inline]
-    pub fn entry(&self) -> usize {
-        self.entry_addr().get()
-    }
-
-    #[inline]
-    pub(crate) fn entry_addr(&self) -> VmAddr {
-        self.entry
-    }
-
     /// Converts this object into its core component.
     #[inline]
     pub fn into_core(self) -> ElfCore<D, Arch, R, Tls> {
@@ -358,6 +346,7 @@ where
             exports: ExportTable::from_elf(symtab),
             user_data: self.user_data,
             dynamic_info: Some(Box::new(DynamicInfo::<Arch> {
+                entry: self.entry,
                 eh_frame_hdr: self.eh_frame_hdr,
                 phdrs,
                 needed_libs: needed_libs.into_boxed_slice(),
@@ -370,7 +359,6 @@ where
         });
 
         Ok(RawDynamic {
-            entry: self.entry,
             interp: self.interp,
             extra: ElfExtraData::<Arch> {
                 lazy: !dynamic.bind_now,

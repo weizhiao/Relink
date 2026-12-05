@@ -24,7 +24,7 @@ use core::marker::PhantomData;
 /// let config = Loader::new();
 /// let domain = Domain::native(AddressSpaceId::PROCESS);
 /// let mut loader = config.run(domain);
-/// let raw = loader.load_dylib("path/to/liba.so").unwrap();
+/// let raw = loader.load_dynamic("path/to/liba.so").unwrap();
 /// let lib = Relocator::new().run(raw).relocate().unwrap();
 /// ```
 pub struct Loader<D: Send + Sync + 'static = (), Arch = NativeArch, M = DefaultMmap>

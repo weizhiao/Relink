@@ -13,7 +13,7 @@ mod defs;
 mod loader;
 mod run;
 
-pub(crate) use builder::{ImageBuilder, ScanBuilder};
-pub(crate) use defs::{ElfBuf, ExpectedElf, read_ehdr};
+pub(crate) use builder::ImageBuilder;
+pub(crate) use defs::{ElfBuf, read_ehdr};
 pub use loader::Loader;
 pub use run::LoaderRun;

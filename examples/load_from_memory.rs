@@ -11,7 +11,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bytes = std::fs::read(LIBRARY)?;
     let raw = Loader::new()
         .run(Domain::native(AddressSpaceId::PROCESS))
-        .load_dylib(ElfBinary::new(LIBRARY, &bytes))?;
+        .load_dynamic(ElfBinary::new(LIBRARY, &bytes))?;
     let library = Relocator::new().run(raw).relocate()?;
 
     // SAFETY: examples/library/example.c defines int example_add(int, int).

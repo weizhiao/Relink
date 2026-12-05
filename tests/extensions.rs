@@ -40,7 +40,7 @@ fn override_constructor_call() -> Result<()> {
     let bytes = fs::read(OsStr::from_bytes(path.as_bytes())).unwrap();
     let raw = Loader::new()
         .run(Domain::native(AddressSpaceId::PROCESS))
-        .load_dylib(ElfBinary::new("embedded.so", &bytes))?;
+        .load_dynamic(ElfBinary::new("embedded.so", &bytes))?;
     let library = Relocator::new()
         .defer_init()
         .run(raw)
@@ -125,7 +125,7 @@ fn late_host_symbol() -> Result<()> {
     let mut context = LinkContext::for_process();
     let raw = Loader::new()
         .run(context.domain().clone())
-        .load_dylib(path)?;
+        .load_dynamic(path)?;
     let plugin = Relocator::new()
         .with_lazy_binder(NativeLazyBinder::new())
         .run(raw)
