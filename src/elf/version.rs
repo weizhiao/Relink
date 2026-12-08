@@ -144,7 +144,7 @@ impl ELFVersion {
         version_ids_addr: Option<NonZeroUsize>,
         verneeds: Option<NonZeroUsize>,
         verdefs: Option<NonZeroUsize>,
-        strtab: &ElfStringTable,
+        strtab: &ElfStringTable<'static>,
         segments: &ElfSegments<R>,
     ) -> Result<Option<Self>> {
         let Some(version_ids_addr) = version_ids_addr else {
@@ -195,7 +195,7 @@ fn insert_version(versions: &mut Vec<Option<Version>>, index: usize, version: Ve
 
 fn parse_verdefs<R: RegionAccess>(
     mut addr: VmAddr,
-    strtab: &ElfStringTable,
+    strtab: &ElfStringTable<'static>,
     segments: &ElfSegments<R>,
     versions: &mut Vec<Option<Version>>,
 ) -> Result<()> {
@@ -234,7 +234,7 @@ fn parse_verdefs<R: RegionAccess>(
 
 fn parse_verneeds<R: RegionAccess>(
     mut addr: VmAddr,
-    strtab: &ElfStringTable,
+    strtab: &ElfStringTable<'static>,
     segments: &ElfSegments<R>,
     versions: &mut Vec<Option<Version>>,
 ) -> Result<()> {

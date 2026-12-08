@@ -10,7 +10,7 @@ use super::{
     layout::{ElfLayout, NativeElfLayout},
     raw::ElfSymRaw,
 };
-use crate::{elf::HashTable, memory::MappedView};
+use crate::elf::HashTable;
 use core::{
     ffi::CStr,
     fmt::{self, Debug, Display},
@@ -401,22 +401,21 @@ impl<L: ElfLayout> ElfSymbol<L> {
 /// This structure provides safe access to the ELF string table, which contains
 /// null-terminated strings for symbol names and other ELF metadata.
 #[derive(Clone)]
-pub(crate) struct ElfStringTable {
+pub(crate) struct ElfStringTable<'a> {
     /// Borrowed view of the raw string table bytes.
-    view: MappedView<u8>,
+    bytes: &'a [u8],
 }
 
-impl ElfStringTable {
+impl<'a> ElfStringTable<'a> {
     /// Create a new string table wrapper from a mapped byte view.
     #[inline]
-    pub(crate) const fn new(view: MappedView<u8>) -> Self {
-        Self { view }
+    pub(crate) const fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes }
     }
 
     #[inline]
-    fn bytes_from(&self, offset: usize) -> &'static [u8] {
-        let bytes = self.view.as_slice();
-        &bytes[offset..]
+    fn bytes_from(&self, offset: usize) -> &'a [u8] {
+        &self.bytes[offset..]
     }
 
     /// Get a C-style string from the string table at the specified offset
@@ -425,9 +424,9 @@ impl ElfStringTable {
     /// * `offset` - Byte offset within the string table where the string starts
     ///
     /// # Returns
-    /// A static reference to the C-style string at the specified offset
+    /// A reference to the C-style string at the specified offset
     #[inline]
-    pub(crate) fn get_cstr(&self, offset: usize) -> &'static CStr {
+    pub(crate) fn get_cstr(&self, offset: usize) -> &'a CStr {
         let bytes = self.bytes_from(offset);
         let len =
             memchr::memchr(0, bytes).expect("ELF string table entry is missing a NUL terminator");
@@ -449,7 +448,7 @@ impl ElfStringTable {
 /// Read-only symbol table view shared by dynamic and relocatable symbol tables.
 pub(crate) struct SymbolTableView<'symtab, L: ElfLayout = NativeElfLayout> {
     pub(crate) symbols: &'symtab [ElfSymbol<L>],
-    pub(crate) strtab: &'symtab ElfStringTable,
+    pub(crate) strtab: &'symtab ElfStringTable<'symtab>,
     #[cfg(feature = "version")]
     pub(crate) version: Option<&'symtab super::version::ELFVersion>,
 }
@@ -472,7 +471,7 @@ pub(crate) struct SymbolTable<L: ElfLayout = NativeElfLayout> {
     pub(crate) symbols: &'static [ElfSymbol<L>],
 
     /// String table for symbol names.
-    pub(crate) strtab: ElfStringTable,
+    pub(crate) strtab: ElfStringTable<'static>,
 
     /// Optional symbol version information.
     #[cfg(feature = "version")]
@@ -713,7 +712,7 @@ impl<L: ElfLayout> SymbolTable<L> {
     }
 
     /// Returns a reference to the string table.
-    pub(crate) fn strtab(&self) -> &ElfStringTable {
+    pub(crate) fn strtab(&self) -> &ElfStringTable<'static> {
         &self.strtab
     }
 

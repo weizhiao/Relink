@@ -255,13 +255,6 @@ where
     }
 
     #[inline]
-    #[cfg(feature = "object")]
-    pub(crate) fn symbol_addr(&self, r_sym: usize) -> VmAddr {
-        self.symbols
-            .object_symbol_addr(self.core.segments().base(), r_sym)
-    }
-
-    #[inline]
     pub(crate) fn symbol_entry(&self, rel: &ElfRelType<Arch>) -> SymbolEntry<'find, Arch::Layout> {
         self.symbols.entry(rel.r_symbol())
     }

@@ -16,3 +16,6 @@ pub(crate) use lazy::dl_runtime_resolve;
 
 pub(crate) mod relocation;
 pub use relocation::XtensaArch;
+
+#[cfg(feature = "object")]
+mod object;

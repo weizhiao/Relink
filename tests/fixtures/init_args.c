@@ -1,5 +1,5 @@
 static int result;
-static int *on_unload;
+static int *on_unload = &result;
 
 void init(int argc, char **argv, char **envp) {
     result = argc == 1 && argv[1] == 0 && argv[0][0] == 'a';
@@ -16,8 +16,16 @@ int observe(int *out) {
     return result;
 }
 
-__attribute__((destructor))
-static void fini(void) {
-    if (on_unload)
-        *on_unload = result;
+__attribute__((destructor(101)))
+static void fini_first(void) {
+    *on_unload = *on_unload * 10 + 1;
+}
+
+__attribute__((destructor(102)))
+static void fini_second(void) {
+    *on_unload = *on_unload * 10 + 2;
+}
+
+void fini(void) {
+    *on_unload = *on_unload * 10 + 3;
 }

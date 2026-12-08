@@ -21,3 +21,6 @@ pub(crate) use tls::{
 
 pub(crate) mod relocation;
 pub use relocation::LoongArch64Arch;
+
+#[cfg(feature = "object")]
+mod object;

@@ -5,8 +5,6 @@ use elf::abi::*;
 use crate::arch::ArchKind;
 use crate::elf::{Elf32Layout, ElfMachine, ElfRel, ElfRelocationType};
 use crate::lazy::LazyPlacement;
-#[cfg(feature = "object")]
-use crate::relocation::ObjectRelocation;
 use crate::relocation::RelocationArch;
 
 // Place all architecture-specific trait impls on the single `ArmArch` ZST
@@ -17,6 +15,8 @@ use crate::relocation::RelocationArch;
 pub struct ArmArch;
 
 impl RelocationArch for ArmArch {
+    #[cfg(feature = "object")]
+    type ObjectBackend = Self;
     const KIND: ArchKind = ArchKind::Arm;
     const MACHINE: ElfMachine = ElfMachine::new(EM_ARM);
     type Layout = Elf32Layout;
@@ -56,9 +56,4 @@ impl RelocationArch for ArmArch {
             _ => "UNKNOWN",
         }
     }
-}
-
-#[cfg(feature = "object")]
-impl ObjectRelocation for ArmArch {
-    type State = ();
 }

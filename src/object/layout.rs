@@ -1,20 +1,15 @@
-use super::ObjectSections;
+use super::{ObjectBackend, ObjectSections};
 use crate::{
     AlignedBytes, MmapError, ParseShdrError, Result,
-    arch::{
-        NativeArch,
-        object::{PLT_ENTRY, PLT_ENTRY_SIZE},
-    },
     elf::{
-        ElfLayout, ElfRelEntry, ElfRelType, ElfRelocationType, ElfSectionFlags, ElfSectionId,
-        ElfSectionType, ElfShdr, ElfWord,
+        ElfLayout, ElfRelEntry, ElfSectionFlags, ElfSectionId, ElfSectionType, ElfShdr, ElfWord,
     },
     entity::{EntityRef, PrimaryMap},
     input::{ElfReader, ElfReaderExt},
     memory::{ImageMemory, RegionAccess, VmAddr, VmOffset, roundup},
     observer::{LoadObserver, SectionLayoutEvent},
     os::{Mmap, ProtFlags, SpaceInit, SpaceLayout},
-    relocation::{ObjectArch, RelocationArch},
+    relocation::RelocationArch,
     segment::{
         CopyRegion, ElfSegment, ElfSegments, MemoryProtection, SegmentContent, populate_segments,
         protect_segments,
@@ -23,7 +18,7 @@ use crate::{
 };
 use alloc::vec::Vec;
 use core::{mem::size_of, ptr::NonNull};
-use hashbrown::{HashMap, HashSet, hash_map::Entry};
+use hashbrown::HashMap;
 
 /// Convert section flags to memory protection flags
 pub(crate) fn section_prot(sh_flags: ElfSectionFlags) -> ProtFlags {
@@ -38,10 +33,15 @@ pub(crate) fn section_prot(sh_flags: ElfSectionFlags) -> ProtFlags {
 }
 
 /// Manages segments created from ELF section headers
-pub(crate) struct SectionSegments<Arch: RelocationArch = NativeArch> {
+pub(crate) struct SectionSegments {
     core: SectionSegmentSet,
     init: SectionSegmentSet,
-    _arch: core::marker::PhantomData<fn() -> Arch>,
+}
+
+pub(crate) struct ObjectLayout<R: RegionAccess> {
+    pub(crate) sections: SectionSegments,
+    pub(crate) segments: ObjectSegments<R>,
+    pub(crate) slots: PltGotSection,
 }
 
 pub(crate) struct ObjectSegments<R: RegionAccess> {
@@ -384,103 +384,23 @@ fn create_section_plan<L: ElfLayout>(
     SectionLayoutPlan { groups, placements }
 }
 
-#[derive(Clone, Copy)]
-struct PltGotShdrs {
-    got: Option<ElfSectionId>,
-    got_plt: Option<ElfSectionId>,
-    plt: Option<ElfSectionId>,
-}
-
-impl PltGotShdrs {
-    #[inline]
-    fn addr<L: ElfLayout>(id: Option<ElfSectionId>, sections: &ObjectSections<L>) -> VmAddr {
-        id.map(|id| VmAddr::new(sections.section(id).sh_addr()))
-            .unwrap_or_else(VmAddr::null)
-    }
-
-    #[inline]
-    fn got_addr<L: ElfLayout>(&self, sections: &ObjectSections<L>) -> VmAddr {
-        Self::addr(self.got, sections)
-    }
-
-    #[inline]
-    fn got_plt_addr<L: ElfLayout>(&self, sections: &ObjectSections<L>) -> VmAddr {
-        Self::addr(self.got_plt, sections)
-    }
-
-    #[inline]
-    fn plt_addr<L: ElfLayout>(&self, sections: &ObjectSections<L>) -> VmAddr {
-        Self::addr(self.plt, sections)
-    }
-}
-
-fn prepare_pltgot_shdrs<L: ElfLayout>(
+fn add_slot_section<L: ElfLayout>(
     sections: &mut ObjectSections<L>,
-    got_cnt: usize,
-    plt_cnt: usize,
-) -> PltGotShdrs {
-    let mut got = None;
-    let mut got_plt = None;
-    let mut plt = None;
-    for index in 0..sections.headers().len() {
-        let id = ElfSectionId::new(index);
-        match sections.section_name(id).to_bytes() {
-            b".got" => got = Some(id),
-            b".got.plt" => got_plt = Some(id),
-            b".plt" => plt = Some(id),
-            _ => {}
-        }
-    }
-
-    PltGotShdrs {
-        got: ensure_pltgot_section(sections, got, ".got", got_cnt, false),
-        got_plt: ensure_pltgot_section(sections, got_plt, ".got.plt", plt_cnt, false),
-        plt: ensure_pltgot_section(sections, plt, ".plt", plt_cnt, true),
-    }
-}
-
-fn ensure_pltgot_section<L: ElfLayout>(
-    sections: &mut ObjectSections<L>,
-    existing: Option<ElfSectionId>,
     name: &str,
     count: usize,
-    executable: bool,
-) -> Option<ElfSectionId> {
-    let id = match existing {
-        Some(id) => id,
-        None if count == 0 => return None,
-        None => sections.push_section(
-            name,
-            ElfShdr::new(
-                0,
-                ElfSectionType::NOBITS,
-                ElfSectionFlags::empty(),
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-            ),
-        ),
-    };
-    let (flags, entry_size, alignment) = if executable {
-        (
-            ElfSectionFlags::EXECINSTR,
-            PLT_ENTRY_SIZE,
-            size_of::<usize>(),
-        )
-    } else {
-        (ElfSectionFlags::WRITE, size_of::<usize>(), 16)
-    };
-    let shdr = sections.section_mut(id);
-    shdr.set_section_type(ElfSectionType::NOBITS);
-    shdr.set_flags(ElfSectionFlags::ALLOC | flags);
-    shdr.set_sh_size(count * entry_size);
-    shdr.set_sh_addralign(alignment);
-    shdr.set_sh_entsize(entry_size);
-    Some(id)
+    entry_size: usize,
+    alignment: usize,
+    flags: ElfSectionFlags,
+) -> Result<Option<ElfSectionId>> {
+    if count == 0 {
+        return Ok(None);
+    }
+    let size = count
+        .checked_mul(entry_size)
+        .filter(|&size| size != 0 && L::Word::from_usize(size).to_usize() == size)
+        .ok_or_else(|| ParseShdrError::malformed("invalid relocation slot section size"))?;
+    let header = ElfShdr::nobits(ElfSectionFlags::ALLOC | flags, size, alignment, entry_size);
+    Ok(Some(sections.push_section(name, header)))
 }
 
 struct SectionSegment {
@@ -576,24 +496,39 @@ impl SectionSegmentSet {
     }
 }
 
-impl<Arch: ObjectArch> SectionSegments<Arch> {
-    pub(crate) fn load<D, Obs, M>(
+impl SectionSegments {
+    pub(crate) fn load<Arch: RelocationArch, D, Obs, M>(
         sections: &mut ObjectSections<Arch::Layout>,
         object: &impl ElfReader,
         page_size: usize,
         groups: Arc<SectionGroups>,
         observer: &mut Obs,
         mapper: &M,
-    ) -> Result<(Self, ObjectSegments<M::Region>, PltGotSection)>
+    ) -> Result<ObjectLayout<M::Region>>
     where
         D: Send + Sync + 'static,
         Obs: LoadObserver<D, Arch>,
         M: Mmap + ?Sized,
     {
-        let (got_cnt, plt_cnt) =
-            PltGotSection::count_needed_entries::<Arch>(sections.headers(), object)?;
+        let mut pltgot = PltGotSection::reserve::<Arch>(sections.headers(), object)?;
 
-        let pltgot_shdrs = prepare_pltgot_shdrs(sections, got_cnt, plt_cnt);
+        let word_size = size_of::<<Arch::Layout as ElfLayout>::Word>();
+        let got = add_slot_section(
+            sections,
+            ".relink.got",
+            pltgot.got.len(),
+            word_size,
+            word_size,
+            ElfSectionFlags::WRITE,
+        )?;
+        let plt = add_slot_section(
+            sections,
+            ".relink.plt",
+            pltgot.plt.len(),
+            Arch::ObjectBackend::PLT_ENTRY_SIZE,
+            word_size,
+            ElfSectionFlags::EXECINSTR,
+        )?;
         let mut event = SectionLayoutEvent::new(sections);
         observer.on_section_layout(&mut event)?;
         let placement_overrides = event.into_placements();
@@ -619,20 +554,34 @@ impl<Arch: ObjectArch> SectionSegments<Arch> {
         }
         drop(units);
 
-        let mut section_segments = Self {
-            core,
-            init,
-            _arch: core::marker::PhantomData,
-        };
+        let section_segments = Self { core, init };
         let segments = section_segments.load_segments(mapper, object)?;
-        section_segments.rebase_loaded_sections(sections.headers_mut(), &plan, &segments)?;
-        let pltgot = PltGotSection::new(
-            pltgot_shdrs.got_addr(sections),
-            pltgot_shdrs.got_plt_addr(sections),
-            pltgot_shdrs.plt_addr(sections),
-        );
+        Self::rebase_loaded_sections(sections.headers_mut(), &plan, &segments)?;
         sections.set_layout_metadata(&plan.placements);
-        Ok((section_segments, segments, pltgot))
+        let mapped_address = |id| {
+            sections
+                .section_is_mapped(id)
+                .then(|| VmAddr::new(sections.section(id).sh_addr()))
+        };
+        if let Some(base) = got.and_then(mapped_address) {
+            pltgot.got_base = base;
+        } else {
+            pltgot.got.clear();
+            pltgot.got_base = sections
+                .find_section(".got")
+                .and_then(mapped_address)
+                .unwrap_or_else(VmAddr::null);
+        }
+        if let Some(base) = plt.and_then(mapped_address) {
+            pltgot.plt_base = base;
+        } else {
+            pltgot.plt.clear();
+        }
+        Ok(ObjectLayout {
+            sections: section_segments,
+            segments,
+            slots: pltgot,
+        })
     }
 
     fn load_segments<M>(
@@ -677,9 +626,8 @@ impl<Arch: ObjectArch> SectionSegments<Arch> {
         Ok(())
     }
 
-    fn rebase_loaded_sections<R>(
-        &mut self,
-        shdrs: &mut [ElfShdr<Arch::Layout>],
+    fn rebase_loaded_sections<L: ElfLayout, R>(
+        shdrs: &mut [ElfShdr<L>],
         plan: &SectionLayoutPlan,
         segments: &ObjectSegments<R>,
     ) -> Result<()>
@@ -691,7 +639,14 @@ impl<Arch: ObjectArch> SectionSegments<Arch> {
                 continue;
             };
             let base = segments.base_for(group_def.lifetime);
-            shdr.set_sh_addr((base + VmOffset::new(shdr.sh_addr())).get());
+            let address = (base + VmOffset::new(shdr.sh_addr())).get();
+            let last = address
+                .checked_add(shdr.sh_size().saturating_sub(1))
+                .ok_or(MmapError::InvalidMappedRegionRange)?;
+            if L::Word::from_usize(last).to_usize() != last {
+                return Err(MmapError::InvalidMappedRegionRange.into());
+            }
+            shdr.set_sh_addr(address);
         }
 
         Ok(())
@@ -700,199 +655,45 @@ impl<Arch: ObjectArch> SectionSegments<Arch> {
 
 /// Manages PLT (Procedure Linkage Table) and GOT (Global Offset Table) sections
 pub(crate) struct PltGotSection {
-    got_base: VmAddr,
-    got_plt_base: VmAddr,
-    plt_base: VmAddr,
-    got_map: HashMap<ObjectRelocKey, usize>,
-    plt_map: HashMap<ObjectRelocKey, usize>,
-}
-
-pub(crate) struct UsizeEntry<'entry>(&'entry mut usize);
-
-impl UsizeEntry<'_> {
-    pub(crate) fn update(&mut self, value: VmAddr) {
-        *self.0 = value.get();
-    }
-
-    pub(crate) fn get_addr(&self) -> VmAddr {
-        VmAddr::from_ptr(self.0 as *const _)
-    }
-}
-
-pub(crate) enum GotEntry<'got> {
-    Occupied(VmAddr),
-    Vacant(UsizeEntry<'got>),
-}
-
-pub(crate) enum PltEntry<'plt> {
-    Occupied(VmAddr),
-    Vacant {
-        plt: &'plt mut [u8],
-        got: UsizeEntry<'plt>,
-    },
-}
-
-/// Relocation identity used to deduplicate object GOT/PLT entries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct ObjectRelocKey {
-    r_type: ElfRelocationType,
-    r_sym: usize,
-    addend: isize,
-}
-
-impl ObjectRelocKey {
-    #[inline]
-    pub(crate) fn new<Arch: RelocationArch>(rel: &ElfRelType<Arch>, addend: isize) -> Self {
-        Self {
-            r_type: rel.r_type(),
-            r_sym: rel.r_symbol(),
-            addend,
-        }
-    }
-}
-
-#[inline]
-fn object_relocation_key_addend<Arch>(
-    object: &impl ElfReader,
-    target: &ElfShdr<Arch::Layout>,
-    rel: &ElfRelType<Arch>,
-) -> Result<isize>
-where
-    Arch: RelocationArch,
-{
-    if rel.as_rel().is_some() {
-        let offset = rel.r_offset().get();
-        let len = size_of::<<Arch::Layout as ElfLayout>::Word>();
-        let Some(end) = offset.checked_add(len) else {
-            return Err(ParseShdrError::malformed("REL relocation addend range overflows").into());
-        };
-        if end > target.sh_size() {
-            return Err(
-                ParseShdrError::malformed("REL relocation addend exceeds target section").into(),
-            );
-        }
-        if target.section_type() == ElfSectionType::NOBITS {
-            return Ok(0);
-        }
-
-        let file_offset = target.sh_offset().checked_add(offset).ok_or_else(|| {
-            ParseShdrError::malformed("REL relocation addend file offset overflows")
-        })?;
-        let word: <Arch::Layout as ElfLayout>::Word =
-            crate::aligned_bytes::read_value(|bytes| object.read(bytes, file_offset))?;
-        return Ok(word.to_usize() as isize);
-    }
-
-    rel.as_rela()
-        .map(|rel| rel.r_addend())
-        .ok_or_else(|| ParseShdrError::malformed("RELA relocation key addend is missing").into())
+    pub(super) got_base: VmAddr,
+    pub(super) plt_base: VmAddr,
+    pub(super) got: HashMap<usize, usize>,
+    pub(super) plt: HashMap<usize, usize>,
 }
 
 impl PltGotSection {
-    fn count_needed_entries<Arch: ObjectArch>(
+    fn reserve<Arch: RelocationArch>(
         shdrs: &[ElfShdr<Arch::Layout>],
-        object: &impl ElfReader,
-    ) -> Result<(usize, usize)> {
-        let mut got_set = HashSet::new();
-        let mut got_plt_set = HashSet::new();
+        reader: &impl ElfReader,
+    ) -> Result<Self> {
+        let mut got = HashMap::new();
+        let mut plt = HashMap::new();
         let mut scratch = AlignedBytes::default();
-
-        for shdr in shdrs
+        for section in shdrs
             .iter()
-            .filter(|s| matches!(s.section_type(), ElfSectionType::REL | ElfSectionType::RELA))
+            .filter(|s| s.section_type() == Arch::Relocation::SECTION_TYPE)
         {
-            let entry_size = size_of::<ElfRelType<Arch>>();
-            let size = shdr.sh_size() / entry_size * entry_size;
-            if size == 0 {
-                continue;
-            }
-            let target = shdrs.get(shdr.sh_info() as usize).ok_or_else(|| {
-                ParseShdrError::malformed("relocation target section is out of range")
-            })?;
-
-            let relocations =
-                object.read_slice::<ElfRelType<Arch>>(shdr.sh_offset(), size, &mut scratch)?;
-            for rel_entry in relocations {
-                let r_type = rel_entry.r_type();
-                let needs_got = Arch::needs_got(r_type);
-                let needs_plt = Arch::needs_plt(r_type);
-                if !needs_got && !needs_plt {
-                    continue;
+            for rel in reader.read_slice::<Arch::Relocation>(
+                section.sh_offset(),
+                section.sh_size(),
+                &mut scratch,
+            )? {
+                if Arch::ObjectBackend::needs_got(rel.r_type()) {
+                    let next = got.len();
+                    got.entry(rel.r_symbol()).or_insert(next);
                 }
-                let addend = object_relocation_key_addend::<Arch>(object, target, rel_entry)?;
-                let key = ObjectRelocKey::new::<Arch>(rel_entry, addend);
-
-                if needs_got {
-                    got_set.insert(key);
-                }
-                if needs_plt {
-                    got_plt_set.insert(key);
+                if Arch::ObjectBackend::needs_plt(rel.r_type()) {
+                    let next = plt.len();
+                    plt.entry(rel.r_symbol()).or_insert(next);
                 }
             }
         }
-
-        Ok((got_set.len(), got_plt_set.len()))
-    }
-
-    fn new(got_base: VmAddr, got_plt_base: VmAddr, plt_base: VmAddr) -> Self {
-        Self {
-            got_map: HashMap::new(),
-            plt_map: HashMap::new(),
-            got_base,
-            got_plt_base,
-            plt_base,
-        }
-    }
-
-    pub(crate) fn add_got_entry(&mut self, key: ObjectRelocKey) -> GotEntry<'_> {
-        let base = self.got_base;
-        let ent_size = size_of::<usize>();
-        let next_idx = self.got_map.len();
-        match self.got_map.entry(key) {
-            Entry::Occupied(entry) => {
-                GotEntry::Occupied(base + VmOffset::new(*entry.get() * ent_size))
-            }
-            Entry::Vacant(entry) => {
-                let idx = *entry.insert(next_idx);
-                GotEntry::Vacant(unsafe {
-                    UsizeEntry(&mut *(base + VmOffset::new(idx * ent_size)).as_mut_ptr())
-                })
-            }
-        }
-    }
-
-    pub(crate) fn add_plt_entry(&mut self, key: ObjectRelocKey) -> PltEntry<'_> {
-        let plt_base = self.plt_base;
-        let got_plt_base = self.got_plt_base;
-        let plt_ent_size = PLT_ENTRY_SIZE;
-        let got_ent_size = size_of::<usize>();
-        let next_idx = self.plt_map.len();
-        match self.plt_map.entry(key) {
-            Entry::Occupied(entry) => {
-                PltEntry::Occupied(plt_base + VmOffset::new(*entry.get() * plt_ent_size))
-            }
-            Entry::Vacant(entry) => {
-                let idx = *entry.insert(next_idx);
-
-                let plt = unsafe {
-                    core::slice::from_raw_parts_mut(
-                        (plt_base + VmOffset::new(idx * plt_ent_size)).as_mut_ptr(),
-                        plt_ent_size,
-                    )
-                };
-
-                plt.copy_from_slice(&PLT_ENTRY);
-
-                PltEntry::Vacant {
-                    plt,
-                    got: unsafe {
-                        UsizeEntry(
-                            &mut *(got_plt_base + VmOffset::new(idx * got_ent_size)).as_mut_ptr(),
-                        )
-                    },
-                }
-            }
-        }
+        Ok(Self {
+            got,
+            plt,
+            got_base: VmAddr::null(),
+            plt_base: VmAddr::null(),
+        })
     }
 }
 

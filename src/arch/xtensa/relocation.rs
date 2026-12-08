@@ -13,12 +13,12 @@ use crate::{
 };
 
 const R_XTENSA_NONE: u32 = 0;
-const R_XTENSA_32: u32 = 1;
+pub(super) const R_XTENSA_32: u32 = 1;
 const R_XTENSA_RTLD: u32 = 2;
 const R_XTENSA_GLOB_DAT: u32 = 3;
 const R_XTENSA_JMP_SLOT: u32 = 4;
 const R_XTENSA_RELATIVE: u32 = 5;
-const R_XTENSA_PLT: u32 = 6;
+pub(super) const R_XTENSA_PLT: u32 = 6;
 const R_XTENSA_TLSDESC_FN: u32 = 50;
 const R_XTENSA_TLSDESC_ARG: u32 = 51;
 const R_XTENSA_TLS_DTPOFF: u32 = 52;
@@ -35,6 +35,8 @@ const R_XTENSA_TLS_CALL: u32 = 56;
 pub struct XtensaArch;
 
 impl RelocationArch for XtensaArch {
+    #[cfg(feature = "object")]
+    type ObjectBackend = Self;
     const KIND: ArchKind = ArchKind::Xtensa;
     const MACHINE: ElfMachine = ElfMachine::new(EM_XTENSA);
     type Layout = Elf32Layout;

@@ -6,8 +6,6 @@ use super::{
 use super::{
     AfterObjectLoadEvent, BeforeObjectLoadEvent, ObjectRelocatedEvent, SectionLayoutEvent,
 };
-#[cfg(feature = "object")]
-use crate::relocation::ObjectArch;
 use crate::{
     Result,
     arch::NativeArch,
@@ -53,10 +51,7 @@ pub trait LoadObserver<D: Send + Sync + 'static = (), Arch: RelocationArch = Nat
     fn on_after_object_load<R: RegionAccess, Tls: TlsResolver<Arch>>(
         &mut self,
         _event: AfterObjectLoadEvent<'_, D, Arch, R, Tls>,
-    ) -> Result<()>
-    where
-        Arch: ObjectArch,
-    {
+    ) -> Result<()> {
         Ok(())
     }
 
@@ -190,10 +185,7 @@ macro_rules! impl_observer_forwarding {
                 fn on_after_object_load<R: RegionAccess, Tls: TlsResolver<Arch>>(
                     &mut self,
                     event: AfterObjectLoadEvent<'_, D, Arch, R, Tls>,
-                ) -> Result<()>
-                where
-                    Arch: ObjectArch,
-                {
+                ) -> Result<()> {
                     (**self).on_after_object_load(event)
                 }
 

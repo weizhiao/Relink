@@ -12,7 +12,7 @@ use crate::{
     lazy::{LazyBinder, SupportLazy},
     memory::{HostRegion, RegionAccess, VmAddr},
     observer::RelocationObserver,
-    relocation::{ObjectArch, Relocatable, RelocateArgs, RelocationArch},
+    relocation::{Relocatable, RelocateArgs, RelocationArch},
     runtime::Domain,
     tls::TlsResolver,
 };
@@ -242,7 +242,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
     }
 }
 
-impl<D: Send + Sync + 'static, Arch: ObjectArch, R: RegionAccess, Tls: TlsResolver<Arch>>
+impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
     Relocatable<D> for RawElf<D, Arch, R, Tls>
 {
     type Output = LoadedElf<D, Arch, R, Tls>;

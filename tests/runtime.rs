@@ -131,10 +131,7 @@ fn thread_local_counter() -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(
-    feature = "object",
-    any(target_arch = "x86_64", target_arch = "riscv64")
-))]
+#[cfg(feature = "object")]
 #[test]
 fn link_objects() -> Result<()> {
     use elf_loader::{AddressSpaceId, Domain, Loader, Relocator};
@@ -152,6 +149,27 @@ fn link_objects() -> Result<()> {
 
     let score = unsafe { plugin.get::<extern "C" fn() -> i32>("score") }?.unwrap();
     assert_eq!(score(), 42);
+    Ok(())
+}
+
+#[cfg(all(feature = "object", target_arch = "x86_64"))]
+#[test]
+fn object_symbols() -> Result<()> {
+    use elf_loader::{AddressSpaceId, Domain, Loader, Relocator};
+
+    let path = compile(
+        "tests/fixtures/object_symbols.c",
+        "symbols.o",
+        &["-fPIC", "-c"],
+    );
+    let loader = Loader::new();
+    let mut run = loader.run(Domain::native(AddressSpaceId::PROCESS));
+    let object = Relocator::new().run(run.load_object(path)?).relocate()?;
+
+    let answer = unsafe { object.get::<*const u8>("answer") }?.unwrap();
+    let read_slot = unsafe { object.get::<extern "C" fn() -> i32>("read_slot") }?.unwrap();
+    assert_eq!(answer.into_raw() as usize, 42);
+    assert_eq!(read_slot(), 1234);
     Ok(())
 }
 
@@ -182,7 +200,7 @@ fn native_constructor_args() -> Result<()> {
     let path = compile(
         "tests/fixtures/init_args.c",
         "init_args.so",
-        &["-shared", "-fPIC", "-Wl,-init,init"],
+        &["-shared", "-fPIC", "-Wl,-init,init,-fini,fini"],
     );
     // The fixture reads process-lifetime vectors and their static C strings.
     let executor = unsafe { NativeCodeExecutor::with_init_args(args) };
@@ -200,7 +218,7 @@ fn native_constructor_args() -> Result<()> {
     .unwrap();
     assert_eq!(unsafe { observe(&mut finalized) }, 3);
     drop(loaded.release(&mut context)?);
-    assert_eq!(finalized, 3);
+    assert_eq!(finalized, 213);
     assert_eq!(CALLS.load(Ordering::Relaxed), 2);
     Ok(())
 }

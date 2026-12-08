@@ -15,9 +15,7 @@ pub(crate) use dynamic::DynamicRelocation;
 pub use dynamic::{relocate_relative, relocate_relr};
 pub(crate) use helper::{BindingDeps, RelocHelper, SymbolCache};
 pub(crate) use symbol::{BindingEffect, SymDef, SymbolRegistry, SymbolResolver, SymbolSearch};
-#[cfg(feature = "object")]
-pub(crate) use traits::ObjectRelocation;
-pub use traits::{ObjectArch, RelocationArch};
+pub use traits::RelocationArch;
 pub(crate) use traits::{Relocatable, RelocateArgs};
 
 pub use crate::observer::RelocationEvent;

@@ -6,8 +6,6 @@ use crate::Result;
 use crate::arch::{ArchKind, riscv};
 use crate::elf::{Elf32Layout, ElfMachine, ElfRela, ElfRelocationType};
 use crate::lazy::LazyPlacement;
-#[cfg(feature = "object")]
-use crate::relocation::ObjectRelocation;
 use crate::relocation::RelocationArch;
 
 /// RISC-V 32-bit architecture marker.
@@ -15,6 +13,8 @@ use crate::relocation::RelocationArch;
 pub struct RiscV32Arch;
 
 impl RelocationArch for RiscV32Arch {
+    #[cfg(feature = "object")]
+    type ObjectBackend = crate::arch::riscv::RiscVObject;
     const KIND: ArchKind = ArchKind::RiscV32;
     const MACHINE: ElfMachine = ElfMachine::new(EM_RISCV);
     type Layout = Elf32Layout;
@@ -65,9 +65,4 @@ impl RelocationArch for RiscV32Arch {
             _ => "UNKNOWN",
         }
     }
-}
-
-#[cfg(feature = "object")]
-impl ObjectRelocation for RiscV32Arch {
-    type State = ();
 }

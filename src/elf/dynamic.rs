@@ -3,7 +3,7 @@ use super::raw::ElfDynRaw;
 use crate::{
     ParseDynamicError, RelocTableError, Result,
     arch::NativeArch,
-    elf::{ElfLayout, ElfRel, ElfRelType, ElfRela, ElfRelr, ElfWord, Lifecycle, NativeElfLayout},
+    elf::{ElfLayout, ElfRel, ElfRelType, ElfRela, ElfRelr, Lifecycle, NativeElfLayout},
     memory::{MappedView, RegionAccess, VmAddr, VmOffset},
     relocation::RelocationArch,
     segment::ElfSegments,
@@ -638,10 +638,7 @@ impl LifecycleSpec {
             })
             .transpose()?;
         let words = array.as_ref().map_or(&[][..], MappedView::as_slice);
-        Ok(Lifecycle::new(
-            self.func,
-            words.iter().map(|addr| VmAddr::new(addr.to_usize())),
-        ))
+        Ok(Lifecycle::from_elf(self.func, words))
     }
 }
 

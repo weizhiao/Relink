@@ -1,8 +1,8 @@
 use crate::{
     Error, RelocReason, Result,
     elf::{
-        ElfLayout, ElfRelEntry, ElfRelType, ElfSectionId, ElfSectionIndex, ElfSectionType, ElfShdr,
-        ElfSymbol, ElfSymbolType,
+        ElfLayout, ElfRelEntry, ElfRelType, ElfSectionId, ElfSectionIndex, ElfSectionType,
+        ElfSymbol, ElfSymbolType, ElfWord, Lifecycle,
     },
     image::{
         ElfCore, GlobalScope, LoadedCore, LoadedObject, RawObject, SymbolLookup, SymbolMap,
@@ -10,55 +10,26 @@ use crate::{
     },
     lazy::LazyBinder,
     logging,
-    memory::{RegionAccess, VmAddr, VmOffset},
-    object::{ObjectSections, ObjectSegmentView, ObjectSymbolTable, section_entries},
-    observer::{LifecycleRunner, ObjectRelocatedEvent, RelocationObserver, SymbolBindingEvent},
-    relocate_context_error,
-    relocation::{
-        BindingDeps, ObjectArch, RelocHelper, RelocateArgs, RelocationArch, SymbolResolver,
+    memory::{ImageMemory, RegionAccess, VmAddr, VmOffset},
+    object::{
+        ObjectBackend, ObjectContext, ObjectSections, ObjectSegmentView, ObjectSymbolTable,
+        section_entries,
     },
+    observer::{LifecycleHandlers, ObjectRelocatedEvent, RelocationObserver, SymbolBindingEvent},
+    relocate_context_error,
+    relocation::{BindingDeps, RelocHelper, RelocateArgs, RelocationArch, SymbolResolver},
     runtime::CodeContext,
     tls::TlsResolver,
 };
 
-pub(crate) fn object_relocation_sections<Arch>(
-    shdrs: &[ElfShdr<Arch::Layout>],
-) -> impl Iterator<
-    Item = (
-        ElfSectionId,
-        ElfSectionId,
-        &ElfShdr<Arch::Layout>,
-        &ElfShdr<Arch::Layout>,
-    ),
-> + '_
-where
-    Arch: ObjectArch,
-{
-    shdrs
-        .iter()
-        .enumerate()
-        .filter(|shdr| {
-            matches!(
-                shdr.1.section_type(),
-                ElfSectionType::REL | ElfSectionType::RELA
-            )
-        })
-        .map(move |(relocation_index, relocation_shdr)| {
-            let target_id = ElfSectionId::new(relocation_shdr.sh_info() as usize);
-            let relocation_id = ElfSectionId::new(relocation_index);
-            let target = &shdrs[target_id.index()];
-            (target_id, relocation_id, target, relocation_shdr)
-        })
-}
-
 impl<D: Send + Sync + 'static, Arch, R, Tls> RawObject<D, Arch, R, Tls>
 where
-    Arch: ObjectArch,
+    Arch: RelocationArch,
     R: RegionAccess,
     Tls: TlsResolver<Arch>,
 {
     pub(crate) fn relocate_impl<Obs, Binder>(
-        mut self,
+        self,
         args: RelocateArgs<'_, Arch, Obs, Binder>,
     ) -> Result<LoadedObject<D, Arch, R, Tls>>
     where
@@ -88,36 +59,41 @@ where
             lookup_order,
         );
         let mut bindings = BindingDeps::new();
+        let relocation_segments =
+            ObjectSegmentView::new(self.core.segments(), self.init_segments.as_ref());
+        // This pass consumes the raw object and exclusively binds its symbol table.
+        let mut symtab = unsafe {
+            ObjectSymbolTable::from_sections(self.symtab_id, &self.sections, &relocation_segments)?
+        };
         Self::simplify_symbols(
             &self.core,
             &self.sections,
-            &mut self.symtab,
+            &mut symtab,
+            self.pltgot.got_base,
             &resolver,
             &mut bindings,
             observer,
         )?;
 
-        let relocation_segments =
-            ObjectSegmentView::new(self.core.segments(), self.init_segments.as_ref());
         let mut helper = RelocHelper::new(
             &self.core,
             &resolver,
             bindings,
-            self.symtab.view(),
+            symtab.view(),
             relocation_segments,
             observer,
         );
-        let shdrs = self.sections.headers();
-        let mut state = Arch::State::default();
-        Arch::prepare_relocation(&mut state, &mut helper, shdrs)?;
-        for (target_id, relocation_id, target, relocation_shdr) in
-            object_relocation_sections::<Arch>(shdrs)
-        {
-            if !self.section_is_mapped(target_id) || !self.section_is_mapped(relocation_id) {
-                continue;
-            }
+        let mut backend = Arch::ObjectBackend::default();
+        let ctx = ObjectContext::<Arch> {
+            memory: &relocation_segments,
+            symbols: symtab.view(),
+            name: self.core.name(),
+            slots: &self.pltgot,
+        };
+        backend.prepare(&ctx, &self.sections)?;
+        for (target, relocation_shdr) in self.sections.relocation_sections() {
             let rels = section_entries::<Arch::Layout, ElfRelType<Arch>, _>(
-                helper.memory(),
+                &relocation_segments,
                 relocation_shdr,
             )?;
             for rel in rels {
@@ -125,7 +101,7 @@ where
                 if !helper.handle_pre(rel, place)?.is_unhandled() {
                     continue;
                 }
-                match Arch::relocate(&mut state, &mut helper, rel, place, &mut self.pltgot) {
+                match backend.relocate(&ctx, rel, place) {
                     Ok(()) => continue,
                     Err(err) => {
                         if helper.handle_post(rel, place)?.is_unhandled() {
@@ -139,25 +115,19 @@ where
         let bindings = helper.into_bindings();
         drop(resolver);
 
-        let initializer = LifecycleRunner::new(core::mem::take(&mut self.init));
-        let finalizer = LifecycleRunner::new(core::mem::take(&mut self.fini));
-        let event_segments =
-            ObjectSegmentView::new(self.core.segments(), self.init_segments.as_ref());
+        let lifecycle = object_lifecycle(&self.sections, &relocation_segments)?;
         let mut event = ObjectRelocatedEvent::new(
             &self.core,
             &self.sections,
-            &self.symtab,
-            event_segments,
-            initializer,
-            finalizer,
+            symtab.view(),
+            relocation_segments,
+            lifecycle,
         );
         observer.on_object_relocated(&mut event)?;
         let (exports, mut lifecycle) = event.into_parts();
-        let exports = exports.unwrap_or_else(|| self.default_exports());
+        let exports = exports.unwrap_or_else(|| self.default_exports(&symtab));
         self.core.inner.exports.install_object(exports);
-        let object_segments =
-            ObjectSegmentView::new(self.core.segments(), self.init_segments.as_ref());
-        self.section_segments.mprotect(&object_segments)?;
+        self.section_segments.mprotect(&relocation_segments)?;
 
         let RawObject {
             core,
@@ -198,7 +168,8 @@ where
     fn simplify_symbols<Obs>(
         core: &ElfCore<D, Arch, R, Tls>,
         sections: &ObjectSections<Arch::Layout>,
-        symtab: &mut ObjectSymbolTable<Arch::Layout>,
+        symtab: &mut ObjectSymbolTable<'_, Arch::Layout>,
+        got_base: VmAddr,
         resolver: &SymbolResolver<'_, Arch>,
         bindings: &mut BindingDeps,
         observer: &mut Obs,
@@ -213,7 +184,7 @@ where
         for idx in 1..symbol_count {
             let value = {
                 let symbol = &symtab.symbols()[idx];
-                if symbol.symbol_type() == ElfSymbolType::FILE {
+                if symbol.symbol_type() == ElfSymbolType::FILE || symbol.st_shndx().is_abs() {
                     continue;
                 }
 
@@ -227,7 +198,11 @@ where
                     let resolved = definition
                         .as_ref()
                         .map(|definition| definition.resolve(&**core))
-                        .transpose()?;
+                        .transpose()?
+                        .or_else(|| {
+                            (entry.name() == b"_GLOBAL_OFFSET_TABLE_" && got_base != VmAddr::null())
+                                .then_some(got_base)
+                        });
                     let mut event =
                         SymbolBindingEvent::new(core, None, symbol, entry.name(), resolved);
                     observer.on_symbol_binding(&mut event)?;
@@ -236,8 +211,6 @@ where
                     };
                     bindings.record(effect);
                     resolved
-                } else if symbol.st_shndx().is_abs() {
-                    VmAddr::new(symbol.st_value())
                 } else {
                     let Some(section_id) = ElfSectionId::from_symbol_shndx(symbol.st_shndx())
                     else {
@@ -246,6 +219,16 @@ where
                     VmAddr::new(sections.section(section_id).sh_addr())
                         .wrapping_add(VmOffset::new(symbol.st_value()))
                 };
+                if <Arch::Layout as ElfLayout>::Word::from_usize(addr.get()).to_usize()
+                    != addr.get()
+                {
+                    return Err(relocate_context_error(
+                        core.name(),
+                        "object symbol",
+                        Some(symtab.view().entry(idx).name()),
+                        RelocReason::IntConversionOutOfRange,
+                    ));
+                }
                 addr.wrapping_offset_from(base).get()
             };
 
@@ -256,12 +239,15 @@ where
         Ok(())
     }
 
-    fn default_exports(&self) -> SymbolMap<Arch::Layout> {
+    fn default_exports(
+        &self,
+        symtab: &ObjectSymbolTable<'_, Arch::Layout>,
+    ) -> SymbolMap<Arch::Layout> {
         // Objects have no GNU version table and satisfy requests by name.
         let mut exports = SymbolMap::empty();
         exports.ignore_versions();
-        let view = self.symtab.view();
-        for (idx, symbol) in self.symtab.symbols().iter().enumerate() {
+        let view = symtab.view();
+        for (idx, symbol) in symtab.symbols().iter().enumerate() {
             if !symbol.is_exported() || self.symbol_uses_init_memory(symbol) {
                 continue;
             }
@@ -286,6 +272,46 @@ where
         let section_addr = VmAddr::new(self.sections.section(section_id).sh_addr());
         init_segments.contains_addr(section_addr)
     }
+}
+
+// Entries contain target addresses only after the array itself has been relocated.
+fn object_lifecycle<L: ElfLayout>(
+    sections: &ObjectSections<L>,
+    memory: &impl ImageMemory,
+) -> Result<LifecycleHandlers> {
+    // A relocatable file can contain separate .init_array.N and .fini_array.N
+    // sections in any header order. Equal priorities retain their ELF order.
+    let mut arrays = alloc::vec::Vec::new();
+    for (idx, shdr) in sections.headers().iter().enumerate() {
+        let prefix = match shdr.section_type() {
+            ElfSectionType::INIT_ARRAY => ".init_array.",
+            ElfSectionType::FINI_ARRAY => ".fini_array.",
+            _ => continue,
+        };
+        let id = ElfSectionId::new(idx);
+        if sections.section_is_mapped(id) {
+            let priority = sections
+                .section_name(id)
+                .to_str()
+                .ok()
+                .and_then(|name| name.strip_prefix(prefix))
+                .and_then(|suffix| suffix.parse::<u16>().ok())
+                .unwrap_or(u16::MAX);
+            arrays.push((priority, shdr));
+        }
+    }
+    arrays.sort_by_key(|(priority, _)| *priority);
+    let mut init = Lifecycle::default();
+    let mut fini = Lifecycle::default();
+    for (_, shdr) in arrays {
+        let lifecycle = if shdr.section_type() == ElfSectionType::INIT_ARRAY {
+            &mut init
+        } else {
+            &mut fini
+        };
+        lifecycle.extend_array(section_entries::<L, L::Word, _>(memory, shdr)?);
+    }
+    Ok(LifecycleHandlers::from_elf(init, fini))
 }
 
 /// Keeps the first definition, except that a strong export replaces a weak one.

@@ -104,15 +104,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | 指令集 | 动态库 / 可执行文件 | `.o` / `ET_REL` |
 | --- | --- | --- |
 | `x86_64` | ✅ | ✅ |
-| `x86` | ✅ | 🚧 |
-| `aarch64` | ✅ | 🚧 |
-| `arm` | ✅ | 🚧 |
+| `x86` | ✅ | ✅ |
+| `aarch64` | ✅ | ✅ |
+| `arm` | ✅ | ✅ |
 | `riscv64` | ✅ | ✅ |
-| `riscv32` | ✅ | 🚧 |
-| `loongarch64` | ✅ | 🚧 |
-| `xtensa` | ✅ | 🚧 |
+| `riscv32` | ✅ | ✅ |
+| `loongarch64` | ✅ | ✅ |
+| `xtensa` | ✅ | ✅ |
 
-✅ 支持 · 🚧 待补齐。
+目标文件支持代码和数据引用，包括跨对象函数调用。目前尚未支持目标文件中的 TLS 重定位。
 
 已在 QEMU 模拟的 ESP32 上验证 Xtensa 原生执行（窗口寄存器 ABI）。裸机应用通过 `TlsResolver` 提供线程存储。[ESP32 示例](examples/xtensa-qemu)
 

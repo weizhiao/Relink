@@ -112,15 +112,15 @@ More examples: [memory loading](https://github.com/weizhiao/Relink/blob/main/exa
 | Instruction set | Dynamic libraries / executables | `.o` / `ET_REL` |
 | --- | --- | --- |
 | `x86_64` | ✅ | ✅ |
-| `x86` | ✅ | 🚧 |
-| `aarch64` | ✅ | 🚧 |
-| `arm` | ✅ | 🚧 |
+| `x86` | ✅ | ✅ |
+| `aarch64` | ✅ | ✅ |
+| `arm` | ✅ | ✅ |
 | `riscv64` | ✅ | ✅ |
-| `riscv32` | ✅ | 🚧 |
-| `loongarch64` | ✅ | 🚧 |
-| `xtensa` | ✅ | 🚧 |
+| `riscv32` | ✅ | ✅ |
+| `loongarch64` | ✅ | ✅ |
+| `xtensa` | ✅ | ✅ |
 
-✅ Supported · 🚧 Pending.
+Object loading covers code and data references, including calls between objects. Object-file TLS relocations are currently unsupported.
 
 Native Xtensa execution is tested on ESP32 (windowed ABI) in QEMU. Bare-metal
 applications supply a `TlsResolver` for their thread storage. [ESP32 example](examples/xtensa-qemu)

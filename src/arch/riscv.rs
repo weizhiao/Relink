@@ -37,3 +37,8 @@ pub(crate) fn invalid_flags<T>(machine: ElfMachine, flags: u32, detail: &'static
     }
     .into())
 }
+
+#[cfg(feature = "object")]
+mod object;
+#[cfg(feature = "object")]
+pub use object::RiscVObject;

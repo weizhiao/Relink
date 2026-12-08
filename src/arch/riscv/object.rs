@@ -1,29 +1,12 @@
 use crate::{
     ByteRepr, RelocReason, Result,
-    arch::riscv64::RiscV64Arch,
-    elf::{ElfRelEntry, ElfRelType, ElfRelocationType, ElfShdr},
-    memory::{ImageMemory, ImageMemoryExt, RegionAccess, VmAddr, VmOffset},
-    object::{
-        layout::{GotEntry, ObjectRelocKey, PltEntry, PltGotSection},
-        object_relocation_sections, section_entries,
-    },
-    observer::RelocationObserver,
-    relocation::{ObjectRelocation, RelocHelper, RelocationArch},
-    tls::TlsResolver,
+    elf::{ElfLayout, ElfRelEntry, ElfRelType, ElfRelocationType, ElfWord},
+    memory::{ImageMemory, ImageMemoryExt, VmAddr, VmOffset},
+    object::{ObjectBackend, ObjectContext, ObjectSections, section_entries},
+    relocation::RelocationArch,
 };
 use elf::abi::*;
 use hashbrown::HashMap;
-
-#[cfg_attr(not(target_arch = "riscv64"), allow(dead_code))]
-pub(crate) const PLT_ENTRY_SIZE: usize = 16;
-
-#[cfg_attr(not(target_arch = "riscv64"), allow(dead_code))]
-pub(crate) const PLT_ENTRY: [u8; PLT_ENTRY_SIZE] = [
-    0x17, 0x0e, 0x00, 0x00, // auipc t3, 0
-    0x03, 0x3e, 0x0e, 0x00, // ld t3, 0(t3)
-    0x67, 0x03, 0x0e, 0x00, // jalr t1, t3, 0
-    0x13, 0x00, 0x00, 0x00, // nop
-];
 
 #[derive(Copy, Clone)]
 enum ImmType {
@@ -72,36 +55,24 @@ struct Hi20Relocation {
     symbol: usize,
     addend: isize,
     r_type: u32,
-    got_key: Option<ObjectRelocKey>,
 }
 
+/// Per-object state for RISC-V ELF32 and ELF64 relocations.
 #[derive(Default)]
-pub(crate) struct ObjectState {
+pub struct RiscVObject {
     hi20_cache: HashMap<VmAddr, Hi20Relocation>,
 }
 
-impl ObjectRelocation for RiscV64Arch {
-    type State = ObjectState;
-
-    fn prepare_relocation<D, R, Tls, Obs, Memory>(
-        state: &mut Self::State,
-        helper: &mut RelocHelper<'_, D, Self, R, Tls, Obs, Memory>,
-        shdrs: &[ElfShdr<<Self as RelocationArch>::Layout>],
-    ) -> Result<()>
-    where
-        D: Send + Sync + 'static,
-        R: RegionAccess,
-        Tls: TlsResolver<Self>,
-        Obs: RelocationObserver<Self> + ?Sized,
-        Memory: ImageMemory,
-    {
-        state.hi20_cache.clear();
-
-        for (_, _, target, relocation_shdr) in object_relocation_sections::<Self>(shdrs) {
-            let rels = section_entries::<<Self as RelocationArch>::Layout, ElfRelType<Self>, _>(
-                helper.memory(),
-                relocation_shdr,
-            )?;
+impl<A: RelocationArch> ObjectBackend<A> for RiscVObject {
+    const PLT_ENTRY_SIZE: usize = 16;
+    fn prepare(
+        &mut self,
+        helper: &ObjectContext<'_, A>,
+        sections: &ObjectSections<A::Layout>,
+    ) -> Result<()> {
+        for (target, relocation_shdr) in sections.relocation_sections() {
+            let rels =
+                section_entries::<A::Layout, ElfRelType<A>, _>(helper.memory(), relocation_shdr)?;
             for rel in rels {
                 let r_type = rel.r_type().raw();
                 if r_type == R_RISCV_PCREL_HI20 || r_type == R_RISCV_GOT_HI20 {
@@ -111,14 +82,12 @@ impl ObjectRelocation for RiscV64Arch {
                     } else {
                         rel.read_addend(helper.memory(), place)?
                     };
-                    state.hi20_cache.insert(
+                    self.hi20_cache.insert(
                         place,
                         Hi20Relocation {
                             symbol: rel.r_symbol(),
                             addend,
                             r_type,
-                            got_key: (r_type == R_RISCV_GOT_HI20)
-                                .then(|| ObjectRelocKey::new::<Self>(rel, addend)),
                         },
                     );
                 }
@@ -128,20 +97,12 @@ impl ObjectRelocation for RiscV64Arch {
         Ok(())
     }
 
-    fn relocate<D, R, Tls, Obs, Memory>(
-        state: &mut Self::State,
-        helper: &mut RelocHelper<'_, D, Self, R, Tls, Obs, Memory>,
-        rel: &ElfRelType<Self>,
+    fn relocate(
+        &mut self,
+        helper: &ObjectContext<'_, A>,
+        rel: &ElfRelType<A>,
         place: VmAddr,
-        pltgot: &mut PltGotSection,
-    ) -> Result<()>
-    where
-        D: Send + Sync + 'static,
-        R: RegionAccess,
-        Tls: TlsResolver<Self>,
-        Obs: RelocationObserver<Self> + ?Sized,
-        Memory: ImageMemory,
-    {
+    ) -> Result<()> {
         let r_type = rel.r_type().raw();
         let addend = rel.read_addend(helper.memory(), place)?;
 
@@ -152,7 +113,7 @@ impl ObjectRelocation for RiscV64Arch {
                 unsafe {
                     helper
                         .memory()
-                        .write_value(place, sym.wrapping_add_signed(addend).get())?
+                        .write_value(place, sym.wrapping_add_signed(addend).get() as u64)?
                 };
             }
             R_RISCV_32 => {
@@ -192,8 +153,7 @@ impl ObjectRelocation for RiscV64Arch {
                 if r_type == R_RISCV_CALL_PLT
                     && !(-(1i64 << 31)..(1i64 << 31)).contains(&direct_off)
                 {
-                    let key = ObjectRelocKey::new::<Self>(rel, addend);
-                    target = Self::ensure_plt_entry(pltgot, key, sym);
+                    target = Self::ensure_plt_entry(helper, rel)?;
                 }
 
                 let off = signed_offset(target, addend, place);
@@ -206,9 +166,7 @@ impl ObjectRelocation for RiscV64Arch {
                 if addend != 0 {
                     return Err(helper.reloc_error(rel, RelocReason::Unsupported));
                 }
-                let sym = helper.symbol_addr(rel.r_symbol());
-                let key = ObjectRelocKey::new::<Self>(rel, addend);
-                let got_addr = Self::ensure_got_entry(pltgot, key, sym);
+                let got_addr = helper.got(rel.r_symbol())?;
                 let hi20 = (got_addr.get() as i64 - place.get() as i64 + 0x800) >> 12;
                 unsafe {
                     helper.memory().update_value::<u32>(place, |insn| {
@@ -227,7 +185,7 @@ impl ObjectRelocation for RiscV64Arch {
                 };
             }
             R_RISCV_PCREL_LO12_I | R_RISCV_PCREL_LO12_S => {
-                let lo12 = Self::resolve_pcrel_lo12(state, helper, rel, addend, pltgot)?;
+                let lo12 = self.resolve_pcrel_lo12(helper, rel, addend)?;
                 let imm_type = if r_type == R_RISCV_PCREL_LO12_I {
                     ImmType::I
                 } else {
@@ -271,30 +229,18 @@ impl ObjectRelocation for RiscV64Arch {
                     R_RISCV_ADD8 | R_RISCV_ADD16 | R_RISCV_ADD32 | R_RISCV_ADD64
                 );
                 match r_type {
-                    R_RISCV_ADD8 | R_RISCV_SUB8 => Self::apply_wrapping_arith::<u8, Memory>(
-                        helper.memory(),
-                        place,
-                        value,
-                        is_add,
-                    )?,
-                    R_RISCV_ADD16 | R_RISCV_SUB16 => Self::apply_wrapping_arith::<u16, Memory>(
-                        helper.memory(),
-                        place,
-                        value,
-                        is_add,
-                    )?,
-                    R_RISCV_ADD32 | R_RISCV_SUB32 => Self::apply_wrapping_arith::<u32, Memory>(
-                        helper.memory(),
-                        place,
-                        value,
-                        is_add,
-                    )?,
-                    R_RISCV_ADD64 | R_RISCV_SUB64 => Self::apply_wrapping_arith::<u64, Memory>(
-                        helper.memory(),
-                        place,
-                        value,
-                        is_add,
-                    )?,
+                    R_RISCV_ADD8 | R_RISCV_SUB8 => {
+                        Self::apply_wrapping_arith::<u8, _>(helper.memory(), place, value, is_add)?
+                    }
+                    R_RISCV_ADD16 | R_RISCV_SUB16 => {
+                        Self::apply_wrapping_arith::<u16, _>(helper.memory(), place, value, is_add)?
+                    }
+                    R_RISCV_ADD32 | R_RISCV_SUB32 => {
+                        Self::apply_wrapping_arith::<u32, _>(helper.memory(), place, value, is_add)?
+                    }
+                    R_RISCV_ADD64 | R_RISCV_SUB64 => {
+                        Self::apply_wrapping_arith::<u64, _>(helper.memory(), place, value, is_add)?
+                    }
                     _ => unreachable!(),
                 }
             }
@@ -316,15 +262,9 @@ impl ObjectRelocation for RiscV64Arch {
                         .update_value::<u8>(place, |old| (old & 0xc0) | (value & 0x3f))?
                 };
             }
-            R_RISCV_SET8 => {
-                Self::write_truncated::<u8, D, R, Tls, Obs, Memory>(helper, rel, addend, place)?
-            }
-            R_RISCV_SET16 => {
-                Self::write_truncated::<u16, D, R, Tls, Obs, Memory>(helper, rel, addend, place)?
-            }
-            R_RISCV_SET32 => {
-                Self::write_truncated::<u32, D, R, Tls, Obs, Memory>(helper, rel, addend, place)?
-            }
+            R_RISCV_SET8 => Self::write_truncated::<u8, A>(helper, rel, addend, place)?,
+            R_RISCV_SET16 => Self::write_truncated::<u16, A>(helper, rel, addend, place)?,
+            R_RISCV_SET32 => Self::write_truncated::<u32, A>(helper, rel, addend, place)?,
             R_RISCV_RVC_BRANCH => {
                 let off = branch_offset(helper, addend, place, rel, 256)?;
                 unsafe {
@@ -349,7 +289,7 @@ impl ObjectRelocation for RiscV64Arch {
 
     #[inline]
     fn needs_got(r_type: ElfRelocationType) -> bool {
-        r_type.raw() == R_RISCV_GOT_HI20
+        matches!(r_type.raw(), R_RISCV_GOT_HI20 | R_RISCV_CALL_PLT)
     }
 
     #[inline]
@@ -358,65 +298,47 @@ impl ObjectRelocation for RiscV64Arch {
     }
 }
 
-impl RiscV64Arch {
-    #[inline]
-    fn ensure_got_entry(pltgot: &mut PltGotSection, key: ObjectRelocKey, sym: VmAddr) -> VmAddr {
-        match pltgot.add_got_entry(key) {
-            GotEntry::Occupied(addr) => addr,
-            GotEntry::Vacant(mut got) => {
-                got.update(sym);
-                got.get_addr()
-            }
+impl RiscVObject {
+    fn ensure_plt_entry<A: RelocationArch>(
+        helper: &ObjectContext<'_, A>,
+        rel: &ElfRelType<A>,
+    ) -> Result<VmAddr> {
+        let stub = helper.plt(rel.r_symbol())?;
+        let got = helper.got(rel.r_symbol())?;
+        let offset = i64::from(
+            i32::try_from(got.get() as i128 - stub.get() as i128)
+                .map_err(|_| helper.overflow(rel))?,
+        );
+        let load = if <A::Layout as ElfLayout>::Word::BITS == 32 {
+            0x000e_2e03
+        } else {
+            0x000e_3e03
+        };
+        let code = [
+            Self::encode_imm(0x0000_0e17, (offset + 0x800) >> 12, ImmType::U),
+            Self::encode_imm(load, offset, ImmType::I),
+            0x000e_0367,
+            0x0000_0013,
+        ];
+        unsafe {
+            helper.memory().write_value(stub, code)?;
         }
+        Ok(stub)
     }
 
-    fn ensure_plt_entry(pltgot: &mut PltGotSection, key: ObjectRelocKey, sym: VmAddr) -> VmAddr {
-        match pltgot.add_plt_entry(key) {
-            PltEntry::Occupied(addr) => addr,
-            PltEntry::Vacant { plt, mut got } => {
-                let plt_entry_addr = VmAddr::from_ptr(plt.as_ptr());
-                got.update(sym);
-                let got_off = got.get_addr().get() as i64 - plt_entry_addr.get() as i64;
-                let got_hi20 = (got_off + 0x800) >> 12;
-                let got_lo12 = got_off & 0xfff;
-                let ptr = plt.as_mut_ptr().cast::<u32>();
-                unsafe {
-                    let auipc = ptr.read_unaligned();
-                    ptr.write_unaligned(Self::encode_imm(auipc, got_hi20, ImmType::U));
-                    let ld = ptr.add(1).read_unaligned();
-                    ptr.add(1)
-                        .write_unaligned(Self::encode_imm(ld, got_lo12, ImmType::I));
-                }
-                plt_entry_addr
-            }
-        }
-    }
-
-    fn resolve_pcrel_lo12<D, R, Tls, Obs, Memory>(
-        state: &ObjectState,
-        helper: &mut RelocHelper<'_, D, Self, R, Tls, Obs, Memory>,
-        rel: &ElfRelType<Self>,
+    fn resolve_pcrel_lo12<A: RelocationArch>(
+        &self,
+        helper: &ObjectContext<'_, A>,
+        rel: &ElfRelType<A>,
         addend: isize,
-        pltgot: &mut PltGotSection,
-    ) -> Result<i64>
-    where
-        D: Send + Sync + 'static,
-        R: RegionAccess,
-        Tls: TlsResolver<Self>,
-        Obs: RelocationObserver<Self> + ?Sized,
-        Memory: ImageMemory,
-    {
+    ) -> Result<i64> {
         let auipc_addr = helper.symbol_addr(rel.r_symbol());
-        let Some(hi20) = state.hi20_cache.get(&auipc_addr).copied() else {
+        let Some(hi20) = self.hi20_cache.get(&auipc_addr).copied() else {
             return Err(helper.reloc_error(rel, RelocReason::Unsupported));
         };
 
         let off = if hi20.r_type == R_RISCV_GOT_HI20 {
-            let sym = helper.symbol_addr(hi20.symbol);
-            let key = hi20
-                .got_key
-                .expect("R_RISCV_GOT_HI20 relocation must carry a GOT key");
-            let got_addr = Self::ensure_got_entry(pltgot, key, sym);
+            let got_addr = helper.got(hi20.symbol)?;
             got_addr.get() as i64 - auipc_addr.get() as i64
         } else {
             let sym = helper.symbol_addr(hi20.symbol);
@@ -432,7 +354,7 @@ impl RiscV64Arch {
 
     fn write_auipc_pair<Memory>(segments: &Memory, place: VmAddr, off: i64) -> Result<()>
     where
-        Memory: ImageMemory,
+        Memory: ImageMemory + ?Sized,
     {
         let hi20 = (off + 0x800) >> 12;
         let lo12 = off & 0xfff;
@@ -453,7 +375,7 @@ impl RiscV64Arch {
     ) -> Result<()>
     where
         T: WrappingRelocWord,
-        Memory: ImageMemory,
+        Memory: ImageMemory + ?Sized,
     {
         unsafe {
             segments.update_value::<T>(place, |old| {
@@ -468,20 +390,12 @@ impl RiscV64Arch {
         Ok(())
     }
 
-    fn write_truncated<T, D, R, Tls, Obs, Memory>(
-        helper: &mut RelocHelper<'_, D, Self, R, Tls, Obs, Memory>,
-        rel: &ElfRelType<Self>,
+    fn write_truncated<T: WrappingRelocWord, A: RelocationArch>(
+        helper: &ObjectContext<'_, A>,
+        rel: &ElfRelType<A>,
         addend: isize,
         place: VmAddr,
-    ) -> Result<()>
-    where
-        T: WrappingRelocWord,
-        D: Send + Sync + 'static,
-        R: RegionAccess,
-        Tls: TlsResolver<Self>,
-        Obs: RelocationObserver<Self> + ?Sized,
-        Memory: ImageMemory,
-    {
+    ) -> Result<()> {
         let sym = helper.symbol_addr(rel.r_symbol());
         unsafe {
             helper.memory().write_value(
@@ -560,20 +474,13 @@ fn signed_offset(target: VmAddr, addend: isize, place: VmAddr) -> i64 {
     (target.get() as i128 + addend as i128 - place.get() as i128) as i64
 }
 
-fn branch_offset<D, R, Tls, Obs, Memory>(
-    helper: &mut RelocHelper<'_, D, RiscV64Arch, R, Tls, Obs, Memory>,
+fn branch_offset<A: RelocationArch>(
+    helper: &ObjectContext<'_, A>,
     addend: isize,
     place: VmAddr,
-    rel: &ElfRelType<RiscV64Arch>,
+    rel: &ElfRelType<A>,
     range: i64,
-) -> Result<i64>
-where
-    D: Send + Sync + 'static,
-    R: RegionAccess,
-    Tls: TlsResolver<RiscV64Arch>,
-    Obs: RelocationObserver<RiscV64Arch> + ?Sized,
-    Memory: ImageMemory,
-{
+) -> Result<i64> {
     let sym = helper.symbol_addr(rel.r_symbol());
     let off = signed_offset(sym, addend, place);
     if off & 1 != 0 || off < -range || off >= range {

@@ -5,8 +5,6 @@ use elf::abi::EM_386;
 use crate::arch::ArchKind;
 use crate::elf::{Elf32Layout, ElfMachine, ElfRel, ElfRelocationType};
 use crate::lazy::LazyPlacement;
-#[cfg(feature = "object")]
-use crate::relocation::ObjectRelocation;
 use crate::relocation::RelocationArch;
 
 const R_386_32: u32 = 1;
@@ -24,6 +22,8 @@ const R_386_IRELATIVE: u32 = 42;
 pub struct X86Arch;
 
 impl RelocationArch for X86Arch {
+    #[cfg(feature = "object")]
+    type ObjectBackend = Self;
     const KIND: ArchKind = ArchKind::X86;
     const MACHINE: ElfMachine = ElfMachine::new(EM_386);
     type Layout = Elf32Layout;
@@ -65,9 +65,4 @@ impl RelocationArch for X86Arch {
             _ => "UNKNOWN",
         }
     }
-}
-
-#[cfg(feature = "object")]
-impl ObjectRelocation for X86Arch {
-    type State = ();
 }

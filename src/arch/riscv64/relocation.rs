@@ -15,6 +15,8 @@ const EF_RISCV_RV64ILP32: u32 = 0x0020;
 pub struct RiscV64Arch;
 
 impl RelocationArch for RiscV64Arch {
+    #[cfg(feature = "object")]
+    type ObjectBackend = crate::arch::riscv::RiscVObject;
     const KIND: ArchKind = ArchKind::RiscV64;
     const MACHINE: ElfMachine = ElfMachine::new(EM_RISCV);
     type Layout = Elf64Layout;

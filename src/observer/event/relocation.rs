@@ -1,4 +1,4 @@
-use super::lifecycle::{LifecycleHandlers, LifecycleRunner};
+use super::lifecycle::LifecycleHandlers;
 use crate::{
     Result,
     arch::NativeArch,
@@ -229,13 +229,12 @@ impl<'a, D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: T
     pub(crate) const fn new(
         core: &'a ElfCore<D, Arch, R, Tls>,
         dynamic_addr: VmAddr,
-        initializer: LifecycleRunner,
-        finalizer: LifecycleRunner,
+        lifecycle: LifecycleHandlers,
     ) -> Self {
         Self {
             core,
             dynamic_addr,
-            lifecycle: LifecycleHandlers::new(initializer, finalizer),
+            lifecycle,
         }
     }
 

@@ -59,10 +59,12 @@ pub struct LifecycleHandlers {
 
 impl LifecycleHandlers {
     #[inline]
-    pub(crate) const fn new(initializer: LifecycleRunner, finalizer: LifecycleRunner) -> Self {
+    pub(crate) fn from_elf(init: Lifecycle, mut fini: Lifecycle) -> Self {
+        // ELF calls the fini array backwards, followed by DT_FINI when present.
+        fini.as_mut_slice().reverse();
         Self {
-            initializer,
-            finalizer,
+            initializer: LifecycleRunner::new(init),
+            finalizer: LifecycleRunner::new(fini),
         }
     }
 

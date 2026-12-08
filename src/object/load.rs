@@ -1,16 +1,19 @@
 use super::{
-    ObjectBuilder, ObjectSections,
+    ObjectSections,
     layout::{SectionGroups, SectionSegments},
 };
 use crate::{
     LoaderRun, ParseShdrError, RelocationError, Result,
-    elf::{ElfFileType, ElfHeader, ElfLayout, ElfRelEntry, ElfRelType, ElfSectionType, ElfShdr},
+    elf::{
+        ElfFileType, ElfHeader, ElfLayout, ElfRelEntry, ElfRelType, ElfSectionId, ElfSectionType,
+        ElfShdr,
+    },
     image::RawObject,
-    input::{ElfReader, ElfReaderExt, IntoElfReader, PathBuf},
+    input::{ElfReader, ElfReaderExt, IntoElfReader, ModulePath, PathBuf},
     logging,
     observer::{AfterObjectLoadEvent, BeforeObjectLoadEvent, LoadObserver},
     os::Mmap,
-    relocation::ObjectArch,
+    relocation::RelocationArch,
     sync::Arc,
     tls::TlsResolver,
 };
@@ -20,7 +23,7 @@ where
     Obs: LoadObserver<D, Arch>,
     D: Send + Sync + 'static,
     Tls: TlsResolver<Arch>,
-    Arch: ObjectArch,
+    Arch: RelocationArch,
     M: Mmap,
 {
     /// Sets object section layout groups for this loader run.
@@ -35,7 +38,7 @@ where
     Obs: LoadObserver<D, Arch>,
     D: Default + Send + Sync + 'static,
     Tls: TlsResolver<Arch>,
-    Arch: ObjectArch,
+    Arch: RelocationArch,
     M: Mmap,
 {
     /// Loads a relocatable object file into memory and prepares it for relocation.
@@ -70,11 +73,12 @@ where
     ) -> Result<RawObject<D, Arch, M::Region, Tls>> {
         let shdrs =
             read_object_shdrs(&ehdr, &object)?.ok_or(ParseShdrError::MissingSectionHeaders)?;
-        validate_object_shdrs::<Arch>(&ehdr, &shdrs, &object)?;
+        let symtab_id = validate_object_shdrs::<Arch>(&ehdr, &shdrs, &object)?;
         let shstrtab = read_section_name_table(&ehdr, &shdrs, &object)?;
         let mut sections = ObjectSections::new(shdrs, shstrtab);
         let mut user_data = D::default();
-        let path = PathBuf::from(object.path());
+        let path = ModulePath::try_from(PathBuf::from(object.path()))
+            .map_err(|_| crate::IoError::NullByteInPath)?;
         let source_id = object.source_id();
         let page_size = self.loader.mapper().page_size().bytes();
         let object_groups = Arc::clone(self.object_groups.get_or_insert_with(Default::default));
@@ -82,11 +86,11 @@ where
         let mapper = self.loader.mapper();
         observer.on_before_object_load(BeforeObjectLoadEvent::new(
             &ehdr,
-            &mut sections,
+            &sections,
             &object,
             &mut user_data,
         ))?;
-        let (section_segments, segments, pltgot) = SectionSegments::<Arch>::load::<D, _, _>(
+        let layout = SectionSegments::load::<Arch, D, _, _>(
             &mut sections,
             &object,
             page_size,
@@ -94,17 +98,15 @@ where
             observer,
             mapper,
         )?;
-        let builder = ObjectBuilder::<Tls, D, Arch, M::Region>::new(
+        let mut raw = RawObject::new(
             path,
             source_id,
             sections,
-            segments,
-            section_segments,
-            pltgot,
+            symtab_id,
+            layout,
             user_data,
             self.domain.clone(),
         )?;
-        let mut raw = builder.build_object();
         observer.on_after_object_load(AfterObjectLoadEvent::new(&mut raw))?;
         let base = raw.segments().base();
 
@@ -138,9 +140,9 @@ fn validate_object_shdrs<Arch>(
     ehdr: &ElfHeader<Arch::Layout>,
     shdrs: &[ElfShdr<Arch::Layout>],
     object: &impl ElfReader,
-) -> Result<()>
+) -> Result<ElfSectionId>
 where
-    Arch: ObjectArch,
+    Arch: RelocationArch,
 {
     let first = &shdrs[0];
     if first.section_type() != ElfSectionType::NULL || first.sh_size() != 0 {
@@ -149,7 +151,7 @@ where
         );
     }
 
-    let mut has_symtab = false;
+    let mut symtab = None;
     let shstrtab = shdrs
         .get(ehdr.e_shstrndx())
         .ok_or_else(|| ParseShdrError::malformed("e_shstrndx is out of range"))?;
@@ -157,9 +159,11 @@ where
     if shstrtab_size == 0 {
         return Err(ParseShdrError::malformed("section name string table is empty").into());
     }
-    for shdr in shdrs {
+    for (index, shdr) in shdrs.iter().enumerate() {
         match shdr.section_type() {
-            ElfSectionType::SYMTAB => has_symtab = true,
+            ElfSectionType::SYMTAB => {
+                symtab.get_or_insert(ElfSectionId::new(index));
+            }
             ElfSectionType::REL | ElfSectionType::RELA => {
                 validate_relocation_shdr::<Arch>(shdr, shdrs)?
             }
@@ -200,11 +204,7 @@ where
         );
     }
 
-    if !has_symtab {
-        return Err(RelocationError::MissingSymbolTable.into());
-    }
-
-    Ok(())
+    symtab.ok_or_else(|| RelocationError::MissingSymbolTable.into())
 }
 
 fn validate_relocation_shdr<Arch>(
@@ -212,7 +212,7 @@ fn validate_relocation_shdr<Arch>(
     shdrs: &[ElfShdr<Arch::Layout>],
 ) -> Result<()>
 where
-    Arch: ObjectArch,
+    Arch: RelocationArch,
 {
     debug_assert!(matches!(
         shdr.section_type(),

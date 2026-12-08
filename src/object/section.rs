@@ -1,4 +1,4 @@
-use core::mem::{align_of, size_of};
+use core::{mem::align_of, ptr::NonNull};
 
 use crate::{
     ByteRepr, IoError, MmapError, Result,
@@ -6,97 +6,31 @@ use crate::{
     memory::{ImageMemory, VmAddr},
 };
 
-#[inline]
-pub(crate) fn section_bytes<L, Memory>(memory: &Memory, shdr: &ElfShdr<L>) -> Result<&'static [u8]>
-where
-    L: ElfLayout,
-    Memory: ImageMemory + ?Sized,
-{
-    section_slice(memory, shdr, shdr.sh_size())
+pub(crate) fn section_entries<'a, L: ElfLayout, T: ByteRepr, M: ImageMemory + ?Sized>(
+    memory: &'a M,
+    shdr: &ElfShdr<L>,
+) -> Result<&'a [T]> {
+    let ptr = section_ptr(memory, shdr)?;
+    // The mapping retains the initialized section for the duration of this borrow.
+    Ok(unsafe { ptr.as_ref() })
 }
 
-#[inline]
-pub(crate) fn section_entries<L, T, Memory>(
-    memory: &Memory,
+pub(super) fn section_ptr<L: ElfLayout, T: ByteRepr, M: ImageMemory + ?Sized>(
+    memory: &M,
     shdr: &ElfShdr<L>,
-) -> Result<&'static [T]>
-where
-    L: ElfLayout,
-    T: ByteRepr + 'static,
-    Memory: ImageMemory + ?Sized,
-{
-    let byte_len = entry_bytes::<T>(shdr);
-    section_slice(memory, shdr, byte_len)
-}
-
-#[inline]
-pub(crate) fn section_entries_mut<L, T, Memory>(
-    memory: &Memory,
-    shdr: &ElfShdr<L>,
-) -> Result<&'static mut [T]>
-where
-    L: ElfLayout,
-    T: ByteRepr + 'static,
-    Memory: ImageMemory + ?Sized,
-{
-    let byte_len = entry_bytes::<T>(shdr);
-    let count = entry_count::<T>(byte_len);
-    if count == 0 {
-        return Ok(unsafe {
-            core::slice::from_raw_parts_mut(core::ptr::NonNull::dangling().as_ptr(), 0)
-        });
+) -> Result<NonNull<[T]>> {
+    let len = shdr.sh_size() / size_of::<T>();
+    if len == 0 {
+        return Ok(NonNull::slice_from_raw_parts(NonNull::dangling(), 0));
     }
-
-    let ptr = section_ptr::<L, T, Memory>(memory, shdr, byte_len)?;
-    Ok(unsafe { core::slice::from_raw_parts_mut(ptr, count) })
-}
-
-#[inline]
-fn section_slice<L, T, Memory>(
-    memory: &Memory,
-    shdr: &ElfShdr<L>,
-    byte_len: usize,
-) -> Result<&'static [T]>
-where
-    L: ElfLayout,
-    T: ByteRepr + 'static,
-    Memory: ImageMemory + ?Sized,
-{
-    let count = entry_count::<T>(byte_len);
-    if count == 0 {
-        return Ok(&[]);
-    }
-
-    let ptr = section_ptr::<L, T, Memory>(memory, shdr, byte_len)?;
-    Ok(unsafe { core::slice::from_raw_parts(ptr.cast_const(), count) })
-}
-
-#[inline]
-fn section_ptr<L, T, Memory>(memory: &Memory, shdr: &ElfShdr<L>, byte_len: usize) -> Result<*mut T>
-where
-    L: ElfLayout,
-    T: ByteRepr,
-    Memory: ImageMemory + ?Sized,
-{
     let ptr = memory
-        .host_ptr_range(VmAddr::new(shdr.sh_addr()), byte_len)
+        .host_ptr_range(VmAddr::new(shdr.sh_addr()), len * size_of::<T>())
         .ok_or(MmapError::HostPointerUnavailable)?;
-    if !(ptr.as_ptr() as usize).is_multiple_of(align_of::<T>()) {
+    if !ptr.cast::<T>().as_ptr().is_aligned() {
         return Err(IoError::ReadBufferNotAligned {
             align: align_of::<T>(),
         }
         .into());
     }
-    Ok(ptr.as_ptr().cast())
-}
-
-#[inline]
-fn entry_bytes<T>(shdr: &ElfShdr<impl ElfLayout>) -> usize {
-    let entry_size = size_of::<T>();
-    shdr.sh_size() / entry_size * entry_size
-}
-
-#[inline]
-fn entry_count<T>(byte_len: usize) -> usize {
-    byte_len / size_of::<T>()
+    Ok(NonNull::slice_from_raw_parts(ptr.cast(), len))
 }

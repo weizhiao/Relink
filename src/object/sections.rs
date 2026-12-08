@@ -1,5 +1,5 @@
 use super::layout::SectionPlacement;
-use crate::elf::{ElfLayout, ElfSectionId, ElfShdr, NativeElfLayout};
+use crate::elf::{ElfLayout, ElfSectionId, ElfSectionType, ElfShdr, NativeElfLayout};
 use alloc::{boxed::Box, vec::Vec};
 use core::ffi::CStr;
 
@@ -38,11 +38,6 @@ impl<L: ElfLayout> ObjectSections<L> {
         &self.shdrs[id.index()]
     }
 
-    #[inline]
-    pub(crate) fn section_mut(&mut self, id: ElfSectionId) -> &mut ElfShdr<L> {
-        &mut self.shdrs[id.index()]
-    }
-
     pub(crate) fn push_section(&mut self, name: &str, mut shdr: ElfShdr<L>) -> ElfSectionId {
         let name_offset = self.shstrtab.len();
         self.shstrtab.extend_from_slice(name.as_bytes());
@@ -71,10 +66,22 @@ impl<L: ElfLayout> ObjectSections<L> {
     pub(crate) fn section_is_mapped(&self, id: ElfSectionId) -> bool {
         self.section_mapped
             .as_ref()
-            .expect("object section layout metadata must be set")
-            .get(id.index())
-            .copied()
-            .unwrap_or(false)
+            .is_some_and(|mapped| mapped.get(id.index()) == Some(&true))
+    }
+
+    /// Iterates mapped (target section, relocation section) pairs in ELF order.
+    pub fn relocation_sections(&self) -> impl Iterator<Item = (&ElfShdr<L>, &ElfShdr<L>)> {
+        self.shdrs.iter().enumerate().filter_map(|(index, rel)| {
+            if !matches!(
+                rel.section_type(),
+                ElfSectionType::REL | ElfSectionType::RELA
+            ) {
+                return None;
+            }
+            let target = ElfSectionId::new(rel.sh_info() as usize);
+            (self.section_is_mapped(ElfSectionId::new(index)) && self.section_is_mapped(target))
+                .then(|| (self.section(target), rel))
+        })
     }
 
     /// Returns the raw section-name string table.

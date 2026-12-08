@@ -5,14 +5,14 @@ use crate::{
     ByteRepr, ParseDynamicError, ParsePhdrError, Result,
     elf::{
         ElfDyn, ElfDynamic, ElfDynamicTag, ElfLayout, ElfPhdr, ElfPhdrs, ElfStringTable, ElfSymbol,
-        HashTable, Lifecycle, LifecycleSpec, SymbolTable,
+        HashTable, LifecycleSpec, SymbolTable,
     },
     input::ModulePath,
     lazy::{LazyBinder, SupportLazy},
     loader::ImageBuilder,
     logging,
     memory::{HostRegion, ImageMemoryExt, RegionAccess, VmAddr, VmOffset},
-    observer::RelocationObserver,
+    observer::{LifecycleHandlers, RelocationObserver},
     relocation::{DynamicRelocation, Relocatable, RelocateArgs, RelocationArch},
     runtime::Domain,
     segment::{ElfSegments, MemoryProtection},
@@ -55,7 +55,7 @@ impl<L: ElfLayout> SymbolTable<L> {
             .checked_offset_from(segments.base())
             .ok_or(ParseDynamicError::AddressOverflow)?;
         let strtab = segments.read_view::<u8>(strtab_off, strtab_size.get())?;
-        let strtab = ElfStringTable::new(strtab);
+        let strtab = ElfStringTable::new(strtab.as_slice());
 
         #[cfg(feature = "version")]
         let version = ELFVersion::new(
@@ -202,11 +202,11 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         &self.extra.relocation
     }
 
-    pub(crate) fn resolve_lifecycle(&self) -> Result<(Lifecycle, Lifecycle)> {
+    pub(crate) fn resolve_lifecycle(&self) -> Result<LifecycleHandlers> {
         let segments = self.module.segments();
         let init = self.extra.init.resolve::<Arch::Layout, R>(segments)?;
         let fini = self.extra.fini.resolve::<Arch::Layout, R>(segments)?;
-        Ok((init, fini))
+        Ok(LifecycleHandlers::from_elf(init, fini))
     }
 
     /// Gets the GNU_RELRO memory protection.

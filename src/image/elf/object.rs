@@ -5,21 +5,22 @@
 //! contain code and data that need to be relocated before they can be executed.
 
 use crate::object::{
-    ObjectBuilder, ObjectSections, ObjectSymbolTable, PltGotSection, SectionSegments,
+    ObjectSections, ObjectSymbolTable, PltGotSection, SectionSegments, layout::ObjectLayout,
 };
 use crate::segment::ElfSegments;
 use crate::{
     Result,
     arch::NativeArch,
-    elf::{ElfSectionId, Lifecycle},
+    elf::ElfSectionId,
     image::{
         CoreRuntime, ElfCore, ElfModule, ExportTable, LoadedCore, ModuleHandle, ModuleSearch,
         ModuleState,
     },
+    input::{ModulePath, ModuleSourceId},
     lazy::LazyBinder,
     memory::{HostRegion, RegionAccess},
     observer::RelocationObserver,
-    relocation::{ObjectArch, Relocatable, RelocateArgs, RelocationArch},
+    relocation::{Relocatable, RelocateArgs, RelocationArch},
     runtime::Domain,
     sync::{Arc, OnceCell},
     tls::{ImageTlsState, TlsResolver},
@@ -41,7 +42,7 @@ pub struct RawObject<
     pub(crate) core: ElfCore<D, Arch, R, Tls>,
 
     /// Relocation-only object symbol table.
-    pub(crate) symtab: ObjectSymbolTable<Arch::Layout>,
+    pub(crate) symtab_id: ElfSectionId,
 
     /// Rebased section headers paired with their section-name string table.
     pub(crate) sections: ObjectSections<Arch::Layout>,
@@ -50,16 +51,10 @@ pub struct RawObject<
     pub(crate) pltgot: PltGotSection,
 
     /// Section segment layout and protection metadata.
-    pub(crate) section_segments: SectionSegments<Arch>,
+    pub(crate) section_segments: SectionSegments,
 
     /// Initialization-only mapped memory.
     pub(crate) init_segments: Option<ElfSegments<R>>,
-
-    /// Initialization lifecycle.
-    pub(crate) init: Lifecycle,
-
-    /// Finalization lifecycle.
-    pub(crate) fini: Lifecycle,
 }
 
 impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>> Deref
@@ -72,53 +67,51 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
     }
 }
 
-impl<Tls, D: Send + Sync + 'static, Arch, R> ObjectBuilder<Tls, D, Arch, R>
+impl<Tls, D: Send + Sync + 'static, Arch, R> RawObject<D, Arch, R, Tls>
 where
     Tls: TlsResolver<Arch>,
-    Arch: ObjectArch,
+    Arch: RelocationArch,
     R: RegionAccess,
 {
-    pub(crate) fn build_object(self) -> RawObject<D, Arch, R, Tls> {
-        let (segments, init_segments) = self.segments.into_parts();
+    pub(crate) fn new(
+        path: ModulePath,
+        source_id: ModuleSourceId,
+        sections: ObjectSections<Arch::Layout>,
+        symtab_id: ElfSectionId,
+        layout: ObjectLayout<R>,
+        user_data: D,
+        domain: Domain<Arch, Tls>,
+    ) -> Result<Self> {
+        // Report unusable symbol metadata before publishing the raw image to load observers.
+        ObjectSymbolTable::locate(symtab_id, &sections, &layout.segments.view())?;
+        let (segments, init_segments) = layout.segments.into_parts();
         let inner = Arc::new_cyclic(|owner| ElfModule {
             runtime: CoreRuntime::new(owner, None),
-            state: ModuleState::new(self.source_id, self.domain.id()),
+            state: ModuleState::new(source_id, domain.id()),
             lifecycle: OnceCell::new(),
-            search: ModuleSearch::from_dynamic(self.path, None, None, None),
+            search: ModuleSearch::from_dynamic(path, None, None, None),
             exports: ExportTable::pending_object(),
-            user_data: self.user_data,
+            user_data,
             dynamic_info: None,
             lazy_lookup: OnceCell::new(),
             tls: ImageTlsState::empty(),
-            domain: self.domain,
+            domain,
             segments,
         });
-
-        RawObject {
+        Ok(Self {
             core: ElfCore { inner },
-            symtab: self.symtab,
-            sections: self.sections,
-            pltgot: self.pltgot,
-            section_segments: self.section_segments,
+            symtab_id,
+            sections,
+            pltgot: layout.slots,
+            section_segments: layout.sections,
             init_segments,
-            init: self.init,
-            fini: self.fini,
-        }
+        })
     }
-}
 
-impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
-    RawObject<D, Arch, R, Tls>
-{
     /// Returns the retained object section metadata.
     #[inline]
     pub fn sections(&self) -> &ObjectSections<Arch::Layout> {
         &self.sections
-    }
-
-    #[inline]
-    pub(crate) fn section_is_mapped(&self, id: ElfSectionId) -> bool {
-        self.sections.section_is_mapped(id)
     }
 }
 
@@ -134,7 +127,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
 
 impl<D: Send + Sync + 'static, Arch, R, Tls> Relocatable<D> for RawObject<D, Arch, R, Tls>
 where
-    Arch: ObjectArch,
+    Arch: RelocationArch,
     R: RegionAccess,
     Tls: TlsResolver<Arch>,
 {

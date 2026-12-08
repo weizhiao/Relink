@@ -19,3 +19,6 @@ pub(crate) use tls::{
 
 pub(crate) mod relocation;
 pub use relocation::RiscV32Arch;
+
+#[cfg(feature = "object")]
+pub use super::riscv::RiscVObject;

@@ -16,6 +16,8 @@ use crate::relocation::RelocationArch;
 pub struct X86_64Arch;
 
 impl RelocationArch for X86_64Arch {
+    #[cfg(feature = "object")]
+    type ObjectBackend = Self;
     const KIND: ArchKind = ArchKind::X86_64;
     const MACHINE: ElfMachine = ElfMachine::new(EM_X86_64);
     type Layout = Elf64Layout;

@@ -1,6 +1,6 @@
 //! ELF initialization and finalization metadata.
 
-use crate::memory::VmAddr;
+use crate::{elf::ElfWord, memory::VmAddr};
 use alloc::vec::Vec;
 
 /// ELF lifecycle functions associated with `.init`, `.init_array`, `.fini`, or `.fini_array`.
@@ -14,20 +14,29 @@ pub struct Lifecycle {
 }
 
 impl Lifecycle {
-    pub(crate) fn new(
-        func: Option<VmAddr>,
-        func_array: impl ExactSizeIterator<Item = VmAddr>,
-    ) -> Self {
-        let len = usize::from(func.is_some()) + func_array.len();
-        let mut funcs = Vec::with_capacity(len);
-        // .init_array/.fini_array may carry 0 and -1 sentinel entries that
-        // bionic and glibc skip; calling them would jump to a null address.
-        funcs.extend(
-            func.into_iter()
-                .chain(func_array)
-                .filter(|addr| addr.get() != 0 && addr.get() != usize::MAX),
+    pub(crate) fn from_elf<W: ElfWord>(func: Option<VmAddr>, words: &[W]) -> Self {
+        let mut lifecycle = Self {
+            funcs: Vec::with_capacity(usize::from(func.is_some()) + words.len()),
+        };
+        lifecycle.funcs.extend(
+            func.filter(|addr| {
+                addr.get() != 0 && addr.get() != W::from_usize(usize::MAX).to_usize()
+            }),
         );
-        Self { funcs }
+        lifecycle.extend_array(words);
+        lifecycle
+    }
+
+    pub(crate) fn extend_array<W: ElfWord>(&mut self, words: &[W]) {
+        // The null and all-ones sentinels use the target's ELF word size.
+        let sentinel = W::from_usize(usize::MAX).to_usize();
+        self.funcs.extend(
+            words
+                .iter()
+                .map(|word| word.to_usize())
+                .filter(|&addr| addr != 0 && addr != sentinel)
+                .map(VmAddr::new),
+        );
     }
 
     /// All lifecycle function VM addresses in call order.

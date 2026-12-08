@@ -8,8 +8,6 @@ use elf::abi::*;
 use crate::arch::ArchKind;
 use crate::elf::{Elf64Layout, ElfMachine, ElfRela, ElfRelocationType};
 use crate::lazy::LazyPlacement;
-#[cfg(feature = "object")]
-use crate::relocation::ObjectRelocation;
 use crate::relocation::RelocationArch;
 
 /// AArch64 (ARM64) architecture marker.
@@ -17,6 +15,8 @@ use crate::relocation::RelocationArch;
 pub struct AArch64Arch;
 
 impl RelocationArch for AArch64Arch {
+    #[cfg(feature = "object")]
+    type ObjectBackend = Self;
     const KIND: ArchKind = ArchKind::AArch64;
     const MACHINE: ElfMachine = ElfMachine::new(EM_AARCH64);
     type Layout = Elf64Layout;
@@ -59,9 +59,4 @@ impl RelocationArch for AArch64Arch {
             _ => "UNKNOWN",
         }
     }
-}
-
-#[cfg(feature = "object")]
-impl ObjectRelocation for AArch64Arch {
-    type State = ();
 }

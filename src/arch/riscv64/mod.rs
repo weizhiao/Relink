@@ -6,8 +6,6 @@
 // See aarch64/mod.rs for why these are gated on `target_arch`.
 #[cfg(all(feature = "lazy-binding", target_arch = "riscv64"))]
 mod lazy;
-#[cfg(feature = "object")]
-pub(crate) mod object;
 #[cfg(target_arch = "riscv64")]
 mod tls;
 
@@ -21,3 +19,6 @@ pub(crate) use tls::{
 
 pub(crate) mod relocation;
 pub use relocation::RiscV64Arch;
+
+#[cfg(feature = "object")]
+pub use super::riscv::RiscVObject;

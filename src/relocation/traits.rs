@@ -1,7 +1,3 @@
-#[cfg(feature = "object")]
-use super::RelocHelper;
-#[cfg(feature = "object")]
-use crate::elf::{ElfRelType, ElfShdr};
 use crate::{
     ByteRepr, Result,
     arch::ArchKind,
@@ -15,8 +11,6 @@ use crate::{
     sync::Arc,
     tls::TlsResolver,
 };
-#[cfg(feature = "object")]
-use crate::{RelocReason, memory::VmAddr, object::layout::PltGotSection};
 
 /// Result of a relocation hook.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,7 +32,11 @@ impl HandleResult {
 /// Defines ELF relocation numbers for a target architecture.
 /// The loader selects the native architecture by default; use
 /// [`crate::Loader::with_arch`] for other targets.
-pub trait RelocationArch: 'static {
+pub trait RelocationArch: Sized + 'static {
+    /// Backend used to relocate an `ET_REL` file for this target.
+    #[cfg(feature = "object")]
+    type ObjectBackend: crate::object::ObjectBackend<Self>;
+
     /// Runtime tag for this target architecture.
     const KIND: ArchKind;
 
@@ -157,82 +155,6 @@ pub trait RelocationArch: 'static {
         "UNKNOWN"
     }
 }
-
-/// Built-in architecture accepted by the object-file loader.
-#[cfg(feature = "object")]
-#[allow(private_bounds)]
-pub trait ObjectArch: ObjectRelocation {}
-
-#[cfg(feature = "object")]
-impl<T: ObjectRelocation> ObjectArch for T {}
-
-#[cfg(feature = "object")]
-pub(crate) trait ObjectRelocation: RelocationArch {
-    type State: Default;
-
-    fn prepare_relocation<D, R, Tls, Obs, Memory>(
-        _state: &mut Self::State,
-        _helper: &mut RelocHelper<'_, D, Self, R, Tls, Obs, Memory>,
-        _shdrs: &[ElfShdr<Self::Layout>],
-    ) -> Result<()>
-    where
-        Self: Sized,
-        D: Send + Sync + 'static,
-        R: RegionAccess,
-        Tls: TlsResolver<Self>,
-        Obs: RelocationObserver<Self> + ?Sized,
-        Memory: ImageMemory,
-    {
-        Ok(())
-    }
-
-    fn relocate<D, R, Tls, Obs, Memory>(
-        _state: &mut Self::State,
-        helper: &mut RelocHelper<'_, D, Self, R, Tls, Obs, Memory>,
-        rel: &ElfRelType<Self>,
-        _place: VmAddr,
-        _pltgot: &mut PltGotSection,
-    ) -> Result<()>
-    where
-        Self: Sized,
-        D: Send + Sync + 'static,
-        R: RegionAccess,
-        Tls: TlsResolver<Self>,
-        Obs: RelocationObserver<Self> + ?Sized,
-        Memory: ImageMemory,
-    {
-        Err(helper.reloc_error(rel, RelocReason::Unsupported))
-    }
-
-    /// Returns whether this object relocation reserves a regular GOT entry.
-    ///
-    /// PLT relocations should report through [`Self::needs_plt`]; that reservation
-    /// includes the associated GOT.PLT slot.
-    #[inline]
-    fn needs_got(_r_type: ElfRelocationType) -> bool
-    where
-        Self: Sized,
-    {
-        false
-    }
-
-    /// Returns whether this object relocation reserves a PLT entry and its
-    /// associated GOT.PLT slot.
-    #[inline]
-    fn needs_plt(_r_type: ElfRelocationType) -> bool
-    where
-        Self: Sized,
-    {
-        false
-    }
-}
-
-/// Architecture accepted by the generic image loader when object loading is disabled.
-#[cfg(not(feature = "object"))]
-pub trait ObjectArch: RelocationArch {}
-
-#[cfg(not(feature = "object"))]
-impl<T: RelocationArch> ObjectArch for T {}
 
 /// Binding mode configuration for relocation.
 ///

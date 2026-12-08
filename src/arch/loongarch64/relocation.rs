@@ -5,8 +5,6 @@ use elf::abi::EM_LOONGARCH;
 use crate::arch::ArchKind;
 use crate::elf::{Elf64Layout, ElfMachine, ElfRela, ElfRelocationType};
 use crate::lazy::LazyPlacement;
-#[cfg(feature = "object")]
-use crate::relocation::ObjectRelocation;
 use crate::relocation::RelocationArch;
 
 const R_LARCH_64: u32 = 2;
@@ -23,6 +21,8 @@ const R_LARCH_IRELATIVE: u32 = 12;
 pub struct LoongArch64Arch;
 
 impl RelocationArch for LoongArch64Arch {
+    #[cfg(feature = "object")]
+    type ObjectBackend = Self;
     const KIND: ArchKind = ArchKind::LoongArch64;
     const MACHINE: ElfMachine = ElfMachine::new(EM_LOONGARCH);
     type Layout = Elf64Layout;
@@ -62,9 +62,4 @@ impl RelocationArch for LoongArch64Arch {
             _ => "UNKNOWN",
         }
     }
-}
-
-#[cfg(feature = "object")]
-impl ObjectRelocation for LoongArch64Arch {
-    type State = ();
 }

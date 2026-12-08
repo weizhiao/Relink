@@ -15,7 +15,7 @@ use crate::{
     memory::{VmAddr, VmOffset},
     observer::{AfterDynamicLoadEvent, BeforeLoadEvent, LoadObserver},
     os::{DefaultMmap, Mmap},
-    relocation::{ObjectArch, RelocationArch},
+    relocation::RelocationArch,
     runtime::Domain,
     segment::{
         ElfSegments,
@@ -162,7 +162,6 @@ where
     /// they contain `PT_DYNAMIC`, and [`RawElf::Static`] otherwise.
     pub fn load<I>(&mut self, input: I) -> Result<RawElf<D, Arch, M::Region, Tls>>
     where
-        Arch: ObjectArch,
         I: IntoElfReader,
     {
         let object = input.into_reader()?;

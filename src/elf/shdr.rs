@@ -287,45 +287,20 @@ impl<L: ElfLayout> ElfShdr<L> {
         self.shdr.set_sh_entsize(entsize);
     }
 
-    /// Creates a new ELF section header with the specified parameters.
-    ///
-    /// # Arguments
-    /// * `sh_name` - Section name string table index
-    /// * `sh_type` - Section type (e.g., PROGBITS, SYMTAB, etc.)
-    /// * `sh_flags` - Section flags (e.g., WRITE, ALLOC, EXECINSTR)
-    /// * `sh_addr` - Address where section should be loaded
-    /// * `sh_offset` - Offset of section in file
-    /// * `sh_size` - Size of section in bytes
-    /// * `sh_link` - Link to another section (interpretation depends on section type)
-    /// * `sh_info` - Extra information (interpretation depends on section type)
-    /// * `sh_addralign` - Address alignment constraint
-    /// * `sh_entsize` - Size of each entry if section contains a table
+    /// Builds a loader-owned, zero-filled relocation slot section.
     #[cfg(feature = "object")]
-    // Mirrors the ELF section-header field list.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
-        sh_name: u32,
-        sh_type: ElfSectionType,
-        sh_flags: ElfSectionFlags,
-        sh_addr: usize,
-        sh_offset: usize,
-        sh_size: usize,
-        sh_link: u32,
-        sh_info: u32,
-        sh_addralign: usize,
-        sh_entsize: usize,
+    pub(crate) fn nobits(
+        flags: ElfSectionFlags,
+        size: usize,
+        alignment: usize,
+        entry_size: usize,
     ) -> Self {
         let mut shdr: L::Shdr = unsafe { core::mem::zeroed() };
-        shdr.set_sh_name(sh_name);
-        shdr.set_sh_type(sh_type.raw());
-        shdr.set_sh_flags(sh_flags.bits());
-        shdr.set_sh_addr(sh_addr);
-        shdr.set_sh_offset(sh_offset);
-        shdr.set_sh_size(sh_size);
-        shdr.set_sh_link(sh_link);
-        shdr.set_sh_info(sh_info);
-        shdr.set_sh_addralign(sh_addralign);
-        shdr.set_sh_entsize(sh_entsize);
+        shdr.set_sh_type(ElfSectionType::NOBITS.raw());
+        shdr.set_sh_flags(flags.bits());
+        shdr.set_sh_size(size);
+        shdr.set_sh_addralign(alignment);
+        shdr.set_sh_entsize(entry_size);
         Self { shdr }
     }
 }

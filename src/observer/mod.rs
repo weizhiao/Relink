@@ -4,7 +4,6 @@ mod event;
 mod traits;
 
 pub use crate::relocation::HandleResult;
-pub(crate) use event::LifecycleRunner;
 pub use event::{
     AfterDynamicLoadEvent, BeforeLoadEvent, DynamicRelocatedEvent, LifecycleEvent,
     LifecycleHandlers, LinkerRelocationEvent, RelocationEvent, SymbolBindingEvent,

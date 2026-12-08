@@ -2,31 +2,32 @@ use crate::{
     Result,
     elf::{
         ElfHeader, ElfLayout, ElfSectionId, ElfSectionType, ElfShdr, NativeElfLayout, SymbolEntry,
+        SymbolTableView,
     },
     image::{ElfCore, RawObject, SymbolMap},
     input::{ElfReader, Path},
     memory::{HostRegion, ImageMemory, RegionAccess, VmAddr},
     object::{
-        ObjectSections, ObjectSegmentView, ObjectSymbolTable,
+        ObjectSections, ObjectSegmentView,
         layout::{SectionGroup, SectionPlacement},
     },
-    relocation::{ObjectArch, RelocationArch},
+    relocation::RelocationArch,
     tls::TlsResolver,
 };
 use alloc::vec::Vec;
 use core::{ffi::CStr, ptr::NonNull};
 
-use super::lifecycle::{LifecycleHandlers, LifecycleRunner};
+use super::lifecycle::LifecycleHandlers;
 
 /// Relocatable-object layout event emitted before section addresses are assigned.
 pub struct SectionLayoutEvent<'event, L: ElfLayout = NativeElfLayout> {
-    sections: &'event mut ObjectSections<L>,
+    sections: &'event ObjectSections<L>,
     placements: Vec<Option<SectionPlacement>>,
 }
 
 impl<'event, L: ElfLayout> SectionLayoutEvent<'event, L> {
     #[inline]
-    pub(crate) fn new(sections: &'event mut ObjectSections<L>) -> Self {
+    pub(crate) fn new(sections: &'event ObjectSections<L>) -> Self {
         let mut placements = Vec::new();
         placements.resize(sections.headers().len(), None);
         Self {
@@ -79,7 +80,7 @@ impl<'event, L: ElfLayout> SectionLayoutEvent<'event, L> {
 pub struct AfterObjectLoadEvent<
     'event,
     D: Send + Sync + 'static,
-    Arch: ObjectArch,
+    Arch: RelocationArch,
     R: RegionAccess = HostRegion,
     Tls: TlsResolver<Arch> = (),
 > {
@@ -88,7 +89,7 @@ pub struct AfterObjectLoadEvent<
 
 impl<'event, D: Send + Sync + 'static, Arch, R, Tls> AfterObjectLoadEvent<'event, D, Arch, R, Tls>
 where
-    Arch: ObjectArch,
+    Arch: RelocationArch,
     R: RegionAccess,
     Tls: TlsResolver<Arch>,
 {
@@ -123,7 +124,7 @@ pub struct ObjectRelocatedEvent<
 > {
     core: &'event ElfCore<D, Arch, R, Tls>,
     sections: &'event ObjectSections<Arch::Layout>,
-    symtab: &'event ObjectSymbolTable<Arch::Layout>,
+    symtab: SymbolTableView<'event, Arch::Layout>,
     memory: ObjectSegmentView<'event, R>,
     exports: Option<SymbolMap<Arch::Layout>>,
     lifecycle: LifecycleHandlers,
@@ -141,10 +142,9 @@ impl<
     pub(crate) fn new(
         core: &'event ElfCore<D, Arch, R, Tls>,
         sections: &'event ObjectSections<Arch::Layout>,
-        symtab: &'event ObjectSymbolTable<Arch::Layout>,
+        symtab: SymbolTableView<'event, Arch::Layout>,
         memory: ObjectSegmentView<'event, R>,
-        initializer: LifecycleRunner,
-        finalizer: LifecycleRunner,
+        lifecycle: LifecycleHandlers,
     ) -> Self {
         Self {
             core,
@@ -152,7 +152,7 @@ impl<
             symtab,
             memory,
             exports: None,
-            lifecycle: LifecycleHandlers::new(initializer, finalizer),
+            lifecycle,
         }
     }
 
@@ -180,14 +180,14 @@ impl<
     /// Panics if `index` is out of bounds.
     #[inline]
     pub fn symbol(&self, index: usize) -> SymbolEntry<'event, Arch::Layout> {
-        self.symtab.view().entry(index)
+        self.symtab.entry(index)
     }
 
     /// Iterates over relocated object symbols.
     #[inline]
     pub fn symbols(&self) -> impl Iterator<Item = SymbolEntry<'event, Arch::Layout>> {
-        let view = self.symtab.view();
-        (0..self.symtab.symbols().len()).map(move |index| view.entry(index))
+        let view = self.symtab;
+        (0..view.symbols.len()).map(move |index| view.entry(index))
     }
 
     /// Returns relocated object memory.
@@ -253,7 +253,7 @@ impl<
 /// before section contents are mapped.
 pub struct BeforeObjectLoadEvent<'event, D: Send + Sync + 'static, L: ElfLayout = NativeElfLayout> {
     ehdr: &'event ElfHeader<L>,
-    sections: &'event mut ObjectSections<L>,
+    sections: &'event ObjectSections<L>,
     object: &'event dyn ElfReader,
     user_data: &'event mut D,
 }
@@ -262,7 +262,7 @@ impl<'event, D: Send + Sync + 'static, L: ElfLayout> BeforeObjectLoadEvent<'even
     #[inline]
     pub(crate) fn new(
         ehdr: &'event ElfHeader<L>,
-        sections: &'event mut ObjectSections<L>,
+        sections: &'event ObjectSections<L>,
         object: &'event dyn ElfReader,
         user_data: &'event mut D,
     ) -> Self {
@@ -296,18 +296,6 @@ impl<'event, D: Send + Sync + 'static, L: ElfLayout> BeforeObjectLoadEvent<'even
     #[inline]
     pub fn section(&self, id: ElfSectionId) -> &ElfShdr<L> {
         self.sections.section(id)
-    }
-
-    /// Returns mutable validated section headers.
-    #[inline]
-    pub fn sections_mut(&mut self) -> &mut [ElfShdr<L>] {
-        self.sections.headers_mut()
-    }
-
-    /// Returns one mutable section header by index.
-    #[inline]
-    pub fn section_mut(&mut self, id: ElfSectionId) -> &mut ElfShdr<L> {
-        self.sections.section_mut(id)
     }
 
     /// Returns the raw section-name string table bytes.

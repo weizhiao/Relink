@@ -170,6 +170,3 @@ cfg_if::cfg_if! {
         pub use xtensa::XtensaArch as NativeArch;
     }
 }
-
-#[cfg(feature = "object")]
-pub(crate) mod object;

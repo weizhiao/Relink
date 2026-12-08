@@ -157,10 +157,10 @@
 //!   covers loading from memory, `LinkerRun::load`, observer hooks,
 //!   and object loading.
 //! - The crate currently targets `x86_64`, `x86`, `aarch64`, `arm`, `riscv64`, `riscv32`,
-//!   and `loongarch64`.
+//!   `loongarch64`, and little-endian `xtensa`.
 //! - Little-endian Xtensa ELF32 shared libraries support TLS relocations and lazy PLT
 //!   binding. Native ABI support is tested on the ESP32 windowed ABI in QEMU.
-//! - Relocatable object support is currently centered on `x86_64` and `riscv64`.
+//! - All built-in architectures support relocatable objects with the `object` feature.
 #![cfg_attr(target_arch = "xtensa", feature(asm_experimental_arch))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(not(feature = "std"), no_std)]
