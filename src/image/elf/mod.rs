@@ -229,17 +229,6 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
     pub fn name(&self) -> &[u8] {
         self.path().file_name()
     }
-
-    /// Returns whether `addr` is inside this image's mapped memory.
-    #[inline]
-    pub fn contains_addr(&self, addr: VmAddr) -> bool {
-        match self {
-            LoadedElf::Dynamic(dynamic) => dynamic.segments().contains_addr(addr),
-            LoadedElf::Static(exec) => exec.segments().contains_addr(addr),
-            #[cfg(feature = "object")]
-            LoadedElf::Object(object) => object.segments().contains_addr(addr),
-        }
-    }
 }
 
 impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>

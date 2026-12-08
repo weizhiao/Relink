@@ -256,7 +256,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
 
     /// Returns the mapped segments owned by this ELF image.
     #[inline]
-    pub const fn segments(&self) -> &ElfSegments<R> {
+    pub(crate) const fn segments(&self) -> &ElfSegments<R> {
         &self.segments
     }
 

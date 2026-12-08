@@ -72,9 +72,9 @@ require `RegionAccess::borrow_bytes` for the requested range.
 
 ## Image Address Translation
 
-`ElfSegments` represents one contiguous span backed by a `MappedRegion`.
-`ElfSegments::range()` returns a `Range<VmAddr>` from the first mapped runtime
-address up to the exclusive end address. Individual `PT_LOAD`
+The loader uses `ElfSegments` internally for one contiguous span backed by a `MappedRegion`.
+Use `image.memory().visit_ranges(...)` to enumerate mapped ranges. Each
+`Range<VmAddr>` runs from the first mapped address up to the exclusive end. Individual `PT_LOAD`
 segments within that span can have different page protections.
 
 `ImageMemory` exposes this address-based view through range queries, byte access,

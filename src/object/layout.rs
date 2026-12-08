@@ -109,14 +109,17 @@ impl<'segments, R: RegionAccess> ObjectSegmentView<'segments, R> {
 
     /// Returns the persistent core segment mapping for the object.
     #[inline]
-    pub const fn core(&self) -> &'segments ElfSegments<R> {
+    pub const fn core(&self) -> &'segments dyn ImageMemory {
         self.core
     }
 
     /// Returns the optional init-only segment mapping for the object.
     #[inline]
-    pub const fn init(&self) -> Option<&'segments ElfSegments<R>> {
-        self.init
+    pub const fn init(&self) -> Option<&'segments dyn ImageMemory> {
+        match self.init {
+            Some(init) => Some(init),
+            None => None,
+        }
     }
 
     #[inline]
@@ -606,10 +609,10 @@ impl SectionSegments {
         R: RegionAccess,
     {
         protect_segments(
-            segments.core(),
+            segments.core,
             self.core.segments.iter().map(|entry| &entry.segment),
         )?;
-        if let Some(init) = segments.init() {
+        if let Some(init) = segments.init {
             protect_segments(init, self.init.segments.iter().map(|entry| &entry.segment))?;
         }
         Ok(())
@@ -619,8 +622,8 @@ impl SectionSegments {
     where
         R: RegionAccess,
     {
-        self.core.mprotect_final(segments.core())?;
-        if let Some(init) = segments.init() {
+        self.core.mprotect_final(segments.core)?;
+        if let Some(init) = segments.init {
             self.init.mprotect_final(init)?;
         }
         Ok(())

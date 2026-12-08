@@ -60,8 +60,8 @@ assert_eq!(addr.get(), 0x401000);
 
 ## 镜像地址转换
 
-`ElfSegments` 表示由一个 `MappedRegion` 支撑的连续地址区间。
-`ElfSegments::range()` 返回运行时地址的半开区间 `Range<VmAddr>`，包含起点，不含终点。
+加载器内部用 `ElfSegments` 表示由一个 `MappedRegion` 支撑的连续地址区间。
+调用方通过 `image.memory().visit_ranges(...)` 枚举映射范围，每个 `Range<VmAddr>` 都包含起点，不含终点。
 区间内各个 `PT_LOAD` 段可以有不同的页权限。
 
 `ImageMemory` 提供基于地址的范围查询、字节访问和可选的宿主指针。

@@ -6,7 +6,7 @@ use crate::{
     elf::ElfPhdr,
     input::{Path, PathBuf},
     loader::ImageBuilder,
-    memory::{HostRegion, RegionAccess, VmAddr, VmOffset},
+    memory::{HostRegion, ImageMemory, RegionAccess, VmAddr, VmOffset},
     relocation::RelocationArch,
     runtime::Domain,
     segment::ElfSegments,
@@ -98,8 +98,8 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         self.inner.segments.base()
     }
 
-    /// Returns the mapped segments owned by this executable.
-    pub fn segments(&self) -> &ElfSegments<R> {
+    /// Returns the executable's mapped memory.
+    pub fn memory(&self) -> &dyn ImageMemory {
         &self.inner.segments
     }
 }

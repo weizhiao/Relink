@@ -45,7 +45,7 @@ pub trait RegionAccess: Send + Sync + 'static {
 
     /// Borrows directly readable host bytes without checking bounds.
     /// On success the slice covers exactly `offset..offset + len`. Mapped ELF
-    /// metadata and byte reads through `ElfSegments` require this view.
+    /// metadata and reads from mapped ELF images require this view.
     ///
     /// # Safety
     /// The caller must ensure `offset..offset + len` is inside this region, keep

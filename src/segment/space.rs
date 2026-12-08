@@ -1,6 +1,6 @@
 use crate::{
     ByteRepr, MmapError, Result,
-    memory::{HostRegion, ImageMemory, MappedRegion, MappedView, RegionAccess, VmAddr, VmOffset},
+    memory::{ImageMemory, MappedRegion, MappedView, RegionAccess, VmAddr, VmOffset},
     os::ProtFlags,
 };
 use core::{
@@ -10,7 +10,7 @@ use core::{
 };
 
 /// A contiguous ELF mapping at an offset relative to the image base.
-pub struct ElfSegments<R: RegionAccess = HostRegion> {
+pub(crate) struct ElfSegments<R: RegionAccess> {
     base: VmAddr,
     region: MappedRegion<R>,
 }
@@ -52,7 +52,7 @@ impl<R: RegionAccess> ElfSegments<R> {
     }
 
     /// Describes a contiguous mapped region and the load base used for ELF offsets.
-    pub fn new(region: MappedRegion<R>, base: VmAddr) -> Self {
+    pub(crate) fn new(region: MappedRegion<R>, base: VmAddr) -> Self {
         let start = region.addr();
         let len = region.len();
         assert!(
@@ -68,13 +68,13 @@ impl<R: RegionAccess> ElfSegments<R> {
 
     /// Returns whether the mapping contains `addr`.
     #[inline]
-    pub fn contains_addr(&self, addr: VmAddr) -> bool {
+    pub(crate) fn contains_addr(&self, addr: VmAddr) -> bool {
         self.range().contains(&addr)
     }
 
     /// Returns the half-open range of runtime addresses covered by this mapping.
     #[inline]
-    pub fn range(&self) -> Range<VmAddr> {
+    pub(crate) fn range(&self) -> Range<VmAddr> {
         let start = self.region.addr();
         start..start + VmOffset::new(self.region.len())
     }
@@ -135,7 +135,7 @@ impl<R: RegionAccess> ElfSegments<R> {
 
     /// Returns the base address of the mapped memory as a raw integer.
     #[inline]
-    pub fn base(&self) -> VmAddr {
+    pub(crate) fn base(&self) -> VmAddr {
         self.base
     }
 }
