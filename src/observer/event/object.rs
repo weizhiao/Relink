@@ -195,12 +195,6 @@ impl<
         self.exports = Some(exports);
     }
 
-    /// Clears all runtime exports.
-    #[inline]
-    pub fn clear_exports(&mut self) {
-        self.set_exports(SymbolMap::empty());
-    }
-
     /// Returns mutable lifecycle setup for initialization and finalization.
     #[inline]
     pub fn lifecycle_mut(&mut self) -> &mut LifecycleHandlers {

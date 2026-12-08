@@ -478,36 +478,6 @@ pub(crate) struct SymbolTable<L: ElfLayout = NativeElfLayout> {
     pub(crate) version: Option<super::version::ELFVersion>,
 }
 
-impl<L: ElfLayout> Debug for SymbolTable<L> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("SymbolTable")
-            .field("hashtab", &self.hashtab)
-            .finish()
-    }
-}
-
-// Safety: dynamic symbol and version tables are immutable views over retained
-// module mappings. Lookups only read them while the owning module keeps the
-// mapping alive.
-unsafe impl<L: ElfLayout> Send for SymbolTable<L> {}
-
-// Safety: see the Send impl above; shared access performs immutable symbol and
-// version lookups only.
-unsafe impl<L: ElfLayout> Sync for SymbolTable<L> {}
-
-impl<L: ElfLayout> Clone for SymbolTable<L> {
-    #[inline]
-    fn clone(&self) -> Self {
-        Self {
-            hashtab: self.hashtab.clone(),
-            symbols: self.symbols,
-            strtab: self.strtab.clone(),
-            #[cfg(feature = "version")]
-            version: self.version.clone(),
-        }
-    }
-}
-
 /// Information about a specific symbol.
 #[derive(Clone)]
 pub(crate) struct SymbolInfo<'symtab> {

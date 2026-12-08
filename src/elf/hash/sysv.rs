@@ -41,7 +41,6 @@ impl ElfHashHeader {
 ///
 /// This structure represents a SYSV hash table, which uses a bucket/chain
 /// structure to organize symbols for efficient lookup.
-#[derive(Clone)]
 pub(crate) struct ElfHash {
     /// Hash table header containing metadata
     header: ElfHashHeader,

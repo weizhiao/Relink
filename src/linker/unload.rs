@@ -51,15 +51,6 @@ where
     pub const fn meta(&self) -> &Meta {
         &self.meta
     }
-
-    /// Consumes the entry and returns its context metadata.
-    ///
-    /// The module and retained lookup scope are dropped together so a bare
-    /// module handle cannot outlive its relocation providers accidentally.
-    #[inline]
-    pub fn into_meta(self) -> Meta {
-        self.meta
-    }
 }
 
 impl<Meta, Arch> fmt::Debug for UnloadedModule<Meta, Arch>

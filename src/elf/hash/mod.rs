@@ -13,7 +13,6 @@ use crate::elf::{
     SymbolTableView,
 };
 use crate::{Result, memory::RegionAccess, relocation::RelocationArch, segment::ElfSegments};
-use core::fmt::Debug;
 use gnu::ElfGnuHash;
 use sysv::ElfHash;
 
@@ -68,25 +67,6 @@ pub(crate) enum HashTable<L: ElfLayout = NativeElfLayout> {
 
     /// Traditional SYSV hash table (.hash section).
     Sysv(ElfHash),
-}
-
-impl<L: ElfLayout> Clone for HashTable<L> {
-    #[inline]
-    fn clone(&self) -> Self {
-        match self {
-            Self::Gnu(hashtab) => Self::Gnu(hashtab.clone()),
-            Self::Sysv(hashtab) => Self::Sysv(hashtab.clone()),
-        }
-    }
-}
-
-impl<L: ElfLayout> Debug for HashTable<L> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            HashTable::Gnu(_) => write!(f, "GnuHash"),
-            HashTable::Sysv(_) => write!(f, "ElfHash"),
-        }
-    }
 }
 
 /// Hash values computed on demand and reused across a symbol lookup scope.

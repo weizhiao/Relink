@@ -247,13 +247,6 @@ pub enum RelocTableError {
         available: usize,
     },
 
-    /// A relocation table size is malformed.
-    InvalidTableSize {
-        /// Dynamic tag identifying the relocation table.
-        tag: ElfDynamicTag,
-    },
-    /// The `DT_ANDROID_RELA` byte range is outside the mapped image.
-    PackedRelaRange,
     /// The packed relocation stream does not start with the `APS2` signature.
     InvalidPackedHeader,
     /// The packed relocation stream ends before a field is complete.
@@ -290,12 +283,6 @@ impl Display for RelocTableError {
                     f,
                     "{tag} relocation count {count} exceeds {table} {available}"
                 )
-            }
-            Self::InvalidTableSize { tag } => {
-                write!(f, "{tag} relocation table size is malformed")
-            }
-            Self::PackedRelaRange => {
-                f.write_str("DT_ANDROID_RELA relocation table is out of bounds")
             }
             Self::InvalidPackedHeader => {
                 f.write_str("invalid packed relocation header: expected APS2")

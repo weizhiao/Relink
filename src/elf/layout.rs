@@ -91,7 +91,7 @@ pub trait ElfLayout: 'static {
     /// Raw compact RELR relocation word for this class.
     type Relr: ElfWord;
     /// Native ELF word type for this class.
-    type Word: ElfWord;
+    type Word: ElfWord + Sync;
     /// Raw symbol-table entry type for this class.
     type Sym: ElfSymRaw;
 }

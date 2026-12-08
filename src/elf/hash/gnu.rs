@@ -83,18 +83,6 @@ pub(crate) struct ElfGnuHash<L: ElfLayout> {
     chains: MappedView<u32>,
 }
 
-impl<L: ElfLayout> Clone for ElfGnuHash<L> {
-    #[inline]
-    fn clone(&self) -> Self {
-        Self {
-            header: self.header,
-            blooms: self.blooms.clone(),
-            buckets: self.buckets.clone(),
-            chains: self.chains.clone(),
-        }
-    }
-}
-
 impl<L: ElfLayout> ElfGnuHash<L> {
     /// Parses a GNU hash table from the mapped image.
     #[inline]

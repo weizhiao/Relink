@@ -4,7 +4,7 @@ use crate::{
     os::ProtFlags,
 };
 use core::{
-    fmt::{self, Debug, Display},
+    fmt::{self, Display},
     ops::Range,
     ptr::NonNull,
 };
@@ -13,12 +13,6 @@ use core::{
 pub(crate) struct ElfSegments<R: RegionAccess> {
     base: VmAddr,
     region: MappedRegion<R>,
-}
-
-impl<R: RegionAccess> Debug for ElfSegments<R> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Display::fmt(self, f)
-    }
 }
 
 impl<R: RegionAccess> Display for ElfSegments<R> {

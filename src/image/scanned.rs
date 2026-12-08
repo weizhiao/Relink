@@ -489,14 +489,6 @@ impl<Arch: RelocationArch> ScannedDynamic<Arch> {
         &self.search
     }
 
-    /// Returns one `DT_NEEDED` entry by index.
-    #[inline]
-    pub fn needed_lib(&self, index: usize) -> Option<&[u8]> {
-        self.needed_libs
-            .get(index)
-            .map(|range| &self.strtab[range.clone()])
-    }
-
     /// Iterates over the `DT_NEEDED` entries.
     #[inline]
     pub fn needed_libs(&self) -> impl ExactSizeIterator<Item = &[u8]> + '_ {

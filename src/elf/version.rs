@@ -73,7 +73,7 @@ unsafe impl ByteRepr for VerDefAux {}
 unsafe impl ByteRepr for VerNeed {}
 unsafe impl ByteRepr for VerNeedAux {}
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 struct VersionIndex(u16);
 
 impl VersionIndex {
@@ -88,16 +88,7 @@ impl VersionIndex {
     }
 }
 
-#[derive(Clone)]
 struct VersionIndexTable(MappedView<u16>);
-
-impl fmt::Debug for VersionIndexTable {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list()
-            .entries(self.0.as_slice().iter().copied().map(VersionIndex))
-            .finish()
-    }
-}
 
 impl VersionIndexTable {
     fn parse<R: RegionAccess>(addr: VmAddr, segments: &ElfSegments<R>) -> Result<Self> {
@@ -118,22 +109,11 @@ impl VersionIndexTable {
     }
 }
 
-#[derive(Clone)]
 struct Version {
     name: &'static [u8],
     hash: u32,
 }
 
-impl fmt::Debug for Version {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Version")
-            .field("name", &self.name.escape_ascii())
-            .field("hash", &format_args!("0x{:x}", self.hash))
-            .finish()
-    }
-}
-
-#[derive(Clone, Debug)]
 pub(crate) struct ELFVersion {
     version_ids: VersionIndexTable,
     versions: Vec<Option<Version>>,

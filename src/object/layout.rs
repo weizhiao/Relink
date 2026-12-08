@@ -51,16 +51,6 @@ pub(crate) struct ObjectSegments<R: RegionAccess> {
 
 impl<R: RegionAccess> ObjectSegments<R> {
     #[inline]
-    pub(crate) const fn new(core: ElfSegments<R>, init: Option<ElfSegments<R>>) -> Self {
-        Self { core, init }
-    }
-
-    #[inline]
-    pub(crate) fn init(&self) -> Option<&ElfSegments<R>> {
-        self.init.as_ref()
-    }
-
-    #[inline]
     pub(crate) fn view(&self) -> ObjectSegmentView<'_, R> {
         ObjectSegmentView::new(&self.core, self.init.as_ref())
     }
@@ -69,10 +59,7 @@ impl<R: RegionAccess> ObjectSegments<R> {
     pub(crate) fn base_for(&self, lifetime: SectionLifetime) -> VmAddr {
         match lifetime {
             SectionLifetime::Core => self.core.base(),
-            SectionLifetime::Init => self
-                .init()
-                .map(ElfSegments::base)
-                .unwrap_or_else(|| self.core.base()),
+            SectionLifetime::Init => self.init.as_ref().unwrap_or(&self.core).base(),
         }
     }
 
@@ -601,7 +588,7 @@ impl SectionSegments {
         } else {
             Some(self.init.load_segments(mapper, object)?)
         };
-        Ok(ObjectSegments::new(core, init))
+        Ok(ObjectSegments { core, init })
     }
 
     pub(crate) fn mprotect<R>(&self, segments: &ObjectSegmentView<'_, R>) -> Result<()>
