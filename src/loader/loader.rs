@@ -125,7 +125,7 @@ where
 
     /// Sets the user-data type for dynamic images, initialized with `NewD::default()`.
     /// Populate it after parsing through
-    /// [`LoadObserver::on_after_dynamic_load`](crate::observer::LoadObserver::on_after_dynamic_load).
+    /// [`LoadObserver::on_after_load`](crate::observer::LoadObserver::on_after_load).
     pub fn with_data<NewD>(self) -> Loader<NewD, Arch, M>
     where
         NewD: Default + Send + Sync + 'static,

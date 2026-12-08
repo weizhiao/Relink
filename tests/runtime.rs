@@ -88,8 +88,29 @@ fn interpreter_path() -> Result<()> {
 #[cfg(feature = "std")]
 #[test]
 fn load_scanned_static() -> Result<()> {
-    use elf_loader::{AddressSpaceId, Domain, Loader, image::RawElf};
+    use elf_loader::{
+        AddressSpaceId, Domain, Loader,
+        arch::NativeArch,
+        image::RawElf,
+        memory::RegionAccess,
+        observer::{AfterLoadEvent, LoadObserver},
+        tls::TlsResolver,
+    };
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    struct StaticEntries(Vec<usize>);
+    impl LoadObserver for StaticEntries {
+        fn on_after_load<R: RegionAccess, T: TlsResolver<NativeArch>>(
+            &mut self,
+            event: AfterLoadEvent<'_, (), NativeArch, R, T>,
+        ) -> Result<()> {
+            let AfterLoadEvent::Static(image) = event else {
+                panic!("expected a static image");
+            };
+            self.0.push(image.entry());
+            Ok(())
+        }
+    }
 
     let path = compile(
         "tests/fixtures/points.c",
@@ -97,7 +118,10 @@ fn load_scanned_static() -> Result<()> {
         &["-static", "-no-pie", "-Wl,-e,points"],
     );
     let loader = Loader::new();
-    let mut run = loader.run(Domain::native(AddressSpaceId::PROCESS));
+    let mut observed = StaticEntries(Vec::new());
+    let mut run = loader
+        .run(Domain::native(AddressSpaceId::PROCESS))
+        .with_observer(&mut observed);
     let scanned = run.scan(path.clone())?;
     let entry = scanned.ehdr().e_entry();
     std::fs::remove_file(OsStr::from_bytes(path.as_bytes())).unwrap();
@@ -105,6 +129,7 @@ fn load_scanned_static() -> Result<()> {
         panic!("expected a static image");
     };
     assert_eq!(image.entry(), entry);
+    assert_eq!(observed.0, [entry]);
     Ok(())
 }
 

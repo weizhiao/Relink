@@ -13,7 +13,7 @@ use crate::{
     input::{ElfReader, IntoElfReader, ModuleSourceId, PathBuf},
     logging,
     memory::{VmAddr, VmOffset},
-    observer::{AfterDynamicLoadEvent, BeforeLoadEvent, LoadObserver},
+    observer::{AfterLoadEvent, BeforeLoadEvent, LoadObserver},
     os::{DefaultMmap, Mmap},
     relocation::RelocationArch,
     runtime::Domain,
@@ -306,7 +306,9 @@ where
             )
             .map(RawElf::Dynamic)
         } else {
-            builder.build_static_exec(phdrs).map(RawElf::Static)
+            let mut image = builder.build_static_exec(phdrs)?;
+            observer.on_after_load(AfterLoadEvent::Static(&mut image))?;
+            Ok(RawElf::Static(image))
         }
     }
 
@@ -318,7 +320,7 @@ where
         operation: &str,
     ) -> Result<RawDynamic<D, Arch, M::Region, Tls>> {
         let mut image = builder.build_dynamic(phdrs, search_paths)?;
-        observer.on_after_dynamic_load(AfterDynamicLoadEvent::new(&mut image))?;
+        observer.on_after_load(AfterLoadEvent::Dynamic(&mut image))?;
         logging::info!(
             "{}: {} ({})",
             operation,

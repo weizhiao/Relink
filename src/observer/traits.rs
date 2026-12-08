@@ -1,11 +1,9 @@
 use super::{
-    AfterDynamicLoadEvent, BeforeLoadEvent, DynamicRelocatedEvent, HandleResult,
-    LinkerRelocationEvent, RelocationEvent, SymbolBindingEvent,
+    AfterLoadEvent, BeforeLoadEvent, DynamicRelocatedEvent, HandleResult, LinkerRelocationEvent,
+    RelocationEvent, SymbolBindingEvent,
 };
 #[cfg(feature = "object")]
-use super::{
-    AfterObjectLoadEvent, BeforeObjectLoadEvent, ObjectRelocatedEvent, SectionLayoutEvent,
-};
+use super::{BeforeObjectLoadEvent, ObjectRelocatedEvent, SectionLayoutEvent};
 use crate::{
     Result,
     arch::NativeArch,
@@ -45,21 +43,11 @@ pub trait LoadObserver<D: Send + Sync + 'static = (), Arch: RelocationArch = Nat
         Ok(())
     }
 
-    /// Called after a relocatable object has been mapped and parsed, before relocation.
-    #[cfg(feature = "object")]
+    /// Called once for each image after mapping and parsing, before any relocation.
     #[inline]
-    fn on_after_object_load<R: RegionAccess, Tls: TlsResolver<Arch>>(
+    fn on_after_load<R: RegionAccess, Tls: TlsResolver<Arch>>(
         &mut self,
-        _event: AfterObjectLoadEvent<'_, D, Arch, R, Tls>,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    /// Called after a dynamic image has been mapped and parsed, before relocation.
-    #[inline]
-    fn on_after_dynamic_load<R: RegionAccess, Tls: TlsResolver<Arch>>(
-        &mut self,
-        _event: AfterDynamicLoadEvent<'_, D, Arch, R, Tls>,
+        _event: AfterLoadEvent<'_, D, Arch, R, Tls>,
     ) -> Result<()> {
         Ok(())
     }
@@ -180,21 +168,12 @@ macro_rules! impl_observer_forwarding {
                     (**self).on_section_layout(event)
                 }
 
-                #[cfg(feature = "object")]
                 #[inline]
-                fn on_after_object_load<R: RegionAccess, Tls: TlsResolver<Arch>>(
+                fn on_after_load<R: RegionAccess, Tls: TlsResolver<Arch>>(
                     &mut self,
-                    event: AfterObjectLoadEvent<'_, D, Arch, R, Tls>,
+                    event: AfterLoadEvent<'_, D, Arch, R, Tls>,
                 ) -> Result<()> {
-                    (**self).on_after_object_load(event)
-                }
-
-                #[inline]
-                fn on_after_dynamic_load<R: RegionAccess, Tls: TlsResolver<Arch>>(
-                    &mut self,
-                    event: AfterDynamicLoadEvent<'_, D, Arch, R, Tls>,
-                ) -> Result<()> {
-                    (**self).on_after_dynamic_load(event)
+                    (**self).on_after_load(event)
                 }
             }
 

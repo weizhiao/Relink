@@ -11,7 +11,7 @@ use crate::{
     image::RawObject,
     input::{ElfReader, ElfReaderExt, IntoElfReader, ModulePath, PathBuf},
     logging,
-    observer::{AfterObjectLoadEvent, BeforeObjectLoadEvent, LoadObserver},
+    observer::{AfterLoadEvent, BeforeObjectLoadEvent, LoadObserver},
     os::Mmap,
     relocation::RelocationArch,
     sync::Arc,
@@ -107,7 +107,7 @@ where
             user_data,
             self.domain.clone(),
         )?;
-        observer.on_after_object_load(AfterObjectLoadEvent::new(&mut raw))?;
+        observer.on_after_load(AfterLoadEvent::Object(&mut raw))?;
         let base = raw.segments().base();
 
         logging::info!("Loaded object: {} at {}", raw.name().escape_ascii(), base);

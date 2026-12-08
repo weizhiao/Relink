@@ -4,7 +4,7 @@ use crate::{
         ElfHeader, ElfLayout, ElfSectionId, ElfSectionType, ElfShdr, NativeElfLayout, SymbolEntry,
         SymbolTableView,
     },
-    image::{ElfCore, RawObject, SymbolMap},
+    image::{ElfCore, SymbolMap},
     input::{ElfReader, Path},
     memory::{HostRegion, ImageMemory, RegionAccess, VmAddr},
     object::{
@@ -72,42 +72,6 @@ impl<'event, L: ElfLayout> SectionLayoutEvent<'event, L> {
     #[inline]
     pub fn sections(&self) -> &ObjectSections<L> {
         self.sections
-    }
-}
-
-/// Relocatable-object event emitted after an object has been mapped and parsed,
-/// before relocation.
-pub struct AfterObjectLoadEvent<
-    'event,
-    D: Send + Sync + 'static,
-    Arch: RelocationArch,
-    R: RegionAccess = HostRegion,
-    Tls: TlsResolver<Arch> = (),
-> {
-    raw: &'event mut RawObject<D, Arch, R, Tls>,
-}
-
-impl<'event, D: Send + Sync + 'static, Arch, R, Tls> AfterObjectLoadEvent<'event, D, Arch, R, Tls>
-where
-    Arch: RelocationArch,
-    R: RegionAccess,
-    Tls: TlsResolver<Arch>,
-{
-    #[inline]
-    pub(crate) const fn new(raw: &'event mut RawObject<D, Arch, R, Tls>) -> Self {
-        Self { raw }
-    }
-
-    /// Returns the loaded relocatable object.
-    #[inline]
-    pub const fn raw(&self) -> &RawObject<D, Arch, R, Tls> {
-        self.raw
-    }
-
-    /// Returns the mutable loaded relocatable object.
-    #[inline]
-    pub fn raw_mut(&mut self) -> &mut RawObject<D, Arch, R, Tls> {
-        self.raw
     }
 }
 

@@ -1,7 +1,9 @@
+#[cfg(feature = "object")]
+use crate::image::RawObject;
 use crate::{
     arch::NativeArch,
     elf::{ElfHeader, ElfLayout, ElfPhdr, ElfProgramType, NativeElfLayout},
-    image::RawDynamic,
+    image::{RawDynamic, StaticExec},
     input::{ElfReader, Path},
     memory::{HostRegion, RegionAccess},
     relocation::RelocationArch,
@@ -81,37 +83,19 @@ impl<'a, D: Send + Sync + 'static, L: ElfLayout> BeforeLoadEvent<'a, D, L> {
     }
 }
 
-/// Event emitted after a dynamic image has been mapped and parsed, before relocation.
-pub struct AfterDynamicLoadEvent<
+/// A mapped and parsed ELF image, before relocation or initialization.
+pub enum AfterLoadEvent<
     'a,
     D: Send + Sync + 'static,
     Arch: RelocationArch = NativeArch,
     R: RegionAccess = HostRegion,
     Tls: TlsResolver<Arch> = (),
 > {
-    raw: &'a mut RawDynamic<D, Arch, R, Tls>,
-}
-
-impl<'a, D: Send + Sync + 'static, Arch, R, Tls> AfterDynamicLoadEvent<'a, D, Arch, R, Tls>
-where
-    Arch: RelocationArch,
-    R: RegionAccess,
-    Tls: TlsResolver<Arch>,
-{
-    #[inline]
-    pub(crate) const fn new(raw: &'a mut RawDynamic<D, Arch, R, Tls>) -> Self {
-        Self { raw }
-    }
-
-    /// Returns the dynamic image.
-    #[inline]
-    pub const fn raw(&self) -> &RawDynamic<D, Arch, R, Tls> {
-        self.raw
-    }
-
-    /// Returns the mutable dynamic image.
-    #[inline]
-    pub fn raw_mut(&mut self) -> &mut RawDynamic<D, Arch, R, Tls> {
-        self.raw
-    }
+    /// An image with a `PT_DYNAMIC` segment.
+    Dynamic(&'a mut RawDynamic<D, Arch, R, Tls>),
+    /// An image without a `PT_DYNAMIC` segment.
+    Static(&'a mut StaticExec<D, Arch, R, Tls>),
+    /// A relocatable object file (`ET_REL`).
+    #[cfg(feature = "object")]
+    Object(&'a mut RawObject<D, Arch, R, Tls>),
 }
