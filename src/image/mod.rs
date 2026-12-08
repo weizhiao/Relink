@@ -18,9 +18,9 @@ pub use crate::segment::ElfSegments;
 pub(crate) use core::CoreRuntime;
 pub use core::{ElfCore, ElfCoreRef, ElfModule, LoadedCore, Symbol};
 pub(crate) use elf::DynamicInfo;
-pub use elf::{LoadedElf, RawDynamic, RawElf, StaticExec};
 #[cfg(feature = "object")]
-pub use elf::{LoadedObject, RawObject};
+pub use elf::RawObject;
+pub use elf::{LoadedElf, RawDynamic, RawElf, StaticExec};
 pub use exports::{ExportTable, SymbolMap, SymbolVersion, SyntheticSymbol};
 pub(crate) use module::WeakLocalScope;
 pub use module::{

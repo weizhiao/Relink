@@ -266,7 +266,7 @@ impl<Arch: RelocationArch> fmt::Debug for ScannedDynamic<Arch> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ScannedDynamic")
             .field("path", &self.path())
-            .field("soname", &self.soname())
+            .field("soname", &self.search().soname())
             .field("needed_libs", &self.needed_libs().collect::<Vec<_>>())
             .field(
                 "sections",
@@ -383,15 +383,6 @@ impl<Arch: RelocationArch> ScannedElf<Arch> {
         }
     }
 
-    /// Returns whether the image exposes a usable section-table view.
-    #[inline]
-    pub fn has_sections(&self) -> bool {
-        match self {
-            Self::Dynamic(image) => image.has_sections(),
-            Self::StaticExec(image) => image.has_sections(),
-        }
-    }
-
     /// Returns the raw ELF section headers, when the section table is usable.
     #[inline]
     pub fn section_headers(&self) -> Option<&[ElfShdr<Arch::Layout>]> {
@@ -498,12 +489,6 @@ impl<Arch: RelocationArch> ScannedDynamic<Arch> {
         &self.search
     }
 
-    /// Returns the DT_SONAME string when present.
-    #[inline]
-    pub fn soname(&self) -> Option<&[u8]> {
-        self.search.soname()
-    }
-
     /// Returns one `DT_NEEDED` entry by index.
     #[inline]
     pub fn needed_lib(&self, index: usize) -> Option<&[u8]> {
@@ -518,12 +503,6 @@ impl<Arch: RelocationArch> ScannedDynamic<Arch> {
         self.needed_libs
             .iter()
             .map(|range| &self.strtab[range.clone()])
-    }
-
-    /// Returns whether the module exposes a usable section-table view.
-    #[inline]
-    pub fn has_sections(&self) -> bool {
-        self.section_table.is_some()
     }
 
     /// Returns the raw ELF section headers, when the section table is usable.
@@ -588,12 +567,6 @@ impl<Arch: RelocationArch> ScannedExec<Arch> {
     #[inline]
     pub fn interp(&self) -> Option<&[u8]> {
         self.interp.as_deref()
-    }
-
-    /// Returns whether the executable exposes a usable section-table view.
-    #[inline]
-    pub fn has_sections(&self) -> bool {
-        self.section_table.is_some()
     }
 
     /// Returns the raw ELF section headers, when the section table is usable.

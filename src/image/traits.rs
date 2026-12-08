@@ -48,21 +48,24 @@ pub trait Module<Arch: RelocationArch = NativeArch>: Any + Send + Sync {
     /// All wrappers of the same module must return the same stable state address.
     fn state(&self) -> &ModuleState;
 
-    /// Performs this module's initialization hook.
+    /// Initializes this module at most once across all handles.
     ///
-    /// Relink invokes this through [`ModuleHandle`](super::ModuleHandle), which
-    /// guarantees that the hook runs at most once.
+    /// Implementations with constructors must run them through
+    /// [`ModuleState::initialize`]. Wrappers should delegate to the wrapped
+    /// module so that only the implementation running the constructors claims
+    /// initialization.
     fn initialize(&self) -> Result<()> {
-        Ok(())
+        self.state().initialize(|| Ok(()))
     }
 
-    /// Performs this module's finalization hook.
+    /// Finalizes this module at most once across all handles after initialization
+    /// succeeds or fails.
     ///
-    /// The module's owning allocation should invoke this through
-    /// [`ModuleState::finalize`] from its `Drop` implementation. Core-backed ELF
-    /// modules already do this in `ElfModule`.
+    /// Implementations with destructors must run them through
+    /// [`ModuleState::finalize`]. The owner can then call this method from
+    /// `Drop` even if a caller has already finalized the module.
     fn finalize(&self) -> Result<()> {
-        Ok(())
+        self.state().finalize(|| Ok(()))
     }
 }
 

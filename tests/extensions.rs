@@ -5,6 +5,7 @@ mod fixtures;
 use elf_loader::{
     AddressSpaceId, Domain, Loader, Relocator, Result,
     arch::NativeArch,
+    image::Module,
     input::ElfBinary,
     memory::{RegionAccess, VmAddr},
     observer::{RelocationObserver, SymbolBindingEvent},

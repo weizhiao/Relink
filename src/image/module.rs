@@ -238,9 +238,8 @@ impl ModuleState {
 
     /// Runs the finalizer at most once after initialization was attempted.
     ///
-    /// Call this from the module owner's [`Drop`] implementation; `ElfModule`
-    /// already does so. Calls before initialization or after finalization is
-    /// claimed do nothing.
+    /// Use this in [`Module::finalize`]. Calls before initialization completes
+    /// or after finalization is claimed do nothing.
     pub fn finalize(&self, finalize: impl FnOnce() -> Result<()>) -> Result<()> {
         let mut phase = self.phase.load(Ordering::Acquire);
         loop {
@@ -320,13 +319,6 @@ impl<Arch: RelocationArch> ModuleHandle<Arch> {
     #[inline]
     pub fn domain_id(&self) -> DomainId {
         self.module.state().domain_id()
-    }
-
-    /// Runs this module's initialization hook at most once.
-    #[inline]
-    pub fn initialize(&self) -> Result<()> {
-        let module = &*self.module;
-        module.state().initialize(|| module.initialize())
     }
 }
 

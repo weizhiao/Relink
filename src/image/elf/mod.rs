@@ -21,7 +21,7 @@ pub(crate) use dynamic::DynamicInfo;
 pub use dynamic::RawDynamic;
 pub use exec::StaticExec;
 #[cfg(feature = "object")]
-pub use object::{LoadedObject, RawObject};
+pub use object::RawObject;
 
 /// A mapped but unrelocated ELF image.
 ///
@@ -71,7 +71,7 @@ pub enum LoadedElf<
 
     /// A relocated object file.
     #[cfg(feature = "object")]
-    Object(LoadedObject<D, Arch, R, Tls>),
+    Object(LoadedCore<D, Arch, R, Tls>),
 }
 
 // Keep this impl manual so cloning a loaded image wrapper does not require D, Arch, or R to be Clone.
@@ -136,7 +136,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
     pub fn phdrs(&self) -> Option<&[ElfPhdr<Arch::Layout>]> {
         match self {
             RawElf::Dynamic(dynamic) => Some(dynamic.phdrs()),
-            RawElf::Static(exec) => exec.phdrs(),
+            RawElf::Static(exec) => Some(exec.phdrs()),
             #[cfg(feature = "object")]
             RawElf::Object(_) => None,
         }
@@ -178,7 +178,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
     /// Consumes an object file, returning `None` for other variants.
     #[cfg(feature = "object")]
     #[inline]
-    pub fn into_object(self) -> Option<LoadedObject<D, Arch, R, Tls>> {
+    pub fn into_object(self) -> Option<LoadedCore<D, Arch, R, Tls>> {
         match self {
             LoadedElf::Object(object) => Some(object),
             _ => None,
@@ -206,7 +206,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
     /// Borrows an object file, returning `None` for other variants.
     #[cfg(feature = "object")]
     #[inline]
-    pub fn as_object(&self) -> Option<&LoadedObject<D, Arch, R, Tls>> {
+    pub fn as_object(&self) -> Option<&LoadedCore<D, Arch, R, Tls>> {
         match self {
             LoadedElf::Object(object) => Some(object),
             _ => None,

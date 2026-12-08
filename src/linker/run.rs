@@ -10,7 +10,7 @@ use crate::{
     ByteRepr, Error, LinkContextError, LinkerError, Loader, Result,
     arch::NativeArch,
     elf::ElfRelType,
-    image::{GlobalScope, LocalScope, ModuleHandle, ModuleScope, RawDynamic},
+    image::{GlobalScope, LocalScope, Module, ModuleHandle, ModuleScope, RawDynamic},
     lazy::LazyBinder,
     memory::RegionAccess,
     observer::{LinkerObserver, LinkerRelocationEvent, LoadObserver, RelocationObserver},

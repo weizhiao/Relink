@@ -18,11 +18,7 @@ use crate::{
     tls::{ImageTlsState, TLS_GET_ADDR_SYMBOL, TlsModule, TlsResolver},
 };
 use alloc::boxed::Box;
-use core::{
-    marker::PhantomData,
-    ops::{Deref, Range},
-    ptr::NonNull,
-};
+use core::{marker::PhantomData, ops::Deref, ptr::NonNull};
 
 /// Stable runtime header shared by all [`ElfModule`] instantiations.
 #[repr(C)]
@@ -218,34 +214,10 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         self.state.domain_id()
     }
 
-    /// Runs this ELF module's initialization lifecycle at most once.
-    #[inline]
-    pub fn initialize(&self) -> Result<()> {
-        self.state.initialize(|| Module::initialize(self))
-    }
-
     /// Returns the ELF module name used for diagnostics.
     #[inline]
     pub fn name(&self) -> &[u8] {
         self.search.name()
-    }
-
-    /// Returns the `DT_SONAME` value, when present.
-    #[inline]
-    pub fn soname(&self) -> Option<&[u8]> {
-        self.search.soname()
-    }
-
-    /// Returns the canonical identity, domain, and lifecycle state.
-    #[inline]
-    pub const fn state(&self) -> &ModuleState {
-        &self.state
-    }
-
-    /// Returns the registration used for TLS relocation and current-thread lookup.
-    #[inline]
-    pub fn tls(&self) -> Option<&TlsModule> {
-        self.tls.module()
     }
 
     /// Returns caller-owned data associated with this ELF module.
@@ -286,12 +258,6 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
     #[inline]
     pub const fn segments(&self) -> &ElfSegments<R> {
         &self.segments
-    }
-
-    /// Returns the half-open range of runtime addresses covered by the ELF mapping.
-    #[inline]
-    pub fn mapped_range(&self) -> Range<VmAddr> {
-        self.segments.range()
     }
 
     /// Returns the `PT_GNU_EH_FRAME` header address, when present.
@@ -391,34 +357,38 @@ where
 
     #[inline]
     fn tls(&self) -> Option<&TlsModule> {
-        self.tls()
+        self.tls.module()
     }
 
     #[inline]
     fn state(&self) -> &ModuleState {
-        self.state()
+        &self.state
     }
 
     fn initialize(&self) -> Result<()> {
-        let initializer = self
-            .lifecycle
-            .get()
-            .expect("lifecycle must be installed before initialization")
-            .initializer();
-        let executor = self.domain.executor();
-        initializer.run(self.name(), &self.segments, |ctx, addr| {
-            executor.call_init(ctx, addr)
+        self.state.initialize(|| {
+            let initializer = self
+                .lifecycle
+                .get()
+                .expect("lifecycle must be installed before initialization")
+                .initializer();
+            let executor = self.domain.executor();
+            initializer.run(self.name(), &self.segments, |ctx, addr| {
+                executor.call_init(ctx, addr)
+            })
         })
     }
 
     fn finalize(&self) -> Result<()> {
-        let Some(lifecycle) = self.lifecycle.get() else {
-            return Ok(());
-        };
-        let finalizer = lifecycle.finalizer();
-        let executor = self.domain.executor();
-        finalizer.run(self.name(), &self.segments, |ctx, addr| {
-            executor.call_fini(ctx, addr)
+        self.state.finalize(|| {
+            let Some(lifecycle) = self.lifecycle.get() else {
+                return Ok(());
+            };
+            let finalizer = lifecycle.finalizer();
+            let executor = self.domain.executor();
+            finalizer.run(self.name(), &self.segments, |ctx, addr| {
+                executor.call_fini(ctx, addr)
+            })
         })
     }
 }
@@ -428,7 +398,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
 {
     /// Executes finalization functions when the component is dropped
     fn drop(&mut self) {
-        if let Err(err) = self.state.finalize(|| Module::finalize(self)) {
+        if let Err(err) = self.finalize() {
             logging::error!(
                 "finalization lifecycle failed for {}: {err}",
                 self.name().escape_ascii()

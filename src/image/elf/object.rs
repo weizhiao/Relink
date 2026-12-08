@@ -12,10 +12,7 @@ use crate::{
     Result,
     arch::NativeArch,
     elf::ElfSectionId,
-    image::{
-        CoreRuntime, ElfCore, ElfModule, ExportTable, LoadedCore, ModuleHandle, ModuleSearch,
-        ModuleState,
-    },
+    image::{CoreRuntime, ElfCore, ElfModule, ExportTable, LoadedCore, ModuleSearch, ModuleState},
     input::{ModulePath, ModuleSourceId},
     lazy::LazyBinder,
     memory::{HostRegion, RegionAccess},
@@ -131,7 +128,7 @@ where
     R: RegionAccess,
     Tls: TlsResolver<Arch>,
 {
-    type Output = LoadedObject<D, Arch, R, Tls>;
+    type Output = LoadedCore<D, Arch, R, Tls>;
     type Arch = Arch;
     type Tls = Tls;
 
@@ -148,81 +145,5 @@ where
         Binder: LazyBinder<Arch> + ?Sized,
     {
         self.relocate_impl(args)
-    }
-}
-
-/// A relocated object file.
-pub struct LoadedObject<
-    D: Send + Sync + 'static = (),
-    Arch: RelocationArch = NativeArch,
-    R: RegionAccess = HostRegion,
-    Tls: TlsResolver<Arch> = (),
-> {
-    pub(crate) inner: LoadedCore<D, Arch, R, Tls>,
-}
-
-impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>> Clone
-    for LoadedObject<D, Arch, R, Tls>
-{
-    #[inline]
-    fn clone(&self) -> Self {
-        Self {
-            inner: self.inner.clone(),
-        }
-    }
-}
-
-impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>> Debug
-    for LoadedObject<D, Arch, R, Tls>
-{
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("LoadedObject")
-            .field("inner", &self.inner)
-            .finish()
-    }
-}
-
-impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>> Deref
-    for LoadedObject<D, Arch, R, Tls>
-{
-    type Target = LoadedCore<D, Arch, R, Tls>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.inner
-    }
-}
-
-impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
-    From<LoadedObject<D, Arch, R, Tls>> for LoadedCore<D, Arch, R, Tls>
-{
-    #[inline]
-    fn from(object: LoadedObject<D, Arch, R, Tls>) -> Self {
-        object.inner
-    }
-}
-
-impl<
-    D: Send + Sync + 'static,
-    Arch: RelocationArch,
-    R: RegionAccess,
-    Tls: TlsResolver<Arch> + 'static,
-> From<LoadedObject<D, Arch, R, Tls>> for ModuleHandle<Arch>
-{
-    #[inline]
-    fn from(object: LoadedObject<D, Arch, R, Tls>) -> Self {
-        Self::new(object.inner)
-    }
-}
-
-impl<
-    D: Send + Sync + 'static,
-    Arch: RelocationArch,
-    R: RegionAccess,
-    Tls: TlsResolver<Arch> + 'static,
-> From<&LoadedObject<D, Arch, R, Tls>> for ModuleHandle<Arch>
-{
-    #[inline]
-    fn from(object: &LoadedObject<D, Arch, R, Tls>) -> Self {
-        Self::new(object.inner.clone())
     }
 }

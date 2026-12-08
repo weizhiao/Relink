@@ -1,7 +1,7 @@
 use crate::{
     Result,
     elf::{
-        ElfHeader, ElfLayout, ElfSectionId, ElfSectionType, ElfShdr, NativeElfLayout, SymbolEntry,
+        ElfHeader, ElfLayout, ElfSectionId, ElfSectionType, NativeElfLayout, SymbolEntry,
         SymbolTableView,
     },
     image::{ElfCore, SymbolMap},
@@ -15,7 +15,7 @@ use crate::{
     tls::TlsResolver,
 };
 use alloc::vec::Vec;
-use core::{ffi::CStr, ptr::NonNull};
+use core::ptr::NonNull;
 
 use super::lifecycle::LifecycleHandlers;
 
@@ -250,34 +250,10 @@ impl<'event, D: Send + Sync + 'static, L: ElfLayout> BeforeObjectLoadEvent<'even
         self.ehdr
     }
 
-    /// Returns the validated section headers.
+    /// Returns the validated object sections.
     #[inline]
-    pub fn sections(&self) -> &[ElfShdr<L>] {
-        self.sections.headers()
-    }
-
-    /// Returns one section header by index.
-    #[inline]
-    pub fn section(&self, id: ElfSectionId) -> &ElfShdr<L> {
-        self.sections.section(id)
-    }
-
-    /// Returns the raw section-name string table bytes.
-    #[inline]
-    pub fn section_name_table(&self) -> &[u8] {
-        self.sections.name_table()
-    }
-
-    /// Returns one validated section name as a NUL-terminated byte string.
-    #[inline]
-    pub fn section_name(&self, id: ElfSectionId) -> &CStr {
-        self.sections.section_name(id)
-    }
-
-    /// Finds the first section whose name equals `name`.
-    #[inline]
-    pub fn find_section(&self, name: &str) -> Option<ElfSectionId> {
-        self.sections.find_section(name)
+    pub const fn sections(&self) -> &'event ObjectSections<L> {
+        self.sections
     }
 
     /// Borrows one section's file-backed contents when the reader is backed by
@@ -323,7 +299,7 @@ impl<'event, D: Send + Sync + 'static, L: ElfLayout> BeforeObjectLoadEvent<'even
     }
 
     fn section_content_range(&self, id: ElfSectionId) -> Option<(usize, usize)> {
-        let shdr = self.section(id);
+        let shdr = self.sections.section(id);
         let len = shdr.sh_size();
         if len == 0 || shdr.section_type() == ElfSectionType::NOBITS {
             return None;

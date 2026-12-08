@@ -8,7 +8,7 @@ use super::{
 use crate::{
     LoaderRun, Result,
     entity::EntitySet,
-    image::{ModuleHandle, ModuleSearch, PathTokens, RawDynamic},
+    image::{Module, ModuleHandle, ModuleSearch, PathTokens, RawDynamic},
     input::ModuleSourceId,
     memory::RegionAccess,
     observer::LoadObserver,

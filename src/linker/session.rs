@@ -5,7 +5,7 @@ use super::{
 use crate::{
     LinkContextError, LinkerError, Result,
     entity::EntitySet,
-    image::{LoadedCore, ModuleHandle, ModuleInstanceId, ModuleScope, RawDynamic},
+    image::{LoadedCore, Module, ModuleHandle, ModuleInstanceId, ModuleScope, RawDynamic},
     input::ModuleSourceId,
     memory::RegionAccess,
     relocation::RelocationArch,

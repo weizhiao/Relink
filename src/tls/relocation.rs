@@ -2,6 +2,7 @@ use super::{TlsDescRequest, TlsModule};
 use crate::{
     ByteRepr, RelocReason, Result,
     elf::{ElfLayout, ElfRelEntry, ElfRelType, ElfWord},
+    image::Module,
     memory::{ImageMemory, ImageMemoryExt, RegionAccess, VmAddr},
     observer::RelocationObserver,
     relocation::{BindingEffect, RelocHelper, RelocationArch},

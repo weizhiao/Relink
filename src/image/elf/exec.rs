@@ -13,7 +13,7 @@ use crate::{
     sync::Arc,
     tls::{ImageTlsState, TlsModule, TlsRequest, TlsResolver},
 };
-use alloc::vec::Vec;
+use alloc::boxed::Box;
 use core::fmt::Debug;
 
 /// A mapped static executable.
@@ -88,9 +88,9 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         &self.inner.user_data
     }
 
-    /// Returns program headers when they were retained by the loader.
-    pub fn phdrs(&self) -> Option<&[ElfPhdr<Arch::Layout>]> {
-        self.inner.phdrs.as_deref()
+    /// Returns the executable’s program headers.
+    pub fn phdrs(&self) -> &[ElfPhdr<Arch::Layout>] {
+        &self.inner.phdrs
     }
 
     /// Returns the runtime base address.
@@ -128,7 +128,7 @@ struct StaticExecInner<
     segments: ElfSegments<R>,
 
     /// Program headers
-    phdrs: Option<Vec<ElfPhdr<Arch::Layout>>>,
+    phdrs: Box<[ElfPhdr<Arch::Layout>]>,
 }
 
 impl<D, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>> Drop
@@ -173,11 +173,7 @@ where
             interp: self.interp,
             user_data: self.user_data,
             segments: self.segments,
-            phdrs: if phdrs.is_empty() {
-                None
-            } else {
-                Some(phdrs.to_vec())
-            },
+            phdrs: phdrs.into(),
         };
         let inner = Arc::new(inner);
 

@@ -5,8 +5,8 @@ use crate::{
         ElfSymbol, ElfSymbolType, ElfWord, Lifecycle,
     },
     image::{
-        ElfCore, GlobalScope, LoadedCore, LoadedObject, RawObject, SymbolLookup, SymbolMap,
-        SymbolName, SyntheticSymbol,
+        ElfCore, GlobalScope, LoadedCore, Module, RawObject, SymbolLookup, SymbolMap, SymbolName,
+        SyntheticSymbol,
     },
     lazy::LazyBinder,
     logging,
@@ -31,7 +31,7 @@ where
     pub(crate) fn relocate_impl<Obs, Binder>(
         self,
         args: RelocateArgs<'_, Arch, Obs, Binder>,
-    ) -> Result<LoadedObject<D, Arch, R, Tls>>
+    ) -> Result<LoadedCore<D, Arch, R, Tls>>
     where
         Obs: RelocationObserver<Arch> + ?Sized,
         Binder: LazyBinder<Arch> + ?Sized,
@@ -153,16 +153,15 @@ where
 
         if run_init {
             logging::trace!("[{}] Executing init functions", core.name().escape_ascii());
-            core.initialize()?;
+            source.initialize()?;
         }
 
         logging::info!("Relocation completed for {}", core.name().escape_ascii());
 
         bindings.install(core.state());
-        let inner = unsafe {
+        Ok(unsafe {
             LoadedCore::from_relocated(core, scope, global.as_ref(), symbols, lookup_order)
-        };
-        Ok(LoadedObject { inner })
+        })
     }
 
     fn simplify_symbols<Obs>(

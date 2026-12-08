@@ -235,13 +235,14 @@ fn native_constructor_args() -> Result<()> {
         .with_resolver(SearchPathResolver::new())
         .run()
         .load(&mut context, path)?;
-    let observe = unsafe {
-        context
-            .module(loaded.root())?
-            .get::<unsafe extern "C" fn(*mut i32) -> i32>("observe")
-    }?
-    .unwrap();
+    let module = context.module(loaded.root())?;
+    module.initialize()?;
+    let observe =
+        unsafe { module.get::<unsafe extern "C" fn(*mut i32) -> i32>("observe") }?.unwrap();
     assert_eq!(unsafe { observe(&mut finalized) }, 3);
+    module.finalize()?;
+    assert_eq!(finalized, 213);
+    module.finalize()?;
     drop(loaded.release(&mut context)?);
     assert_eq!(finalized, 213);
     assert_eq!(CALLS.load(Ordering::Relaxed), 2);

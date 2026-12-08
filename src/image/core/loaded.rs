@@ -5,7 +5,6 @@ use crate::{
     elf::ElfSymbol,
     image::{
         ExportTable, GlobalScope, LocalScope, Module, ModuleHandle, ModuleSearch, ModuleState,
-        SymbolLookup, module::lookup_symbol,
     },
     memory::{HostRegion, ImageMemory, RegionAccess, VmAddr},
     relocation::{LookupOrder, RelocationArch, SymbolRegistry},
@@ -88,15 +87,6 @@ impl<
     Tls: TlsResolver<Arch> + 'static,
 > LoadedCore<D, Arch, R, Tls>
 {
-    /// Runs this module's initialization lifecycle at most once.
-    ///
-    /// This inherent method intentionally shadows the raw [`Module::initialize`]
-    /// hook implemented by `LoadedCore` for dynamic dispatch.
-    #[inline]
-    pub fn initialize(&self) -> Result<()> {
-        self.core.initialize()
-    }
-
     /// Wraps an [`ElfCore`] into a [`LoadedCore`].
     ///
     /// # Safety
@@ -165,8 +155,7 @@ impl<
         &'lib self,
         name: impl AsRef<[u8]>,
     ) -> Result<Option<Symbol<'lib, T>>> {
-        let addr = lookup_symbol(self, &mut SymbolLookup::new(name.as_ref()))?;
-        Ok(addr.map(|addr| unsafe { Symbol::from_raw(addr.as_mut_ptr()) }))
+        unsafe { <dyn Module<Arch>>::get(self, name) }
     }
 
     /// Looks up a versioned symbol, using the domain's executor for IFUNCs.
@@ -204,11 +193,7 @@ impl<
         name: impl AsRef<[u8]>,
         version: impl AsRef<[u8]>,
     ) -> Result<Option<Symbol<'lib, T>>> {
-        let addr = lookup_symbol(
-            self,
-            &mut SymbolLookup::with_version(name.as_ref(), version.as_ref()),
-        )?;
-        Ok(addr.map(|addr| unsafe { Symbol::from_raw(addr.as_mut_ptr()) }))
+        unsafe { <dyn Module<Arch>>::get_version(self, name, version) }
     }
 
     /// Creates a [`LoadedCore`] from an [`ElfCore`] and its retained relocation lookup scope.
@@ -283,16 +268,16 @@ where
 
     #[inline]
     fn state(&self) -> &ModuleState {
-        Module::state(&*self.core)
+        self.core.state()
     }
 
     #[inline]
     fn initialize(&self) -> Result<()> {
-        Module::initialize(&*self.core)
+        self.core.initialize()
     }
 
     #[inline]
     fn finalize(&self) -> Result<()> {
-        Module::finalize(&*self.core)
+        self.core.finalize()
     }
 }
