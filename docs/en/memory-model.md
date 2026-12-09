@@ -1,12 +1,12 @@
 # Relink Memory Model
 
 The [`memory` module](../../src/memory/mod.rs) provides access to mapped memory.
-The [`Mmap` trait](../../src/os/traits.rs) creates mappings, populates them, and sets page permissions.
-`RegionAccess` provides byte access within a mapping.
+The [`Mmap` trait](../../src/os/traits.rs) creates and populates mappings.
+`RegionAccess` provides byte access and changes page permissions.
 
 ```text
-Mmap                  creates, populates, and protects a mapping
-  → MappedRegion      shares the region and its mapping backend
+Mmap                  creates and populates a mapping
+  → Mmap::Region      provides byte access and protection for the mapping
     → ElfSegments     translates image addresses and checks the mapped range
       → ImageMemory   exposes address-based access to the rest of the loader
 ```
@@ -43,25 +43,20 @@ Unchecked methods require the caller to validate the range. Borrowing also requi
 keeping the mapping alive and preventing mutation while the slice is in use.
 Backend errors do not replace these safety requirements.
 
-`MappedRegion::new(region, Some(mapper.into()))` keeps both values alive until
-the last clone is dropped. Pass `None` when the owner manages page permissions.
-Byte access uses offsets from the start of the region. After relocation,
-the image calls the retained mapper's `mprotect` with the target virtual address to
-apply RELRO. The loader can be dropped as soon as mapping finishes.
+Both `Mmap::create_space` and `Mmap::alias_space` return the backend's
+`Mmap::Region`. The image keeps this region alive after the loader is dropped.
+Byte access uses offsets from the region start. To apply RELRO after relocation,
+the image calls `RegionAccess::mprotect` with a target virtual address.
 
-`HostRegion` implements access to memory in the current process:
-
-- `MappedRegion::local` owns a mapping and releases the original allocation through
-  the backend's `munmap` when the last handle is dropped.
-- `MappedRegion::local_alias` borrows a mapping. Its owner must keep the mapping
-  alive and coordinate access and protection changes with all aliases.
-- `MappedRegion::local_alias_no_unmap` borrows memory without a mapping-control backend.
+`HostRegion::owned` releases the original allocation on drop.
+`HostRegion::borrowed` leaves release to the owner, who must keep the mapping
+alive and coordinate access and permission changes with all aliases. Both
+constructors accept a protection function for mappings with mutable permissions.
 
 `AllocMmap` allocates at base page alignment. To satisfy a larger image alignment,
 it reserves an extra `align - page_size` bytes and places the image at the
-requested offset modulo `align`. It clears only the visible image. The last
-handle passes the original address and total length to `AllocMmap::munmap`,
-which uses the fixed page alignment to reconstruct the allocator layout.
+requested offset modulo `align`. It clears only the visible image. On drop, the
+region frees the original allocation using its full size and base page alignment.
 
 `MappedView<T>` is an internal typed view of borrowed bytes. Its stored `'static`
 slice does not own the mapping: the enclosing image must retain the memory and
@@ -72,7 +67,7 @@ require `RegionAccess::borrow_bytes` for the requested range.
 
 ## Image Address Translation
 
-The loader uses `ElfSegments` internally for one contiguous span backed by a `MappedRegion`.
+The loader uses `ElfSegments` internally for one contiguous span backed by the mapper’s region.
 Use `image.memory().visit_ranges(...)` to enumerate mapped ranges. Each
 `Range<VmAddr>` runs from the first mapped address up to the exclusive end. Individual `PT_LOAD`
 segments within that span can have different page protections.
@@ -90,7 +85,7 @@ The `Mmap` backend creates and populates virtual address space. The loading flow
 
 ```text
 1. create_space(layout, prot, init)
-   Create one owning MappedRegion with a SpaceLayout and SpaceInit::Reserve, Zeroed, or File.
+   Create a region with a SpaceLayout and SpaceInit::Reserve, Zeroed, or File.
 
 2. map_file_at(...)
    If input comes from a file and can be mapped directly, map file pages into a subrange of the space.
@@ -128,7 +123,7 @@ upper layers do semantic and range checks
 lower layers perform the actual access
 ```
 
-For example, `ElfSegments` first checks that an address belongs to the current ELF image. Only after that does it call unchecked access methods on `MappedRegion`.
+For example, `ElfSegments` first checks that an address belongs to the current ELF image. Only after that does it call unchecked access methods on `RegionAccess`.
 
 ## Adding A Custom Backend
 
@@ -142,7 +137,7 @@ The important guarantees are:
 - `create_space(..., SpaceInit::Zeroed)` initializes the entire range to zero and applies the requested `prot`. The copy path requests writable, host-accessible memory.
 - `create_space(..., SpaceInit::Reserve)` may reserve address space first, then let `map_file_at` / `map_zero_at` populate subranges before access.
 - `create_space(..., SpaceInit::File { fd, offset })` creates a private file mapping with the requested `prot`. A backend that cannot perform this initialization must return `MmapError::FileMappingUnsupported` without side effects. The loader can then use `Reserve` and populate segments with `map_file_at`; support for this operation is independent of support for whole-space file initialization. Other mapping errors propagate without fallback.
-- `munmap` only frees memory owned through `local`.
+- A region releases its owned storage on drop. An alias leaves the original mapping alive.
 - `map_file_at` and `map_zero_at` do not return regions; they populate an existing space.
 
 The second is implementing `RegionAccess`. This fits more specialized environments, such as guest VM memory, kernel memory objects, or backends that cannot expose a direct host pointer.

@@ -1,12 +1,13 @@
 use core::{mem::size_of, ops::Range, ptr::NonNull};
 
-use crate::{ByteRepr, Result};
+use crate::{ByteRepr, Result, os::ProtFlags};
 
 use super::VmAddr;
 
 /// Memory access backend for a mapped VM range.
 ///
-/// The region's base address and length remain fixed for its lifetime.
+/// The region releases any storage it owns on drop.
+/// Its base address and length remain fixed for its lifetime.
 /// The loader reads mapped bytes through [`Self::borrow_bytes`] and applies
 /// relocation writes through [`Self::write_bytes`].
 /// Reading requires initialized, readable bytes without concurrent writes.
@@ -24,6 +25,14 @@ pub trait RegionAccess: Send + Sync + 'static {
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    /// Applies page permissions to a range starting at the target VM address.
+    /// Backends with fixed permissions may leave them unchanged.
+    ///
+    /// # Safety
+    /// `addr` must be page-aligned and the page-rounded range must lie within
+    /// this region. All users of the affected pages must permit the change.
+    unsafe fn mprotect(&self, addr: VmAddr, len: usize, prot: ProtFlags) -> Result<()>;
 
     /// Writes bytes without checking bounds.
     ///

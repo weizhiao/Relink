@@ -1,7 +1,7 @@
 use crate::{
     MmapError, Result,
     input::Path,
-    memory::{HostRegion, MappedRegion, VmAddr, VmOffset},
+    memory::{HostRegion, VmAddr, VmOffset},
     os::{MadviseAdvice, MapFlags, Mmap, PageSize, ProtFlags, SpaceInit, SpaceLayout},
     sync::OnceCell,
 };
@@ -50,13 +50,13 @@ impl Mmap for DefaultMmap {
         layout: SpaceLayout,
         prot: ProtFlags,
         init: SpaceInit,
-    ) -> Result<MappedRegion<Self::Region>> {
+    ) -> Result<Self::Region> {
         unsafe { create_space(self, layout, prot, init) }
     }
 
-    unsafe fn alias_space(&self, addr: VmAddr, len: usize) -> Result<MappedRegion<Self::Region>> {
+    unsafe fn alias_space(&self, addr: VmAddr, len: usize) -> Result<Self::Region> {
         // SAFETY: the caller guarantees the existing mapping remains valid.
-        Ok(unsafe { MappedRegion::local_alias(addr.as_mut_ptr(), len, *self) })
+        Ok(unsafe { HostRegion::borrowed(addr.as_mut_ptr(), len, Some(backend::protect)) })
     }
 
     unsafe fn map_file_at(
@@ -85,16 +85,8 @@ impl Mmap for DefaultMmap {
             .map_err(|code| MmapError::MmapAnonymousFailed { code }.into())
     }
 
-    unsafe fn munmap(&self, addr: VmAddr, len: usize) -> Result<()> {
-        unsafe { backend::unmap(addr, len) }
-    }
-
     unsafe fn madvise(&self, addr: VmAddr, len: usize, behavior: MadviseAdvice) -> Result<()> {
         unsafe { backend::advise(addr, len, behavior) }
-    }
-
-    unsafe fn mprotect(&self, addr: VmAddr, len: usize, prot: ProtFlags) -> Result<()> {
-        unsafe { backend::protect(addr, len, prot) }
     }
 }
 
@@ -122,7 +114,7 @@ unsafe fn create_space(
     layout: SpaceLayout,
     prot: ProtFlags,
     init: SpaceInit,
-) -> Result<MappedRegion<HostRegion>> {
+) -> Result<HostRegion> {
     let (flags, fd, offset) = match init {
         SpaceInit::Reserve | SpaceInit::Zeroed => {
             (MapFlags::MAP_PRIVATE | MapFlags::MAP_ANONYMOUS, -1, 0)
@@ -146,15 +138,7 @@ unsafe fn create_space(
             SpaceInit::Reserve | SpaceInit::Zeroed => MmapError::MmapAnonymousFailed { code },
         })?;
         // SAFETY: the successful mapping transfers ownership of this range.
-        return Ok(unsafe {
-            MappedRegion::local(
-                start.as_mut_ptr(),
-                layout.len,
-                start.as_mut_ptr(),
-                layout.len,
-                *mapper,
-            )
-        });
+        return Ok(unsafe { owned_region(start, layout.len) });
     }
 
     let reserved_len = layout.reservation_len(page_size)?;
@@ -192,37 +176,41 @@ unsafe fn create_space(
             }
             SpaceInit::Zeroed if prot.bits() != ProtFlags::PROT_NONE.bits() => {
                 // The anonymous reservation already supplies zero pages.
-                unsafe { mapper.mprotect(start, layout.len, prot) }?;
+                unsafe { backend::protect(start, layout.len, prot) }?;
             }
             SpaceInit::Reserve | SpaceInit::Zeroed => {}
         }
 
         // If trimming the prefix fails, cleanup must exclude the released suffix.
         if suffix != 0 {
-            unsafe { mapper.munmap(end, suffix) }?;
+            unsafe { backend::unmap(end, suffix) }?;
             owned_len -= suffix;
         }
         if prefix != 0 {
-            unsafe { mapper.munmap(owned_start, prefix) }?;
+            unsafe { backend::unmap(owned_start, prefix) }?;
         }
         Ok(start)
     })();
     match result {
         Ok(start) => {
             // SAFETY: only the selected page-rounded range remains owned.
-            Ok(unsafe {
-                MappedRegion::local(
-                    start.as_mut_ptr(),
-                    layout.len,
-                    start.as_mut_ptr(),
-                    layout.len,
-                    *mapper,
-                )
-            })
+            Ok(unsafe { owned_region(start, layout.len) })
         }
         Err(error) => {
-            let _ = unsafe { mapper.munmap(owned_start, owned_len) };
+            let _ = unsafe { backend::unmap(owned_start, owned_len) };
             Err(error)
         }
+    }
+}
+
+unsafe fn owned_region(start: VmAddr, len: usize) -> HostRegion {
+    unsafe {
+        HostRegion::owned(
+            start.as_mut_ptr(),
+            len,
+            Some(backend::protect),
+            (start, len),
+            backend::unmap,
+        )
     }
 }

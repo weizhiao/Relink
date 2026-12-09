@@ -1,6 +1,6 @@
 use crate::{
     MmapError, Result,
-    memory::{HostRegion, MappedRegion, VmAddr},
+    memory::{HostRegion, VmAddr},
     os::{MadviseAdvice, MapFlags, Mmap, ProtFlags, SpaceInit, SpaceLayout},
 };
 use alloc::alloc::{alloc, dealloc, handle_alloc_error};
@@ -15,7 +15,7 @@ use core::{alloc::Layout, ptr::NonNull, slice::from_raw_parts_mut};
 /// that storage is cleared for [`SpaceInit::Zeroed`]. Use `alias_space`
 /// to preserve the contents of an existing image.
 /// Owned storage is allocated at the backend's base page alignment. Larger
-/// image alignments use padding. The last handle releases the original allocation.
+/// image alignments use padding. The region releases the original allocation on drop.
 #[derive(Clone, Copy, Default)]
 pub struct AllocMmap;
 
@@ -40,7 +40,7 @@ impl Mmap for AllocMmap {
         layout: SpaceLayout,
         _prot: ProtFlags,
         init: SpaceInit,
-    ) -> Result<MappedRegion<Self::Region>> {
+    ) -> Result<Self::Region> {
         if matches!(init, SpaceInit::File { .. }) {
             return Err(crate::MmapError::FileMappingUnsupported.into());
         }
@@ -52,9 +52,7 @@ impl Mmap for AllocMmap {
                 unsafe { core::ptr::write_bytes(addr.as_mut_ptr::<u8>(), 0, layout.len) };
             }
             // SAFETY: create_space's caller provides valid caller-owned storage.
-            return Ok(unsafe {
-                MappedRegion::local_alias_no_unmap(addr.as_mut_ptr::<u8>().cast(), layout.len)
-            });
+            return Ok(unsafe { HostRegion::borrowed(addr.as_mut_ptr(), layout.len, None) });
         }
 
         let allocation_len = layout.reservation_len(self.page_size().bytes())?;
@@ -66,19 +64,19 @@ impl Mmap for AllocMmap {
         unsafe {
             let visible = base.add(prefix);
             visible.write_bytes(0, layout.len);
-            Ok(MappedRegion::local(
+            Ok(HostRegion::owned(
                 visible.cast(),
                 layout.len,
-                base.cast(),
-                allocation_len,
-                *self,
+                None,
+                (VmAddr::from_ptr(base), allocation_len),
+                release,
             ))
         }
     }
 
-    unsafe fn alias_space(&self, addr: VmAddr, len: usize) -> Result<MappedRegion<Self::Region>> {
+    unsafe fn alias_space(&self, addr: VmAddr, len: usize) -> Result<Self::Region> {
         // SAFETY: the caller guarantees the existing storage remains valid.
-        Ok(unsafe { MappedRegion::local_alias_no_unmap(addr.as_mut_ptr::<u8>().cast(), len) })
+        Ok(unsafe { HostRegion::borrowed(addr.as_mut_ptr(), len, None) })
     }
 
     unsafe fn map_zero_at(
@@ -92,22 +90,13 @@ impl Mmap for AllocMmap {
         Ok(())
     }
 
-    /// Releases the original global allocation, including its alignment padding.
-    ///
-    /// # Safety
-    /// `addr` and `len` must match the original allocation returned by the global
-    /// allocator for this backend. The caller must have exclusive ownership of it.
-    unsafe fn munmap(&self, addr: VmAddr, len: usize) -> Result<()> {
-        let allocation = self.allocation_layout(len)?;
-        unsafe { dealloc(addr.as_mut_ptr(), allocation) };
-        Ok(())
-    }
-
     unsafe fn madvise(&self, _addr: VmAddr, _len: usize, _behavior: MadviseAdvice) -> Result<()> {
         Ok(())
     }
+}
 
-    unsafe fn mprotect(&self, _addr: VmAddr, _len: usize, _prot: ProtFlags) -> Result<()> {
-        Ok(())
-    }
+unsafe fn release(addr: VmAddr, len: usize) -> Result<()> {
+    let layout = AllocMmap.allocation_layout(len)?;
+    unsafe { dealloc(addr.as_mut_ptr(), layout) };
+    Ok(())
 }

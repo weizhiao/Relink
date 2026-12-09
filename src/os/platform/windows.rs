@@ -1,7 +1,7 @@
 use crate::{
     IoError, MmapError, Result,
     input::{ModuleSourceId, Path},
-    memory::{HostRegion, MappedRegion, VmAddr},
+    memory::{HostRegion, VmAddr},
     os::{MadviseAdvice, MapFlags, Mmap, PageSize, ProtFlags, SpaceInit, SpaceLayout},
 };
 use alloc::vec::Vec;
@@ -195,7 +195,7 @@ impl Mmap for DefaultMmap {
         layout: SpaceLayout,
         prot: ProtFlags,
         init: SpaceInit,
-    ) -> Result<MappedRegion<Self::Region>> {
+    ) -> Result<Self::Region> {
         if matches!(init, SpaceInit::File { .. }) {
             return Err(MmapError::FileMappingUnsupported.into());
         }
@@ -258,12 +258,20 @@ impl Mmap for DefaultMmap {
         }
         // Padding stays reserved and inaccessible. Keep its ownership so later
         // placeholder splits and committed pages are released together.
-        Ok(unsafe { MappedRegion::local(visible, layout.len, ptr, allocation_len, *self) })
+        Ok(unsafe {
+            HostRegion::owned(
+                visible,
+                layout.len,
+                Some(protect),
+                (VmAddr::from_ptr(ptr), allocation_len),
+                unmap,
+            )
+        })
     }
 
-    unsafe fn alias_space(&self, addr: VmAddr, len: usize) -> Result<MappedRegion<Self::Region>> {
+    unsafe fn alias_space(&self, addr: VmAddr, len: usize) -> Result<Self::Region> {
         // SAFETY: the caller guarantees the existing mapping remains valid.
-        Ok(unsafe { MappedRegion::local_alias(addr.as_mut_ptr(), len, *self) })
+        Ok(unsafe { HostRegion::borrowed(addr.as_mut_ptr(), len, Some(protect)) })
     }
 
     unsafe fn map_file_at(
@@ -323,90 +331,87 @@ impl Mmap for DefaultMmap {
         Ok(())
     }
 
-    unsafe fn munmap(&self, addr: VmAddr, len: usize) -> Result<()> {
-        let page_size = self.page_size().bytes();
-        let end = addr
-            .get()
-            .checked_add(len)
-            .and_then(|end| end.checked_add(page_size - 1))
-            .map(|end| end & !(page_size - 1))
-            .ok_or(MmapError::InvalidMappedRegionRange)?;
-        let mut cursor = addr.get();
-        let mut first_error = None;
-        while cursor < end {
-            let info = query_memory(cursor)?;
-            if info.AllocationBase as usize != cursor
-                || !matches!(info.Type, MEM_MAPPED | MEM_PRIVATE)
+    unsafe fn madvise(&self, _addr: VmAddr, _len: usize, _behavior: MadviseAdvice) -> Result<()> {
+        Ok(())
+    }
+}
+
+unsafe fn unmap(addr: VmAddr, len: usize) -> Result<()> {
+    let page_size = DefaultMmap.page_size().bytes();
+    let end = addr
+        .get()
+        .checked_add(len)
+        .and_then(|end| end.checked_add(page_size - 1))
+        .map(|end| end & !(page_size - 1))
+        .ok_or(MmapError::InvalidMappedRegionRange)?;
+    let mut cursor = addr.get();
+    let mut first_error = None;
+    while cursor < end {
+        let info = query_memory(cursor)?;
+        if info.AllocationBase as usize != cursor || !matches!(info.Type, MEM_MAPPED | MEM_PRIVATE)
+        {
+            return Err(MmapError::InvalidMappedRegionRange.into());
+        }
+
+        // Protection changes can split VirtualQuery regions within one
+        // allocation. Find its full extent before releasing it once.
+        let mut next = region_end(&info)?;
+        while next < end {
+            let following = query_memory(next)?;
+            if following.AllocationBase != info.AllocationBase {
+                break;
+            }
+            next = region_end(&following)?;
+        }
+        if next > end {
+            return Err(MmapError::InvalidMappedRegionRange.into());
+        }
+
+        let error = if info.Type == MEM_MAPPED {
+            if unsafe {
+                Memory::UnmapViewOfFile(Memory::MEMORY_MAPPED_VIEW_ADDRESS { Value: cursor as _ })
+            } == 0
             {
-                return Err(MmapError::InvalidMappedRegionRange.into());
-            }
-
-            // Protection changes can split VirtualQuery regions within one
-            // allocation. Find its full extent before releasing it once.
-            let mut next = region_end(&info)?;
-            while next < end {
-                let following = query_memory(next)?;
-                if following.AllocationBase != info.AllocationBase {
-                    break;
-                }
-                next = region_end(&following)?;
-            }
-            if next > end {
-                return Err(MmapError::InvalidMappedRegionRange.into());
-            }
-
-            let error = if info.Type == MEM_MAPPED {
-                if unsafe {
-                    Memory::UnmapViewOfFile(Memory::MEMORY_MAPPED_VIEW_ADDRESS {
-                        Value: cursor as _,
-                    })
-                } == 0
-                {
-                    Some(MmapError::UnmapViewOfFile {
-                        code: unsafe { GetLastError() },
-                    })
-                } else {
-                    None
-                }
-            } else if unsafe { VirtualFree(cursor as _, 0, MEM_RELEASE) } == 0 {
-                Some(MmapError::VirtualFree {
+                Some(MmapError::UnmapViewOfFile {
                     code: unsafe { GetLastError() },
                 })
             } else {
                 None
-            };
-            // Keep cleaning up other allocations if one release fails.
-            if first_error.is_none() {
-                first_error = error;
             }
-            cursor = next;
+        } else if unsafe { VirtualFree(cursor as _, 0, MEM_RELEASE) } == 0 {
+            Some(MmapError::VirtualFree {
+                code: unsafe { GetLastError() },
+            })
+        } else {
+            None
+        };
+        // Keep cleaning up other allocations if one release fails.
+        if first_error.is_none() {
+            first_error = error;
         }
-        first_error.map_or(Ok(()), |error| Err(error.into()))
+        cursor = next;
     }
+    first_error.map_or(Ok(()), |error| Err(error.into()))
+}
 
-    unsafe fn madvise(&self, _addr: VmAddr, _len: usize, _behavior: MadviseAdvice) -> Result<()> {
-        Ok(())
+unsafe fn protect(addr: VmAddr, len: usize, prot: ProtFlags) -> Result<()> {
+    // Temporary writes to file-backed pages must retain copy-on-write semantics.
+    let is_file_mapping =
+        prot.contains(ProtFlags::PROT_WRITE) && query_memory(addr.get())?.Type == MEM_MAPPED;
+    let mut old = MaybeUninit::uninit();
+    if unsafe {
+        Memory::VirtualProtect(
+            addr.as_mut_ptr(),
+            len,
+            prot_win(prot, is_file_mapping),
+            old.as_mut_ptr(),
+        )
+    } == 0
+    {
+        let err_code = unsafe { GetLastError() };
+        return Err(MmapError::Mprotect { code: err_code }.into());
     }
-
-    unsafe fn mprotect(&self, addr: VmAddr, len: usize, prot: ProtFlags) -> Result<()> {
-        // Temporary writes to file-backed pages must retain copy-on-write semantics.
-        let is_file_mapping =
-            prot.contains(ProtFlags::PROT_WRITE) && query_memory(addr.get())?.Type == MEM_MAPPED;
-        let mut old = MaybeUninit::uninit();
-        if unsafe {
-            Memory::VirtualProtect(
-                addr.as_mut_ptr(),
-                len,
-                prot_win(prot, is_file_mapping),
-                old.as_mut_ptr(),
-            )
-        } == 0
-        {
-            let err_code = unsafe { GetLastError() };
-            return Err(MmapError::Mprotect { code: err_code }.into());
-        }
-        Ok(())
-    }
+    Ok(())
 }
 
 impl Drop for RawFile {

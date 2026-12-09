@@ -1,5 +1,5 @@
 use super::{MadviseAdvice, MapFlags, PageSize, ProtFlags};
-use crate::memory::{MappedRegion, RegionAccess, VmAddr};
+use crate::memory::{RegionAccess, VmAddr};
 #[cfg(not(target_has_atomic = "ptr"))]
 use crate::sync::Arc;
 use crate::{MmapError, Result};
@@ -63,7 +63,7 @@ pub enum SpaceInit {
 
 /// Creates and manages memory mappings for loaded images.
 ///
-/// [`Self::create_space`] returns an owned mapping. File and zero-page operations
+/// [`Self::create_space`] returns a region that manages the mapping’s lifetime. File and zero-page operations
 /// fill subranges without taking ownership. Implementations must support
 /// concurrent calls and report mapping failures.
 ///
@@ -96,7 +96,7 @@ pub trait Mmap: Send + Sync + 'static {
         None
     }
 
-    /// Creates an owned address range with the requested size and alignment,
+    /// Creates an address range with the requested size and alignment,
     /// using `layout.addr` as the backend's placement hint or storage address.
     ///
     /// The returned region has `layout.len` bytes and its address is congruent to
@@ -132,14 +132,14 @@ pub trait Mmap: Send + Sync + 'static {
         layout: SpaceLayout,
         prot: ProtFlags,
         init: SpaceInit,
-    ) -> Result<MappedRegion<Self::Region>>;
+    ) -> Result<Self::Region>;
 
     /// Borrows an existing mapping without changing its contents or unmapping it on drop.
     /// The view should support protection changes when the backend allows them.
     ///
     /// # Safety
     /// `addr..addr + len` must remain mapped for the returned region's lifetime.
-    unsafe fn alias_space(&self, addr: VmAddr, len: usize) -> Result<MappedRegion<Self::Region>>;
+    unsafe fn alias_space(&self, addr: VmAddr, len: usize) -> Result<Self::Region>;
 
     /// Maps file contents into a subrange of an owned mapping created by this backend.
     /// The backend must prepare the subrange, splitting reservations if needed.
@@ -178,19 +178,6 @@ pub trait Mmap: Send + Sync + 'static {
         flags: MapFlags,
     ) -> Result<()>;
 
-    /// Releases an owned mapping created by this backend.
-    ///
-    /// A region that owns its storage directly can release it on drop instead.
-    /// Such a backend may reject this operation when the address and length do
-    /// not provide enough information to release that storage.
-    ///
-    /// # Safety
-    /// `addr` must be page-aligned, and `addr` and `len` must describe an owned
-    /// range that this backend supports releasing independently. Unless the
-    /// backend supports partial unmapping, they must match the original mapping.
-    /// No code may access the released range after it is unmapped.
-    unsafe fn munmap(&self, addr: VmAddr, len: usize) -> Result<()>;
-
     /// Applies memory-usage advice to a mapped range.
     /// Unsupported advice may return an error.
     ///
@@ -198,16 +185,6 @@ pub trait Mmap: Send + Sync + 'static {
     /// `addr` must be page-aligned. The caller must account for the effects of
     /// `behavior`, including advice that discards or frees memory contents.
     unsafe fn madvise(&self, addr: VmAddr, len: usize, behavior: MadviseAdvice) -> Result<()>;
-
-    /// Changes access permissions for `len` bytes, rounded up to a page boundary.
-    /// A [`MappedRegion`] retains its backend to apply RELRO after relocation,
-    /// even after the loader is dropped. `addr` is in the target address space.
-    ///
-    /// # Safety
-    /// `addr` must be page-aligned and identify a valid mapping. Ensure all users
-    /// of the range permit the change; no code may execute there when execute
-    /// permission is removed.
-    unsafe fn mprotect(&self, addr: VmAddr, len: usize, prot: ProtFlags) -> Result<()>;
 }
 
 impl<M> Mmap for Arc<M>
@@ -232,12 +209,12 @@ where
         layout: SpaceLayout,
         prot: ProtFlags,
         init: SpaceInit,
-    ) -> Result<MappedRegion<Self::Region>> {
+    ) -> Result<Self::Region> {
         unsafe { (**self).create_space(layout, prot, init) }
     }
 
     #[inline]
-    unsafe fn alias_space(&self, addr: VmAddr, len: usize) -> Result<MappedRegion<Self::Region>> {
+    unsafe fn alias_space(&self, addr: VmAddr, len: usize) -> Result<Self::Region> {
         unsafe { (**self).alias_space(addr, len) }
     }
 
@@ -266,17 +243,7 @@ where
     }
 
     #[inline]
-    unsafe fn munmap(&self, addr: VmAddr, len: usize) -> Result<()> {
-        unsafe { (**self).munmap(addr, len) }
-    }
-
-    #[inline]
     unsafe fn madvise(&self, addr: VmAddr, len: usize, behavior: MadviseAdvice) -> Result<()> {
         unsafe { (**self).madvise(addr, len, behavior) }
-    }
-
-    #[inline]
-    unsafe fn mprotect(&self, addr: VmAddr, len: usize, prot: ProtFlags) -> Result<()> {
-        unsafe { (**self).mprotect(addr, len, prot) }
     }
 }

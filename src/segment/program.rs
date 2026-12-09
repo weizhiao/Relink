@@ -2,7 +2,7 @@ use crate::{
     Error, MmapError, ParsePhdrError, Result,
     elf::{ElfLayout, ElfPhdr, ElfProgramFlags, ElfProgramType},
     input::{ElfReader, FileBacking, check_read_range},
-    memory::{VmAddr, VmOffset, rounddown, roundup},
+    memory::{RegionAccess, VmAddr, VmOffset, rounddown, roundup},
     os::{Mmap, ProtFlags, SpaceInit, SpaceLayout, ThpPolicy},
     segment::{ElfSegment, ElfSegments, SegmentContent, populate_segments, protect_segments},
 };

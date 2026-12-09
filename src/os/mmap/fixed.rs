@@ -2,7 +2,7 @@ use core::ptr::{NonNull, copy_nonoverlapping, write_bytes};
 
 use crate::{
     MmapError, Result,
-    memory::{MappedRegion, RegionAccess, VmAddr},
+    memory::{RegionAccess, VmAddr},
     os::{MadviseAdvice, MapFlags, Mmap, ProtFlags, SpaceInit, SpaceLayout},
 };
 
@@ -82,6 +82,10 @@ impl RegionAccess for FixedRegion {
         self.len
     }
 
+    unsafe fn mprotect(&self, _addr: VmAddr, _len: usize, _prot: ProtFlags) -> Result<()> {
+        Ok(())
+    }
+
     unsafe fn write_bytes(&self, offset: usize, src: &[u8]) -> Result<()> {
         unsafe { copy_nonoverlapping(src.as_ptr(), self.data_ptr(offset), src.len()) };
         Ok(())
@@ -113,7 +117,7 @@ impl Mmap for FixedMmap {
         layout: SpaceLayout,
         _prot: ProtFlags,
         init: SpaceInit,
-    ) -> Result<MappedRegion<Self::Region>> {
+    ) -> Result<Self::Region> {
         if matches!(init, SpaceInit::File { .. }) {
             return Err(MmapError::FileMappingUnsupported.into());
         }
@@ -123,11 +127,11 @@ impl Mmap for FixedMmap {
         }
         let region = self.region(addr, layout.len)?;
         unsafe { write_bytes(region.host.as_mut_ptr::<u8>(), 0, layout.len) };
-        Ok(MappedRegion::new(region, None))
+        Ok(region)
     }
 
-    unsafe fn alias_space(&self, addr: VmAddr, len: usize) -> Result<MappedRegion<Self::Region>> {
-        Ok(MappedRegion::new(self.region(addr, len)?, None))
+    unsafe fn alias_space(&self, addr: VmAddr, len: usize) -> Result<Self::Region> {
+        self.region(addr, len)
     }
 
     unsafe fn map_zero_at(
@@ -142,15 +146,7 @@ impl Mmap for FixedMmap {
         Ok(())
     }
 
-    unsafe fn munmap(&self, _addr: VmAddr, _len: usize) -> Result<()> {
-        Ok(())
-    }
-
     unsafe fn madvise(&self, _addr: VmAddr, _len: usize, _behavior: MadviseAdvice) -> Result<()> {
-        Ok(())
-    }
-
-    unsafe fn mprotect(&self, _addr: VmAddr, _len: usize, _prot: ProtFlags) -> Result<()> {
         Ok(())
     }
 }

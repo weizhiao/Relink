@@ -1,12 +1,12 @@
 # Relink 内存模型
 
 [`memory` 模块](../../src/memory/mod.rs) 提供已映射内存的访问接口。
-[`Mmap` trait](../../src/os/traits.rs) 负责创建映射、填充映射和设置页面权限。
-`RegionAccess` 提供映射内的字节访问。
+[`Mmap` trait](../../src/os/traits.rs) 负责创建和填充映射。
+`RegionAccess` 提供映射内的字节访问和页面权限变更。
 
 ```text
-Mmap                  创建映射、填充映射和设置页面权限
-  → MappedRegion      共享区域及其映射后端
+Mmap                  创建和填充映射
+  → Mmap::Region      提供字节访问和页面权限变更
     → ElfSegments     转换镜像地址，检查映射范围
       → ImageMemory   向加载器提供基于地址的访问接口
 ```
@@ -38,20 +38,15 @@ assert_eq!(addr.get(), 0x401000);
 借用切片时还必须保持映射有效，并防止同一范围在借用期间被修改。
 后端返回错误的能力不能替代这些安全要求。
 
-`MappedRegion::new(region, Some(mapper.into()))` 持有区域和映射后端，直到最后一个句柄释放。
-页面权限由原所有者管理时，传入 `None`。
-字节访问使用相对区域起点的偏移。映射完成后就可以释放 `Loader`。镜像在重定位完成后，
-仍能用目标虚拟地址调用这个后端的 `mprotect`，将 RELRO 页设为只读。
+`Mmap::create_space` 和 `Mmap::alias_space` 都直接返回后端的 `Mmap::Region`。
+镜像持有这个区域，映射完成后即可释放 `Loader`。字节访问使用相对区域起点的偏移。
+重定位完成后，镜像以目标虚拟地址调用 `RegionAccess::mprotect`，将 RELRO 页设为只读。
 
-`HostRegion` 用于访问当前进程中的内存：
-
-- `MappedRegion::local` 持有映射，最后一个句柄释放时通过后端的 `munmap` 释放原始分配范围。
-- `MappedRegion::local_alias` 借用映射。所有者必须保证映射仍然有效，并与所有别名协调访问和权限变更。
-- `MappedRegion::local_alias_no_unmap` 借用内存，但不附带控制映射的后端。
+`HostRegion::owned` 在析构时释放原始分配。`HostRegion::borrowed` 由原所有者负责释放，
+所有者须保证映射在借用期间有效，并与别名协调访问和权限变更。两种构造方式都可以传入页面权限变更函数。
 
 `AllocMmap` 按基础页对齐分配内存。镜像要求更高对齐时，多申请 `align - page_size`
-字节，在块内选择满足偏移要求的起点，只清零镜像可见范围。最后一个句柄将原始地址和
-分配总长度传给 `AllocMmap::munmap`，后端用固定的页对齐重建分配布局并释放内存。
+字节，在块内选择满足偏移要求的起点，只清零镜像可见范围。区域析构时按原始地址、分配总长度和基础页对齐释放内存。
 
 `MappedView<T>` 是内部使用的类型化借用视图。保存的 `'static` 切片不拥有映射；
 持有视图的镜像仍须维持内存生命周期并遵守借用约束。构造视图前需要检查长度和对齐。
@@ -60,13 +55,13 @@ assert_eq!(addr.get(), 0x401000);
 
 ## 镜像地址转换
 
-加载器内部用 `ElfSegments` 表示由一个 `MappedRegion` 支撑的连续地址区间。
+加载器内部用 `ElfSegments` 表示由后端区域支撑的连续地址区间。
 调用方通过 `image.memory().visit_ranges(...)` 枚举映射范围，每个 `Range<VmAddr>` 都包含起点，不含终点。
 区间内各个 `PT_LOAD` 段可以有不同的页权限。
 
 `ImageMemory` 提供基于地址的范围查询、字节访问和可选的宿主指针。
 `ImageMemoryExt` 提供类型化访问方法，使 `ImageMemory` 本身仍可作为 trait object 使用。
-映射起点和长度来自 `MappedRegion`，加载基址用于换算 ELF 偏移。
+映射起点和长度来自后端区域，加载基址用于换算 ELF 偏移。
 原始字节读写是 `unsafe` 操作，调用者须保证页面具有相应权限，并避免访问冲突。
 
 ## `Mmap` 后端和 memory 层怎么配合
@@ -75,7 +70,7 @@ assert_eq!(addr.get(), 0x401000);
 
 ```text
 1. create_space(layout, prot, init)
-   按 SpaceLayout 和 SpaceInit::Reserve、Zeroed 或 File 创建一整块拥有生命周期的 MappedRegion。
+   按 SpaceLayout 和 SpaceInit::Reserve、Zeroed 或 File 创建一个区域。
 
 2. map_file_at(...)
    如果输入来自文件，并且可以直接映射，就把文件页映射到 space 的子范围。
@@ -113,7 +108,7 @@ assert_eq!(addr.get(), 0x401000);
 底层只做具体访问操作
 ```
 
-例如 `ElfSegments` 会先判断地址是否属于当前 ELF 镜像；只有确认合法后，才调用 `MappedRegion` 上的 unchecked 读写方法。
+例如 `ElfSegments` 会先判断地址是否属于当前 ELF 镜像；只有确认合法后，才调用 `RegionAccess` 上的 unchecked 读写方法。
 
 ## 如果要接入自定义后端
 
@@ -127,7 +122,7 @@ assert_eq!(addr.get(), 0x401000);
 - `create_space(..., SpaceInit::Zeroed)` 将整个范围清零并应用指定的 `prot`；copy path 会请求可写、host-accessible 的空间。
 - `create_space(..., SpaceInit::Reserve)` 可以先保留地址空间，之后由 `map_file_at` / `map_zero_at` 填充，再访问内容。
 - `create_space(..., SpaceInit::File { fd, offset })` 按指定的 `prot` 建立私有文件映射。不支持这种初始化方式的后端必须在没有副作用的情况下返回 `MmapError::FileMappingUnsupported`，loader 才能回退到 `Reserve`，再通过 `map_file_at` 填充各段。逐段文件映射与整块文件初始化是独立的能力；其他映射错误直接向上传递，不进行回退。
-- `munmap` 只释放由 `local` 拥有的空间。
+- 区域在析构时释放自己拥有的存储。借用映射由原所有者释放。
 - `map_file_at` 和 `map_zero_at` 不需要返回 region，它们填的是已有 space。
 
 第二种是实现 `RegionAccess`。这适合更特殊的环境，比如 guest VM memory、内核内存对象，或者不能直接暴露 host pointer 的 backend。

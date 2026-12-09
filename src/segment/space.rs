@@ -1,6 +1,6 @@
 use crate::{
     ByteRepr, MmapError, Result,
-    memory::{ImageMemory, MappedRegion, MappedView, RegionAccess, VmAddr, VmOffset},
+    memory::{ImageMemory, MappedView, RegionAccess, VmAddr, VmOffset},
     os::ProtFlags,
 };
 use core::{
@@ -12,7 +12,7 @@ use core::{
 /// A contiguous ELF mapping at an offset relative to the image base.
 pub(crate) struct ElfSegments<R: RegionAccess> {
     base: VmAddr,
-    region: MappedRegion<R>,
+    region: R,
 }
 
 impl<R: RegionAccess> Display for ElfSegments<R> {
@@ -46,7 +46,7 @@ impl<R: RegionAccess> ElfSegments<R> {
     }
 
     /// Describes a contiguous mapped region and the load base used for ELF offsets.
-    pub(crate) fn new(region: MappedRegion<R>, base: VmAddr) -> Self {
+    pub(crate) fn new(region: R, base: VmAddr) -> Self {
         let start = region.addr();
         let len = region.len();
         assert!(
@@ -84,7 +84,14 @@ impl<R: RegionAccess> ElfSegments<R> {
         if !self.contains_range(addr, byte_len) {
             return Err(MmapError::InvalidMappedRegionRange.into());
         }
-        self.region.read_view(self.region_offset(addr), byte_len)
+        let bytes = if byte_len == 0 {
+            &[]
+        } else {
+            unsafe { self.region.borrow_bytes(self.region_offset(addr), byte_len) }
+                .ok_or(MmapError::HostPointerUnavailable)?
+        };
+        let slice = crate::try_cast_bytes(bytes).ok_or(MmapError::InvalidViewLayout)?;
+        Ok(MappedView::from_slice(slice))
     }
 
     /// Reads typed entries from `offset` to the end of its mapped range.
