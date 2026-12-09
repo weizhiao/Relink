@@ -1,11 +1,6 @@
 use crate::{
-    Result,
-    elf::{
-        ElfHeader, ElfLayout, ElfSectionId, ElfSectionType, NativeElfLayout, SymbolEntry,
-        SymbolTableView,
-    },
+    elf::{ElfLayout, ElfSectionId, NativeElfLayout, SymbolEntry, SymbolTableView},
     image::{ElfCore, SymbolMap},
-    input::{ElfReader, Path},
     memory::{HostRegion, ImageMemory, RegionAccess, VmAddr},
     object::{
         ObjectSections, ObjectSegmentView,
@@ -204,100 +199,5 @@ impl<
     #[inline]
     pub(crate) fn into_parts(self) -> (Option<SymbolMap<Arch::Layout>>, LifecycleHandlers) {
         (self.exports, self.lifecycle)
-    }
-}
-
-/// Event emitted after relocatable-object section headers are validated and
-/// before section contents are mapped.
-pub struct BeforeObjectLoadEvent<'event, D: Send + Sync + 'static, L: ElfLayout = NativeElfLayout> {
-    ehdr: &'event ElfHeader<L>,
-    sections: &'event ObjectSections<L>,
-    object: &'event dyn ElfReader,
-    user_data: &'event mut D,
-}
-
-impl<'event, D: Send + Sync + 'static, L: ElfLayout> BeforeObjectLoadEvent<'event, D, L> {
-    #[inline]
-    pub(crate) fn new(
-        ehdr: &'event ElfHeader<L>,
-        sections: &'event ObjectSections<L>,
-        object: &'event dyn ElfReader,
-        user_data: &'event mut D,
-    ) -> Self {
-        Self {
-            ehdr,
-            sections,
-            object,
-            user_data,
-        }
-    }
-
-    /// Returns the loader source path or caller-provided source identifier.
-    #[inline]
-    pub fn path(&self) -> &Path {
-        self.object.path()
-    }
-
-    /// Returns the parsed ELF header.
-    #[inline]
-    pub const fn ehdr(&self) -> &ElfHeader<L> {
-        self.ehdr
-    }
-
-    /// Returns the validated object sections.
-    #[inline]
-    pub const fn sections(&self) -> &'event ObjectSections<L> {
-        self.sections
-    }
-
-    /// Borrows one section's file-backed contents when the reader is backed by
-    /// memory.
-    ///
-    /// Returns `Ok(None)` when the reader cannot provide a borrowed view.
-    /// `SHT_NOBITS` and zero-sized sections return `Ok(Some(&[]))`.
-    pub fn borrow_section_bytes(&self, id: ElfSectionId) -> Result<Option<&[u8]>> {
-        let Some((offset, len)) = self.section_content_range(id) else {
-            return Ok(Some(&[]));
-        };
-        self.object.borrow_bytes(offset, len)
-    }
-
-    /// Returns one section's file-backed contents, borrowing from the reader
-    /// when possible and otherwise reusing `scratch`.
-    pub fn read_section_bytes<'a>(
-        &'a self,
-        id: ElfSectionId,
-        scratch: &'a mut Vec<u8>,
-    ) -> Result<&'a [u8]> {
-        let Some((offset, len)) = self.section_content_range(id) else {
-            return Ok(&[]);
-        };
-        if let Some(bytes) = self.object.borrow_bytes(offset, len)? {
-            return Ok(bytes);
-        }
-        scratch.resize(len, 0);
-        self.object.read(scratch, offset)?;
-        Ok(scratch)
-    }
-
-    /// Returns immutable user data for this object image.
-    #[inline]
-    pub const fn user_data(&self) -> &D {
-        self.user_data
-    }
-
-    /// Returns mutable user data for this object image.
-    #[inline]
-    pub fn user_data_mut(&mut self) -> &mut D {
-        self.user_data
-    }
-
-    fn section_content_range(&self, id: ElfSectionId) -> Option<(usize, usize)> {
-        let shdr = self.sections.section(id);
-        let len = shdr.sh_size();
-        if len == 0 || shdr.section_type() == ElfSectionType::NOBITS {
-            return None;
-        }
-        Some((shdr.sh_offset(), len))
     }
 }

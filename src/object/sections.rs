@@ -1,5 +1,6 @@
 use super::layout::SectionPlacement;
 use crate::elf::{ElfLayout, ElfSectionId, ElfSectionType, ElfShdr, NativeElfLayout};
+use crate::{Result, input::ElfReader};
 use alloc::{boxed::Box, vec::Vec};
 use core::ffi::CStr;
 
@@ -105,5 +106,48 @@ impl<L: ElfLayout> ObjectSections<L> {
             let id = ElfSectionId::new(index);
             (self.section_name(id).to_bytes() == name.as_bytes()).then_some(id)
         })
+    }
+
+    /// Borrows a section's file-backed contents from this object's reader.
+    ///
+    /// Returns `Ok(None)` when the reader cannot provide a borrowed view.
+    /// `SHT_NOBITS` and zero-sized sections return `Ok(Some(&[]))`.
+    pub fn borrow_section_bytes<'a>(
+        &self,
+        reader: &'a dyn ElfReader,
+        id: ElfSectionId,
+    ) -> Result<Option<&'a [u8]>> {
+        let Some((offset, len)) = self.section_content_range(id) else {
+            return Ok(Some(&[]));
+        };
+        reader.borrow_bytes(offset, len)
+    }
+
+    /// Reads a section's file-backed contents from this object's reader, borrowing
+    /// when possible and otherwise reusing `scratch`.
+    pub fn read_section_bytes<'a>(
+        &self,
+        reader: &'a dyn ElfReader,
+        id: ElfSectionId,
+        scratch: &'a mut Vec<u8>,
+    ) -> Result<&'a [u8]> {
+        let Some((offset, len)) = self.section_content_range(id) else {
+            return Ok(&[]);
+        };
+        if let Some(bytes) = reader.borrow_bytes(offset, len)? {
+            return Ok(bytes);
+        }
+        scratch.resize(len, 0);
+        reader.read(scratch, offset)?;
+        Ok(scratch)
+    }
+
+    fn section_content_range(&self, id: ElfSectionId) -> Option<(usize, usize)> {
+        let shdr = self.section(id);
+        let len = shdr.sh_size();
+        if len == 0 || shdr.section_type() == ElfSectionType::NOBITS {
+            return None;
+        }
+        Some((shdr.sh_offset(), len))
     }
 }

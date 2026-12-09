@@ -3,8 +3,8 @@ use elf_loader::{
     arch::NativeArch,
     memory::RegionAccess,
     observer::{
-        BeforeLoadEvent, DynamicRelocatedEvent, LinkerObserver, LoadObserver, RelocationObserver,
-        SymbolBindingEvent,
+        BeforeLoadEvent, DynamicRelocatedEvent, LinkerObserver, LoadHeaders, LoadObserver,
+        RelocationObserver, SymbolBindingEvent,
     },
     relocation::RelocationArch,
     tls::TlsResolver,
@@ -32,11 +32,15 @@ impl LoadObserver<UserData> for Observer {
     ) -> Result<()> {
         self.next_load_id += 1;
         event.user_data_mut().load_id = self.next_load_id;
+        let (count, table) = match event.headers() {
+            LoadHeaders::Program(phdrs) => (phdrs.len(), "program headers"),
+            #[cfg(feature = "object")]
+            LoadHeaders::Object(sections) => (sections.headers().len(), "sections"),
+        };
         println!(
-            "loading #{}: {} with {} program headers",
+            "loading #{}: {} with {count} {table}",
             self.next_load_id,
-            event.path(),
-            event.phdrs().len()
+            event.path()
         );
         Ok(())
     }

@@ -6,11 +6,10 @@ mod traits;
 pub use crate::relocation::HandleResult;
 pub use event::{
     AfterLoadEvent, BeforeLoadEvent, DynamicRelocatedEvent, LifecycleEvent, LifecycleHandlers,
-    LinkerRelocationEvent, RelocationEvent, SymbolBindingEvent,
+    LinkerRelocationEvent, LoadHeaders, RelocationEvent, SymbolBindingEvent,
 };
 #[cfg(feature = "object")]
 pub use event::{
-    BeforeObjectLoadEvent, ObjectRelocatedEvent, SectionGroup, SectionGroups, SectionLayoutEvent,
-    SectionLifetime,
+    ObjectRelocatedEvent, SectionGroup, SectionGroups, SectionLayoutEvent, SectionLifetime,
 };
 pub use traits::{LinkerObserver, LoadObserver, RelocationObserver};

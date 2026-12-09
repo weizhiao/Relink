@@ -1,47 +1,52 @@
-#[cfg(feature = "object")]
-use crate::image::RawObject;
 use crate::{
     arch::NativeArch,
-    elf::{ElfHeader, ElfLayout, ElfPhdr, ElfProgramType, NativeElfLayout},
+    elf::{ElfHeader, ElfLayout, ElfPhdr, NativeElfLayout, has_dynamic_phdr},
     image::{RawDynamic, StaticExec},
     input::{ElfReader, Path},
     memory::{HostRegion, RegionAccess},
     relocation::RelocationArch,
     tls::TlsResolver,
 };
+#[cfg(feature = "object")]
+use crate::{image::RawObject, object::ObjectSections};
 
-/// Event emitted after ELF program headers are available and before `PT_LOAD`
-/// segments are mapped.
+/// The headers used to map an ELF input.
+pub enum LoadHeaders<'a, L: ElfLayout = NativeElfLayout> {
+    /// Program headers for a shared object or executable.
+    Program(&'a [ElfPhdr<L>]),
+    /// Validated sections for a relocatable object.
+    #[cfg(feature = "object")]
+    Object(&'a ObjectSections<L>),
+}
+
+/// An ELF input with parsed headers, before its contents are mapped.
 pub struct BeforeLoadEvent<'a, D: Send + Sync + 'static, L: ElfLayout = NativeElfLayout> {
-    path: &'a Path,
     reader: &'a dyn ElfReader,
     ehdr: &'a ElfHeader<L>,
-    phdrs: &'a [ElfPhdr<L>],
+    headers: LoadHeaders<'a, L>,
     user_data: &'a mut D,
 }
 
 impl<'a, D: Send + Sync + 'static, L: ElfLayout> BeforeLoadEvent<'a, D, L> {
     #[inline]
     pub(crate) const fn new(
-        path: &'a Path,
         reader: &'a dyn ElfReader,
         ehdr: &'a ElfHeader<L>,
-        phdrs: &'a [ElfPhdr<L>],
+        headers: LoadHeaders<'a, L>,
         user_data: &'a mut D,
     ) -> Self {
         Self {
-            path,
             reader,
             ehdr,
-            phdrs,
+            headers,
             user_data,
         }
     }
 
     /// Returns the loader source path or caller-provided source identifier.
     #[inline]
-    pub const fn path(&self) -> &Path {
-        self.path
+    pub fn path(&self) -> &Path {
+        self.reader.path()
     }
 
     /// Returns the ELF reader for the source object.
@@ -56,18 +61,20 @@ impl<'a, D: Send + Sync + 'static, L: ElfLayout> BeforeLoadEvent<'a, D, L> {
         self.ehdr
     }
 
-    /// Returns the parsed program headers.
+    /// Returns the headers used for this load.
     #[inline]
-    pub const fn phdrs(&self) -> &[ElfPhdr<L>] {
-        self.phdrs
+    pub const fn headers(&self) -> &LoadHeaders<'a, L> {
+        &self.headers
     }
 
-    /// Returns whether the program headers contain `PT_DYNAMIC`.
+    /// Returns whether this image has a `PT_DYNAMIC` segment.
     #[inline]
     pub fn is_dynamic(&self) -> bool {
-        self.phdrs
-            .iter()
-            .any(|phdr| phdr.program_type() == ElfProgramType::DYNAMIC)
+        match self.headers {
+            LoadHeaders::Program(phdrs) => has_dynamic_phdr(phdrs),
+            #[cfg(feature = "object")]
+            LoadHeaders::Object(_) => false,
+        }
     }
 
     /// Returns immutable user data for this image.

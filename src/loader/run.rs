@@ -5,7 +5,7 @@ use crate::sync::Arc;
 use crate::{
     ParseEhdrError, ParsePhdrError, Result,
     arch::NativeArch,
-    elf::{ElfFileType, ElfHeader, ElfLayout, ElfPhdr, ElfProgramType, ElfShdr},
+    elf::{ElfFileType, ElfHeader, ElfPhdr, ElfShdr, has_dynamic_phdr},
     image::{
         RawDynamic, RawElf, ScannedDynamic, ScannedElf, ScannedExec, ScannedLoadParts,
         SearchPathPool,
@@ -13,7 +13,7 @@ use crate::{
     input::{ElfReader, IntoElfReader, ModuleSourceId, PathBuf},
     logging,
     memory::{VmAddr, VmOffset},
-    observer::{AfterLoadEvent, BeforeLoadEvent, LoadObserver},
+    observer::{AfterLoadEvent, BeforeLoadEvent, LoadHeaders, LoadObserver},
     os::{DefaultMmap, Mmap},
     relocation::RelocationArch,
     runtime::Domain,
@@ -258,7 +258,8 @@ where
     ) -> Result<(ImageBuilder<Tls, D, Arch, M::Region>, bool)> {
         let path = PathBuf::from(object.path());
         let mut user_data = D::default();
-        let event = BeforeLoadEvent::new(path.as_path(), object, &ehdr, phdrs, &mut user_data);
+        let event =
+            BeforeLoadEvent::new(object, &ehdr, LoadHeaders::Program(phdrs), &mut user_data);
         let has_dynamic = event.is_dynamic();
         observer.on_before_load(event)?;
         if require_dynamic && !has_dynamic {
@@ -408,13 +409,6 @@ where
             "Borrowed dynamic image",
         )
     }
-}
-
-#[inline]
-fn has_dynamic_phdr<L: ElfLayout>(phdrs: &[ElfPhdr<L>]) -> bool {
-    phdrs
-        .iter()
-        .any(|phdr| phdr.program_type() == ElfProgramType::DYNAMIC)
 }
 
 #[inline]

@@ -12,6 +12,13 @@ use bitflags::bitflags;
 use core::fmt::{self, Display};
 use elf::abi::*;
 
+#[inline]
+pub(crate) fn has_dynamic_phdr<L: ElfLayout>(phdrs: &[ElfPhdr<L>]) -> bool {
+    phdrs
+        .iter()
+        .any(|phdr| phdr.program_type() == ElfProgramType::DYNAMIC)
+}
+
 pub(crate) fn parse_interp(bytes: &[u8]) -> crate::Result<&[u8]> {
     let path = core::ffi::CStr::from_bytes_until_nul(bytes)
         .map_err(|_| crate::ParsePhdrError::malformed("PT_INTERP is missing a NUL terminator"))?

@@ -14,6 +14,47 @@ use elf_loader::{
 use fixtures::compile;
 use std::{ffi::OsStr, fs, os::unix::ffi::OsStrExt};
 
+#[cfg(feature = "object")]
+#[test]
+fn observe_load_inputs() -> Result<()> {
+    use elf_loader::observer::{BeforeLoadEvent, LoadHeaders, LoadObserver};
+
+    struct Observe;
+    impl LoadObserver<usize> for Observe {
+        fn on_before_load(&mut self, mut event: BeforeLoadEvent<'_, usize>) -> Result<()> {
+            match event.headers() {
+                LoadHeaders::Program(phdrs) => {
+                    assert!(!phdrs.is_empty());
+                    assert!(event.is_dynamic());
+                }
+                LoadHeaders::Object(sections) => {
+                    let text = sections.find_section(".text").unwrap();
+                    let mut scratch = Vec::new();
+                    let bytes = sections.read_section_bytes(event.reader(), text, &mut scratch)?;
+                    assert!(!bytes.is_empty());
+                    assert!(!event.is_dynamic());
+                }
+            }
+            *event.user_data_mut() += 1;
+            Ok(())
+        }
+    }
+
+    let loader = Loader::new().with_data::<usize>();
+    let mut run = loader
+        .run(Domain::native(AddressSpaceId::PROCESS))
+        .with_observer(Observe);
+    let so = compile(
+        "tests/fixtures/points.c",
+        "observe.so",
+        &["-shared", "-fPIC"],
+    );
+    let obj = compile("tests/fixtures/points.c", "observe.o", &["-c"]);
+    assert_eq!(*run.load_dynamic(so)?.user_data(), 1);
+    assert_eq!(*run.load_object(obj)?.user_data(), 1);
+    Ok(())
+}
+
 struct OverrideAdd;
 
 impl RelocationObserver for OverrideAdd {

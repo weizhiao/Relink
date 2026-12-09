@@ -11,7 +11,7 @@ use crate::{
     image::RawObject,
     input::{ElfReader, ElfReaderExt, IntoElfReader, ModulePath, PathBuf},
     logging,
-    observer::{AfterLoadEvent, BeforeObjectLoadEvent, LoadObserver},
+    observer::{AfterLoadEvent, BeforeLoadEvent, LoadHeaders, LoadObserver},
     os::Mmap,
     relocation::RelocationArch,
     sync::Arc,
@@ -84,10 +84,10 @@ where
         let object_groups = Arc::clone(self.object_groups.get_or_insert_with(Default::default));
         let observer = &mut self.observer;
         let mapper = self.loader.mapper();
-        observer.on_before_object_load(BeforeObjectLoadEvent::new(
-            &ehdr,
-            &sections,
+        observer.on_before_load(BeforeLoadEvent::new(
             &object,
+            &ehdr,
+            LoadHeaders::Object(&sections),
             &mut user_data,
         ))?;
         let layout = SectionSegments::load::<Arch, D, _, _>(

@@ -3,7 +3,7 @@ use super::{
     RelocationEvent, SymbolBindingEvent,
 };
 #[cfg(feature = "object")]
-use super::{BeforeObjectLoadEvent, ObjectRelocatedEvent, SectionLayoutEvent};
+use super::{ObjectRelocatedEvent, SectionLayoutEvent};
 use crate::{
     Result,
     arch::NativeArch,
@@ -15,21 +15,9 @@ use alloc::boxed::Box;
 
 /// Event hook for images as they are loaded.
 pub trait LoadObserver<D: Send + Sync + 'static = (), Arch: RelocationArch = NativeArch> {
-    /// Called after ELF program headers are available and before `PT_LOAD`
-    /// segments are mapped.
+    /// Called before mapping a file, once its program headers or object sections are available.
     #[inline]
     fn on_before_load(&mut self, _event: BeforeLoadEvent<'_, D, Arch::Layout>) -> Result<()> {
-        Ok(())
-    }
-
-    /// Called after relocatable-object section headers have been validated,
-    /// before section contents are mapped.
-    #[cfg(feature = "object")]
-    #[inline]
-    fn on_before_object_load(
-        &mut self,
-        _event: BeforeObjectLoadEvent<'_, D, Arch::Layout>,
-    ) -> Result<()> {
         Ok(())
     }
 
@@ -148,15 +136,6 @@ macro_rules! impl_observer_forwarding {
                 #[inline]
                 fn on_before_load(&mut self, event: BeforeLoadEvent<'_, D, Arch::Layout>) -> Result<()> {
                     (**self).on_before_load(event)
-                }
-
-                #[cfg(feature = "object")]
-                #[inline]
-                fn on_before_object_load(
-                    &mut self,
-                    event: BeforeObjectLoadEvent<'_, D, Arch::Layout>,
-                ) -> Result<()> {
-                    (**self).on_before_object_load(event)
                 }
 
                 #[cfg(feature = "object")]

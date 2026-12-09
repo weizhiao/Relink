@@ -9,7 +9,7 @@ mod relocation;
 pub use crate::object::layout::{SectionGroup, SectionGroups, SectionLifetime};
 pub use lifecycle::{LifecycleEvent, LifecycleHandlers};
 pub use linker::LinkerRelocationEvent;
-pub use load::{AfterLoadEvent, BeforeLoadEvent};
+pub use load::{AfterLoadEvent, BeforeLoadEvent, LoadHeaders};
 #[cfg(feature = "object")]
-pub use object::{BeforeObjectLoadEvent, ObjectRelocatedEvent, SectionLayoutEvent};
+pub use object::{ObjectRelocatedEvent, SectionLayoutEvent};
 pub use relocation::{DynamicRelocatedEvent, RelocationEvent, SymbolBindingEvent};

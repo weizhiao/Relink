@@ -25,7 +25,7 @@ pub mod write;
 
 // Internal module re-exports for use within the crate
 pub(crate) use dynamic::{ElfDynamic, ElfDynamicHashTab, LifecycleSpec, parse_dynamic_entries};
-pub(crate) use phdr::{ElfPhdrs, parse_interp};
+pub(crate) use phdr::{ElfPhdrs, has_dynamic_phdr, parse_interp};
 pub(crate) use symbol::{ElfStringTable, SymbolTable, SymbolTableView};
 
 // Public API exports
