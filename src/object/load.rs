@@ -3,13 +3,14 @@ use super::{
     layout::{SectionGroups, SectionSegments},
 };
 use crate::{
-    LoaderRun, ParseShdrError, RelocationError, Result,
+    ParseShdrError, RelocationError, Result,
     elf::{
         ElfFileType, ElfHeader, ElfLayout, ElfRelEntry, ElfRelType, ElfSectionId, ElfSectionType,
         ElfShdr,
     },
     image::RawObject,
     input::{ElfReader, ElfReaderExt, IntoElfReader, ModulePath, PathBuf},
+    loader::LoaderRun,
     logging,
     observer::{AfterLoadEvent, BeforeLoadEvent, LoadHeaders, LoadObserver},
     os::Mmap,

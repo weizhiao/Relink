@@ -1,6 +1,6 @@
 //! Raw and relocated ELF images, synthetic modules, and symbol scopes.
 //!
-//! [`crate::LoaderRun`] returns mapped raw images classified by [`RawElf`].
+//! [`crate::loader::LoaderRun`] returns mapped raw images classified by [`RawElf`].
 //! Relocate them with [`crate::Relocator::run`] to obtain loaded images with symbol lookup.
 
 mod core;

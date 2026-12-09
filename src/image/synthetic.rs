@@ -59,7 +59,7 @@ impl ImageMemory for UnmappedImageMemory {
     }
 }
 
-/// A module of caller-provided symbols, usable in a [`ModuleScope`](crate::ModuleScope).
+/// A module of caller-provided symbols, usable in a [`ModuleScope`](crate::image::ModuleScope).
 /// Owns its symbol metadata without loading an ELF image.
 pub struct SyntheticModule<Arch: RelocationArch = NativeArch, D = (), R = ()> {
     state: ModuleState,

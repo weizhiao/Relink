@@ -8,17 +8,17 @@
 //!
 //! Bind a runtime domain with [`Loader::run`] before loading an image.
 //!
-//! - Use [`LoaderRun::load`] to classify and map dynamic images, static images, and object files.
-//! - Use [`LoaderRun::load_dynamic`] when you want any `PT_DYNAMIC` image, including a dynamic
+//! - Use [`loader::LoaderRun::load`] to classify and map dynamic images, static images, and object files.
+//! - Use [`loader::LoaderRun::load_dynamic`] when you want any `PT_DYNAMIC` image, including a dynamic
 //!   `ET_EXEC`.
-//! - Use [`LoaderRun::scan`] and [`LoaderRun::load_scanned`] to split metadata
+//! - Use [`loader::LoaderRun::scan`] and [`loader::LoaderRun::load_scanned`] to split metadata
 //!   discovery from mapping.
-//! - Use `LoaderRun::load_object` to load `ET_REL` object files when the `object` feature is enabled.
+//! - Use `loader::LoaderRun::load_object` to load `ET_REL` object files when the `object` feature is enabled.
 //! - Inputs can come from file paths, [`input::Path`] / [`input::PathBuf`], raw bytes,
 //!   [`input::ElfFile`], or [`input::ElfBinary`].
 //!
-//! Typed symbols borrow their loaded image. Use [`RelocatorRun::with_modules`] or
-//! [`LocalScope`] to resolve references against other ELF images and synthetic modules.
+//! Typed symbols borrow their loaded image. Use [`relocation::RelocatorRun::with_modules`] or
+//! [`image::LocalScope`] to resolve references against other ELF images and synthetic modules.
 //!
 //! ## Example
 //!
@@ -57,7 +57,7 @@
 //!
 //! ## Loading Dependencies With [`Linker`]
 //!
-//! Use [`Linker::run`] and [`LinkerRun::load`] when you want a reusable [`LinkContext`]
+//! Use [`Linker::run`] and [`linker::LinkerRun::load`] when you want a reusable [`LinkContext`]
 //! and resolver-driven `DT_NEEDED` dependency loading. The built-in
 //! [`linker::SearchPathResolver`] covers the common filesystem search-path case;
 //! implement [`linker::KeyResolver`] when dependencies come from memory,
@@ -143,9 +143,9 @@
 //!   [`Loader::run`] or [`LinkContext::new`]. Domains start with TLS disabled;
 //!   use [`Domain::with_tls`] to enable it.
 //! - `lazy-binding`: enables the built-in `NativeLazyBinder`. Custom
-//!   [`lazy::LazyBinder`] implementations and [`RelocatorRun::lazy`] are always available;
+//!   [`lazy::LazyBinder`] implementations and [`relocation::RelocatorRun::lazy`] are always available;
 //!   [`Relocator::new`] remains eager until a binder is configured.
-//! - `object`: enables `LoaderRun::load_object` and relocatable object (`ET_REL`) loading.
+//! - `object`: enables `loader::LoaderRun::load_object` and relocatable object (`ET_REL`) loading.
 //! - `version`: enables version-aware `get_version` symbol lookups.
 //! - `std`: enables standard-library integration and host-library imports on Linux with glibc or musl.
 //! - `log`, `portable-atomic`, and `use-syscall`: optional integrations for diagnostics and
@@ -154,7 +154,7 @@
 //! ## Platforms and Examples
 //!
 //! - The [`examples`](https://github.com/weizhiao/Relink/tree/main/examples) directory
-//!   covers loading from memory, `LinkerRun::load`, observer hooks,
+//!   covers loading from memory, `linker::LinkerRun::load`, observer hooks,
 //!   and object loading.
 //! - The crate currently targets `x86_64`, `x86`, `aarch64`, `arm`, `riscv64`, `riscv32`,
 //!   `loongarch64`, and little-endian `xtensa`.
@@ -237,15 +237,10 @@ pub(crate) use error::*;
 
 pub use aligned_bytes::ByteRepr;
 pub use error::Error;
-pub use image::{
-    ElfModule, GlobalScope, LocalScope, Module, ModuleInstanceId, ModuleScope, ModuleSearch,
-    ModuleState, SearchPathPool,
-};
-pub use input::ModuleSourceId;
-pub use linker::{GraphModule, LinkContext, Linker, LinkerRun, ModuleKey};
-pub use loader::{Loader, LoaderRun};
-pub use relocation::{Relocator, RelocatorRun};
-pub use runtime::{AddressSpaceId, Domain, DomainId};
+pub use linker::{LinkContext, Linker};
+pub use loader::Loader;
+pub use relocation::Relocator;
+pub use runtime::{AddressSpaceId, Domain};
 
 /// Result returned by loader and linker operations.
 pub type Result<T> = core::result::Result<T, Error>;

@@ -6,10 +6,11 @@ use super::{
     storage::{CommittedStorage, ModuleKey, ModuleSlot},
 };
 use crate::{
-    LoaderRun, Result,
+    Result,
     entity::EntitySet,
     image::{Module, ModuleHandle, ModuleSearch, PathTokens, RawDynamic},
     input::ModuleSourceId,
+    loader::LoaderRun,
     memory::RegionAccess,
     observer::LoadObserver,
     os::Mmap,
