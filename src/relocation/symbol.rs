@@ -4,9 +4,7 @@ use crate::{
     Result,
     elf::{ElfSymbol, ElfSymbolBind, SymbolEntry},
     hint::unlikely,
-    image::{
-        ExportTable, LocalScope, Module, ModuleHandle, ModuleInstanceId, ModuleScope, SymbolLookup,
-    },
+    image::{ExportTable, Module, ModuleHandle, ModuleInstanceId, ModuleScope, SymbolLookup},
     logging,
     memory::VmAddr,
     sync::{Arc, Weak},
@@ -85,6 +83,13 @@ pub(crate) struct BindingEffect {
 }
 
 impl BindingEffect {
+    pub(crate) fn from_provider(provider: ModuleInstanceId) -> Self {
+        Self {
+            provider: Some(provider),
+            pin: None,
+        }
+    }
+
     #[inline]
     pub(crate) const fn pin(self) -> Option<ModuleInstanceId> {
         self.pin
@@ -144,7 +149,9 @@ impl<'lib, Arch: RelocationArch> SymDef<'lib, Arch> {
         let provider = Some(state.instance_id());
         BindingEffect {
             provider,
-            pin: if matches!(self, Self::Unique { .. }) {
+            pin: if matches!(self, Self::Unique { .. })
+                || matches!(self, Self::Local { symbol } if symbol.bind() == ElfSymbolBind::GNU_UNIQUE)
+            {
                 provider
             } else {
                 None
@@ -170,13 +177,14 @@ impl<'lib, Arch: RelocationArch> SymDef<'lib, Arch> {
 
 /// Resolves symbols through a fixed, ordered set of borrowed module exports.
 pub(crate) struct SymbolResolver<'lib, Arch: RelocationArch> {
+    source: &'lib ModuleHandle<Arch>,
     search: SymbolSearch<'lib, Arch>,
     modules: Vec<LookupModule<'lib, Arch>>,
 }
 
 /// Binding rules shared by batch relocation and a single deferred PLT lookup.
 pub(crate) struct SymbolSearch<'lib, Arch: RelocationArch> {
-    source: &'lib ModuleHandle<Arch>,
+    source: &'lib dyn Module<Arch>,
     registry: Option<&'lib SymbolRegistry<Arch>>,
     symbolic: bool,
 }
@@ -202,16 +210,20 @@ where
     #[inline]
     pub(crate) fn new(
         source: &'lib ModuleHandle<Arch>,
-        scope: &'lib LocalScope<Arch>,
+        scope: &'lib ModuleScope<Arch>,
         global: Option<&'lib ModuleScope<Arch>>,
         registry: Option<&'lib SymbolRegistry<Arch>>,
         symbolic: bool,
         order: LookupOrder,
     ) -> Self {
-        let search = SymbolSearch::new(source, registry, symbolic);
+        let search = SymbolSearch::new(source.as_ref(), registry, symbolic);
         let mut modules = Vec::with_capacity(scope.len() + global.map_or(0, |scope| scope.len()));
-        modules.extend(search.ordered_modules(scope.groups(), global, order));
-        Self { search, modules }
+        modules.extend(search.ordered_modules(scope, global, order));
+        Self {
+            source,
+            search,
+            modules,
+        }
     }
 
     #[inline]
@@ -219,7 +231,8 @@ where
         &'find self,
         entry: &SymbolEntry<'find, Arch::Layout>,
     ) -> Option<SymDef<'find, Arch>> {
-        self.search.find_in(entry, self.modules.iter().copied())
+        self.search
+            .find_in(entry, self.modules.iter().copied(), || Some(self.source))
     }
 
     #[cold]
@@ -228,7 +241,7 @@ where
         &'find self,
         entry: &SymbolEntry<'find, Arch::Layout>,
     ) -> Option<(SymDef<'find, Arch>, BindingEffect)> {
-        let source_id = self.search.source.source_id();
+        let source_id = self.source.source_id();
         let providers = self
             .modules
             .iter()
@@ -238,14 +251,14 @@ where
             None
         } else if let Some(registry) = &self.search.registry {
             registry
-                .resolve_unique(entry.name(), entry.symbol(), self.search.source)
-                .effect(self.search.source.as_ref())
+                .resolve_unique(entry.name(), entry.symbol(), self.source)
+                .effect(self.source.as_ref())
                 .pin()
         } else {
-            Some(self.search.source.state().instance_id())
+            Some(self.source.state().instance_id())
         };
         let definition = SymDef::defined(symbol, module.source.as_ref());
-        let mut effect = definition.effect(self.search.source.as_ref());
+        let mut effect = definition.effect(self.source.as_ref());
         effect.pin = pin;
         Some((definition, effect))
     }
@@ -253,7 +266,7 @@ where
 
 impl<'lib, Arch: RelocationArch> SymbolSearch<'lib, Arch> {
     pub(crate) fn new(
-        source: &'lib ModuleHandle<Arch>,
+        source: &'lib dyn Module<Arch>,
         registry: Option<&'lib SymbolRegistry<Arch>>,
         symbolic: bool,
     ) -> Self {
@@ -266,42 +279,39 @@ impl<'lib, Arch: RelocationArch> SymbolSearch<'lib, Arch> {
 
     fn ordered_modules<'a>(
         &self,
-        local: &'a [ModuleScope<Arch>],
+        local: &'a [ModuleHandle<Arch>],
         global: Option<&'a ModuleScope<Arch>>,
         order: LookupOrder,
     ) -> impl Iterator<Item = LookupModule<'a, Arch>> {
-        let (before, after) = match order {
-            LookupOrder::GlobalFirst => (global, None),
-            LookupOrder::LocalFirst => (None, global),
+        let global = global.map_or(&[][..], |scope| &scope[..]);
+        let (first, second) = match order {
+            LookupOrder::GlobalFirst => (global, local),
+            LookupOrder::LocalFirst => (local, global),
         };
         let source = self.source;
-        before
-            .into_iter()
-            .chain(local)
-            .chain(after)
-            .flat_map(|group| group.iter())
-            .map(move |module| LookupModule {
-                source: module,
-                exports: module.exports(),
-                // Wrappers can share state while overriding symbol resolution.
-                is_source: core::ptr::eq(module.as_ref(), source.as_ref()),
-            })
+        first.iter().chain(second).map(move |module| LookupModule {
+            source: module,
+            exports: module.exports(),
+            // Wrappers can share state while overriding symbol resolution.
+            is_source: core::ptr::eq(module.as_ref(), source),
+        })
     }
 
     pub(crate) fn find_lazy<'find>(
         &self,
         entry: &SymbolEntry<'find, Arch::Layout>,
-        local: &'lib ModuleScope<Arch>,
+        local: &'lib [ModuleHandle<Arch>],
         global: Option<&'lib ModuleScope<Arch>>,
         order: LookupOrder,
     ) -> Option<SymDef<'find, Arch>>
     where
         'lib: 'find,
     {
-        self.find_in(
-            entry,
-            self.ordered_modules(core::slice::from_ref(local), global, order),
-        )
+        self.find_in(entry, self.ordered_modules(local, global, order), || {
+            local
+                .iter()
+                .find(|m| core::ptr::eq(m.as_ref(), self.source))
+        })
     }
 
     fn lookup_in_scope<'find>(
@@ -373,6 +383,7 @@ impl<'lib, Arch: RelocationArch> SymbolSearch<'lib, Arch> {
         &self,
         entry: &SymbolEntry<'find, Arch::Layout>,
         modules: impl Iterator<Item = LookupModule<'lib, Arch>>,
+        source_handle: impl FnOnce() -> Option<&'lib ModuleHandle<Arch>>,
     ) -> Option<SymDef<'find, Arch>>
     where
         'lib: 'find,
@@ -382,9 +393,17 @@ impl<'lib, Arch: RelocationArch> SymbolSearch<'lib, Arch> {
         if !binds_locally && let Some((symbol, module)) = self.lookup_in_scope(entry, modules) {
             return Some(self.bind(entry.name(), symbol, module.source, module.is_source));
         }
-        (!sym.is_undef())
-            .then(|| self.bind(entry.name(), sym, self.source, true))
-            .or_else(|| Self::weak_undef(sym))
+        if sym.is_undef() {
+            return Self::weak_undef(sym);
+        }
+        // Only the unique registry needs an owning handle. A standalone
+        // image can resolve its own symbols even during its last Drop.
+        if unlikely(sym.bind() == ElfSymbolBind::GNU_UNIQUE)
+            && let Some(source) = source_handle()
+        {
+            return Some(self.bind_unique(entry.name(), sym, source));
+        }
+        Some(SymDef::Local { symbol: sym })
     }
 
     #[cold]

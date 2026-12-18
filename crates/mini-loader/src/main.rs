@@ -187,6 +187,7 @@ unsafe extern "C" fn rust_main(sp: *mut usize, dynv: *mut ElfDyn) {
     let elf_name = unsafe { CStr::from_ptr(elf_name_raw as _) };
 
     let elf = expect_ok(load_elf(elf_name.to_bytes()), "failed to load input ELF\n");
+    let entry = expect_some(elf.entry(), "input ELF has no entry point\n");
     let mut interp_dylib = None;
     // 加载动态加载器ld.so，如果有的话
     if let Some(interp_name) = elf.interp() {
@@ -195,6 +196,10 @@ unsafe extern "C" fn rust_main(sp: *mut usize, dynv: *mut ElfDyn) {
             "failed to load interpreter\n",
         ));
     }
+    let start = match &interp_dylib {
+        Some(interp) => expect_some(interp.entry(), "interpreter has no entry point\n"),
+        None => entry,
+    };
     let phdrs = elf.phdrs().unwrap_or(&[]);
     // 重新设置aux
     let mut cur_aux_ptr = auxv;
@@ -205,7 +210,7 @@ unsafe extern "C" fn rust_main(sp: *mut usize, dynv: *mut ElfDyn) {
             AT_PHDR => cur_aux.val = phdrs.as_ptr() as u64,
             AT_PHNUM => cur_aux.val = phdrs.len() as u64,
             AT_PHENT => cur_aux.val = size_of::<ElfPhdr>() as u64,
-            AT_ENTRY => cur_aux.val = elf.entry() as u64,
+            AT_ENTRY => cur_aux.val = entry.get() as u64,
             AT_EXECFN => cur_aux.val = unsafe { argv.add(1).read() } as u64,
             AT_BASE => {
                 cur_aux.val = interp_dylib.as_ref().map(|e| e.base().get()).unwrap_or(0) as u64
@@ -225,11 +230,5 @@ unsafe extern "C" fn rust_main(sp: *mut usize, dynv: *mut ElfDyn) {
     unsafe { core::ptr::copy(sp.add(1), sp, size / size_of::<usize>()) };
     unsafe { sp.write(argc - 1) };
 
-    unsafe {
-        if let Some(interp_dylib) = interp_dylib {
-            trampoline(interp_dylib.entry(), sp);
-        } else {
-            trampoline(elf.entry(), sp);
-        }
-    }
+    unsafe { trampoline(start.get(), sp) }
 }

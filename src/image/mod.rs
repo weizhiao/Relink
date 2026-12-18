@@ -21,10 +21,8 @@ pub(crate) use elf::DynamicInfo;
 pub use elf::RawObject;
 pub use elf::{LoadedElf, RawDynamic, RawElf, StaticExec};
 pub use exports::{ExportTable, SymbolMap, SymbolVersion, SyntheticSymbol};
-pub(crate) use module::WeakLocalScope;
-pub use module::{
-    GlobalScope, LocalScope, ModuleHandle, ModuleInstanceId, ModuleScope, ModuleState,
-};
+pub(crate) use module::LazyScope;
+pub use module::{GlobalScope, ModuleHandle, ModuleInstanceId, ModuleScope, ModuleState};
 pub(crate) use scanned::ScannedLoadParts;
 pub use scanned::{ScannedDynamic, ScannedElf, ScannedExec, ScannedSection};
 pub use search::{ModuleSearch, SearchPathPool};

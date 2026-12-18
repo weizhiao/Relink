@@ -21,6 +21,8 @@ fn load_plugin() -> Result<()> {
     search.push_rpath().push_runpath();
     let linker = Linker::new().with_resolver(search);
     let mut context = LinkContext::for_process();
+    let mut target = LinkContext::for_process();
+    let independent = linker.run().load(&mut target, plugin.clone())?;
     let plugin = linker.run().load(&mut context, plugin)?;
     let module = context.module(plugin.root())?;
     let score = unsafe { module.get::<extern "C" fn() -> i32>("score") }?.unwrap();
@@ -28,9 +30,7 @@ fn load_plugin() -> Result<()> {
     let caller = context.address_at(addr).unwrap();
     let memory = module.memory();
     assert!(memory.host_ptr_range(caller.range.end, 1).is_none());
-    let mut target = LinkContext::for_process();
-    let imported = target.import(&context, plugin.root())?;
-    assert!(module.ptr_eq(target.module(imported.id())?));
+    assert!(!module.ptr_eq(target.module(independent.root())?));
 
     // Holding the dependency open lets us inspect it after unloading the plugin.
     let points = linker.run().load(&mut context, points)?;
@@ -41,20 +41,69 @@ fn load_plugin() -> Result<()> {
     drop(points.release(&mut context)?);
     assert!(context.is_empty());
 
-    let dependency = target.direct_deps(imported.id())?.next().unwrap();
-    assert_eq!(target.module_loader(dependency)?, Some(imported.id()));
-    let module = target.module(imported.id())?;
+    let dependency = target.direct_deps(independent.root())?.next().unwrap();
+    assert_eq!(target.module_loader(dependency)?, Some(independent.root()));
+    let module = target.module(independent.root())?;
     let score = unsafe { module.get::<extern "C" fn() -> i32>("score") }?.unwrap();
     assert_eq!(score(), 42);
-    let imported = context.pin(imported).unwrap_err().acquisition;
-    drop(target.release(imported)?);
+    let (lease, _) = independent.into_parts();
+    let lease = context.pin(lease).unwrap_err().acquisition;
+    drop(target.release(lease)?);
     assert!(target.is_empty());
     Ok(())
 }
 
 #[test]
+fn external_image_sharing() -> Result<()> {
+    use elf_loader::{
+        Loader, Relocator,
+        image::ModuleHandle,
+        linker::{ExternalModule, ModuleSpec},
+    };
+
+    let path = compile(
+        "tests/fixtures/points.c",
+        "external.so",
+        &["-shared", "-fPIC"],
+    );
+    let mut a = LinkContext::for_process();
+    let loader = Loader::new();
+    let mut loader = loader.run(a.domain().clone());
+    let raw = loader.load_dynamic(path.clone())?;
+    let handle = ModuleHandle::from(&*raw);
+    let linked = Linker::new()
+        .with_resolver(SearchPathResolver::new())
+        .run()
+        .load_mapped(&mut a, "points".into(), raw)?;
+    assert_eq!(a.module_id_for(&*handle), Some(linked.root()));
+    assert!(handle.state().is_initialized());
+    drop(a);
+    assert!(!handle.state().is_initialized());
+
+    let mut a = LinkContext::for_process();
+    let mut b = LinkContext::for_process();
+    let loaded = Relocator::new()
+        .run(loader.load_dynamic(path)?)
+        .relocate()?;
+    let external = ExternalModule::try_from(loaded)?;
+    let first = a.insert(ModuleSpec::new("points", external.clone()))?;
+    let second = b.insert(ModuleSpec::new("points", external.clone()))?;
+    assert!(a.module(first.id())?.ptr_eq(b.module(second.id())?));
+    drop(a.release(first)?);
+    let module = b.module(second.id())?;
+    assert!(module.state().is_initialized());
+    let points = unsafe { module.get::<extern "C" fn() -> i32>("points") }?.unwrap();
+    assert_eq!(points(), 40);
+    drop(b);
+    assert!(external.state().is_initialized());
+    external.finalize()?;
+    assert!(a.insert(ModuleSpec::new("finalized", external)).is_err());
+    Ok(())
+}
+
+#[test]
 fn interpreter_path() -> Result<()> {
-    use elf_loader::{AddressSpaceId, Domain, Loader, Relocator};
+    use elf_loader::{AddressSpaceId, Domain, Loader, Relocator, image::LoadedElf};
 
     let path = compile(
         "tests/fixtures/interpreter.c",
@@ -76,12 +125,16 @@ fn interpreter_path() -> Result<()> {
     let mapped = run.load(path)?;
     assert_eq!(scanned.interp(), Some(b"/runtime/\xff".as_slice()));
     assert_eq!(mapped.interp(), scanned.interp());
+    assert_eq!(scanned.ehdr().e_entry(), 0);
     let from_scan = run.load_scanned(scanned)?;
     assert_eq!(from_scan.interp(), mapped.interp());
 
-    let entry = mapped.entry();
-    let loaded = Relocator::new().run(mapped).relocate()?;
-    assert_eq!(loaded.into_dynamic().unwrap().entry(), entry);
+    assert_eq!(mapped.entry(), None);
+    assert_eq!(from_scan.entry(), None);
+    let LoadedElf::Dynamic(loaded) = Relocator::new().run(mapped).relocate()? else {
+        panic!("expected a dynamic image");
+    };
+    assert_eq!(loaded.entry(), None);
     Ok(())
 }
 
@@ -98,7 +151,7 @@ fn load_scanned_static() -> Result<()> {
     };
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
-    struct StaticEntries(Vec<usize>);
+    struct StaticEntries(Vec<Option<VmAddr>>);
     impl LoadObserver for StaticEntries {
         fn on_after_load<R: RegionAccess, T: TlsResolver<NativeArch>>(
             &mut self,
@@ -123,13 +176,19 @@ fn load_scanned_static() -> Result<()> {
         .run(Domain::native(AddressSpaceId::PROCESS))
         .with_observer(&mut observed);
     let scanned = run.scan(path.clone())?;
-    let entry = scanned.ehdr().e_entry();
+    let entry = VmAddr::new(scanned.ehdr().e_entry());
     std::fs::remove_file(OsStr::from_bytes(path.as_bytes())).unwrap();
     let RawElf::Static(image) = run.load_scanned(scanned)? else {
         panic!("expected a static image");
     };
-    assert_eq!(image.entry(), entry);
-    assert_eq!(observed.0, [entry]);
+    assert_eq!(image.entry(), Some(entry));
+    assert_eq!(observed.0, [Some(entry)]);
+    assert_lazy_unsupported(
+        elf_loader::Relocator::new()
+            .run(RawElf::Static(image))
+            .with_binding(elf_loader::relocation::BindingMode::Lazy)
+            .relocate(),
+    );
     Ok(())
 }
 
@@ -156,6 +215,20 @@ fn thread_local_counter() -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(feature = "std", feature = "object"))]
+fn assert_lazy_unsupported<T>(result: Result<T>) {
+    use elf_loader::{
+        Error,
+        error::{LazyBindingError, RelocationError},
+    };
+    assert!(matches!(
+        result,
+        Err(Error::Relocation(RelocationError::LazyBinding(
+            LazyBindingError::Unsupported
+        )))
+    ));
+}
+
 #[cfg(feature = "object")]
 #[test]
 fn link_objects() -> Result<()> {
@@ -165,6 +238,12 @@ fn link_objects() -> Result<()> {
     let loader = Loader::new();
     let mut run = loader.run(domain);
     let points = compile("tests/fixtures/points.c", "points.o", &["-c"]);
+    assert_lazy_unsupported(
+        Relocator::new()
+            .run(run.load_object(points.clone())?)
+            .with_binding(elf_loader::relocation::BindingMode::Lazy)
+            .relocate(),
+    );
     let points = Relocator::new().run(run.load_object(points)?).relocate()?;
     let plugin = compile("tests/fixtures/plugin.c", "plugin.o", &["-c"]);
     let plugin = Relocator::new()
@@ -240,10 +319,14 @@ fn native_constructor_args() -> Result<()> {
     let observe =
         unsafe { module.get::<unsafe extern "C" fn(*mut i32) -> i32>("observe") }?.unwrap();
     assert_eq!(unsafe { observe(&mut finalized) }, 3);
-    module.finalize()?;
+    // An outstanding snapshot keeps the allocation alive, but not the finalizer.
+    let snapshot = context.load_group(loaded.root())?;
+    let unloaded = loaded.release(&mut context)?;
+    assert_eq!(finalized, 0);
+    drop(unloaded);
     assert_eq!(finalized, 213);
-    module.finalize()?;
-    drop(loaded.release(&mut context)?);
+    snapshot[0].finalize()?;
+    drop(snapshot);
     assert_eq!(finalized, 213);
     assert_eq!(CALLS.load(Ordering::Relaxed), 2);
     Ok(())

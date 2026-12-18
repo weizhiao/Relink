@@ -10,17 +10,17 @@ use crate::{
     ByteRepr, Error, LinkContextError, LinkerError, Loader, Result,
     arch::NativeArch,
     elf::ElfRelType,
-    image::{GlobalScope, LocalScope, Module, ModuleHandle, ModuleScope, RawDynamic},
+    image::{GlobalScope, Module, ModuleHandle, ModuleScope, RawDynamic},
     lazy::LazyBinder,
     memory::RegionAccess,
-    observer::{LinkerObserver, LinkerRelocationEvent, LoadObserver, RelocationObserver},
+    observer::{LoadObserver, RelocationObserver},
     os::Mmap,
     relocation::{LookupOrder, RelocationArch, SymbolRegistry},
     sync::Arc,
     tls::TlsResolver,
 };
 use alloc::{boxed::Box, vec::Vec};
-use core::{fmt, mem};
+use core::fmt;
 
 /// Per-run linker state.
 ///
@@ -77,7 +77,7 @@ where
     ElfRelType<Arch>: ByteRepr,
     Obs: LoadObserver<D, Arch> + RelocationObserver<Arch>,
     Resolver: KeyResolver<Arch>,
-    RelocBinder: LazyBinder<Arch> + Clone,
+    RelocBinder: LazyBinder<Arch>,
 {
     /// Loads, commits, and initializes one module and its dependency group.
     ///
@@ -90,7 +90,6 @@ where
     ) -> Result<LoadResult>
     where
         Meta: Default,
-        Obs: LinkerObserver<D, Arch, M::Region, Tls>,
     {
         let prepared = self.prepare_load(context, root)?;
         self.finish_load(context, prepared)
@@ -103,7 +102,6 @@ where
     ) -> Result<LoadResult>
     where
         Meta: Default,
-        Obs: LinkerObserver<D, Arch, M::Region, Tls>,
     {
         let relocated = self.relocate(prepared)?;
         let published = relocated.publish(context)?;
@@ -189,7 +187,8 @@ where
         let mut resolve_context = ResolveContext::new(&mut context.committed, &mut session, tokens);
         let root =
             resolve_context.resolve_root(root, key, caller, &mut loader, &linker.resolver)?;
-        Ok(PreparedLoad::new(root, session, context))
+        let scope = resolve_context.resolve_graph(root, &mut loader, &linker.resolver)?;
+        Ok(PreparedLoad::new(root, session, context, scope))
     }
 
     /// Loads, commits, and initializes a pre-mapped root dynamic image.
@@ -203,7 +202,6 @@ where
     ) -> Result<LoadResult>
     where
         Meta: Default,
-        Obs: LinkerObserver<D, Arch, M::Region, Tls>,
     {
         let prepared = self.prepare_mapped(context, key, raw)?;
         self.finish_load(context, prepared)
@@ -229,9 +227,9 @@ where
         let mut session = ResolveSession::new(context.committed.reservation_returns());
         let source = raw.state().instance_id().source_id();
         if let Some(root) = context.committed.module_for_source(source) {
-            session.track(root, context.committed.generation(root));
+            session.track_committed(context.committed.make_module_id(root));
             session.bind_key(key, root);
-            return Ok(PreparedLoad::new(root, session, context));
+            return Ok(PreparedLoad::new(root, session, context, None));
         }
         let tokens = context.search_paths.tokens().clone();
         let mut loader = linker
@@ -241,89 +239,59 @@ where
             .with_observer(&mut self.observer);
         let mut resolve_context = ResolveContext::new(&mut context.committed, &mut session, tokens);
         let root = resolve_context.stage_dynamic(key, raw, caller);
-        resolve_context.resolve_graph(root, &mut loader, &linker.resolver)?;
-        Ok(PreparedLoad::new(root, session, context))
+        let scope = resolve_context.resolve_graph(root, &mut loader, &linker.resolver)?;
+        Ok(PreparedLoad::new(root, session, context, scope))
     }
 
     /// Relocates a prepared module group without borrowing its link context.
     pub fn relocate<Tls: TlsResolver<Arch>>(
         &mut self,
         prepared: PreparedLoad<D, Arch, M::Region, Tls>,
-    ) -> Result<RelocatedLoad<Arch>>
-    where
-        Obs: LinkerObserver<D, Arch, M::Region, Tls>,
-    {
+    ) -> Result<RelocatedLoad<Arch>> {
         let PreparedLoad {
             context,
-            root: root_slot,
+            root,
             session,
             relocation,
         } = prepared;
-
         let mut session = LoadSession::from_resolve(session);
 
-        if let Some(relocation) = relocation {
-            self.relocate_pending_modules(
-                root_slot,
-                &relocation.local,
-                &relocation.global,
-                &relocation.symbols,
-                &mut session,
-            )?;
+        if let Some(PreparedRelocation {
+            local,
+            global,
+            symbols,
+        }) = relocation
+        {
+            let order = &mut self.scratch_order;
+            session.build_lifecycle_order(root, order);
+            for id in order.drain(..) {
+                let Some(entry) = session.take_pending_dynamic(id) else {
+                    session.mark_module_ready(id);
+                    continue;
+                };
+
+                let (key, raw, direct_deps) = entry.into_parts();
+                let direct_deps =
+                    direct_deps.expect("missing resolved dependencies while relocating");
+                let loaded = self
+                    .linker
+                    .relocator
+                    .run(raw)
+                    .with_scope(local.clone())?
+                    .with_global_scope(&global)?
+                    .with_lookup_order(self.lookup_order)
+                    .symbol_registry(Arc::clone(&symbols))
+                    .with_observer(&mut self.observer)
+                    .relocate()?;
+                session.push_ready(id, key, loaded, direct_deps);
+            }
         }
 
         Ok(RelocatedLoad {
             context,
-            root: root_slot,
+            root,
             session: session.into_publish(),
         })
-    }
-
-    fn relocate_pending_modules<Tls: TlsResolver<Arch>>(
-        &mut self,
-        root: ModuleSlot,
-        local: &ModuleScope<Arch>,
-        global: &GlobalScope<Arch>,
-        symbols: &Arc<SymbolRegistry<Arch>>,
-        session: &mut LoadSession<D, Arch, M::Region, Tls>,
-    ) -> Result<()>
-    where
-        Obs: LinkerObserver<D, Arch, M::Region, Tls>,
-    {
-        let mut order = mem::take(&mut self.scratch_order);
-        session.build_lifecycle_order(root, &mut order);
-        let retained = session.build_retained_scopes(root, local, &order);
-        let result = (|| {
-            for (id, retained) in order.drain(..).zip(retained) {
-                if let Some(entry) = session.take_pending_dynamic(id) {
-                    let (key, raw, direct_deps) = entry.into_parts();
-                    let direct_deps =
-                        direct_deps.expect("missing resolved dependencies while relocating");
-                    let mut event = LinkerRelocationEvent::new(
-                        raw,
-                        LocalScope::new([local.clone()], retained.clone())?,
-                    );
-                    self.observer.on_relocation(&mut event)?;
-                    let (raw, scope) = event.into_parts();
-                    let loaded = self
-                        .linker
-                        .relocator
-                        .run_with_local_scope(raw, scope)?
-                        .with_global_scope(global)?
-                        .with_lookup_order(self.lookup_order)
-                        .symbol_registry(Arc::clone(symbols))
-                        .with_observer(&mut self.observer)
-                        .relocate()?;
-                    session.push_ready(id, key, loaded, direct_deps, retained);
-                } else {
-                    session.mark_module_ready(id, retained);
-                }
-            }
-            Ok(())
-        })();
-
-        self.scratch_order = order;
-        result
     }
 }
 
@@ -356,25 +324,21 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
     ) -> Option<Self> {
         let root = context.committed.module_for_key(key)?;
         let mut session = ResolveSession::new(context.committed.reservation_returns());
-        session.track(root, context.committed.generation(root));
-        Some(Self::new(root, session, context))
+        session.track_committed(context.committed.make_module_id(root));
+        Some(Self::new(root, session, context, None))
     }
 
     fn new<Meta>(
         root: ModuleSlot,
         session: ResolveSession<D, Arch, R, Tls>,
         context: &LinkContext<Meta, Arch, Tls>,
+        scope: Option<ModuleScope<Arch>>,
     ) -> Self {
-        let relocation = if session.pending_is_empty() {
-            None
-        } else {
-            let local = session.build_scope(context);
-            Some(PreparedRelocation {
-                local,
-                global: context.global.clone(),
-                symbols: Arc::clone(&context.symbols),
-            })
-        };
+        let relocation = scope.map(|local| PreparedRelocation {
+            local,
+            global: context.global.clone(),
+            symbols: Arc::clone(&context.symbols),
+        });
         Self {
             context: context.context_id(),
             root,

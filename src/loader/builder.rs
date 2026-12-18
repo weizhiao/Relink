@@ -2,8 +2,8 @@ use crate::{
     ParsePhdrError, Result,
     arch::NativeArch,
     elf::{ElfDyn, ElfHeader, ElfLayout, ElfPhdr, ElfPhdrs, ElfProgramType},
-    input::{ModuleSourceId, PathBuf},
-    memory::{HostRegion, ImageMemory, MappedView, RegionAccess, VmAddr},
+    input::{ElfReader, ModuleSourceId, PathBuf},
+    memory::{HostRegion, ImageMemory, MappedView, RegionAccess, VmAddr, VmOffset},
     os::ProtFlags,
     relocation::RelocationArch,
     runtime::Domain,
@@ -18,11 +18,18 @@ pub(crate) struct DynamicSection<L: ElfLayout> {
     pub(crate) entries: MappedView<ElfDyn<L>>,
 }
 
-/// Builder for creating relocated ELF objects
-///
-/// This structure is used internally during the loading process to collect
-/// and organize the various components of a relocated ELF file before
-/// building the final loaded image.
+pub(super) enum ImageSource<'a, L: ElfLayout> {
+    Reader {
+        reader: &'a dyn ElfReader,
+        ehdr: ElfHeader<L>,
+    },
+    Mapped {
+        path: PathBuf,
+        entry: Option<VmAddr>,
+    },
+}
+
+/// Mapped segments and metadata collected while processing program headers.
 pub(crate) struct ImageBuilder<
     Tls,
     D: Send + Sync + 'static = (),
@@ -41,8 +48,8 @@ pub(crate) struct ImageBuilder<
     /// ELF header, when the loader owns the original ELF header metadata.
     ehdr: Option<ElfHeader<Arch::Layout>>,
 
-    /// Runtime entry point.
-    pub(crate) entry: VmAddr,
+    /// Runtime entry point, if the image declares one.
+    pub(crate) entry: Option<VmAddr>,
 
     /// GNU_RELRO memory protection.
     pub(crate) relro: Option<MemoryProtection>,
@@ -81,24 +88,27 @@ where
     Arch: RelocationArch,
     R: RegionAccess,
 {
-    /// Create a new [`ImageBuilder`].
-    ///
-    /// # Arguments
-    /// * `segments` - Memory segments of the ELF file
-    /// * `path` - Loader source path or caller-provided source identifier
-    /// * `ehdr` - ELF header
-    pub(crate) fn new(
+    pub(super) fn new(
         segments: ElfSegments<R>,
-        path: PathBuf,
-        source_id: ModuleSourceId,
-        ehdr: Option<ElfHeader<Arch::Layout>>,
-        entry: VmAddr,
+        source: ImageSource<'_, Arch::Layout>,
+        phdrs: &[ElfPhdr<Arch::Layout>],
         static_tls: bool,
         page_size: usize,
         user_data: D,
         domain: Domain<Arch, Tls>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self> {
+        let (path, source_id, ehdr, entry) = match source {
+            ImageSource::Reader { reader, ehdr } => {
+                let entry = match ehdr.e_entry() {
+                    0 => None,
+                    offset if ehdr.is_dylib() => Some(segments.base() + VmOffset::new(offset)),
+                    addr => Some(VmAddr::new(addr)),
+                };
+                (reader.path().into(), reader.source_id(), Some(ehdr), entry)
+            }
+            ImageSource::Mapped { path, entry } => (path, ModuleSourceId::fresh(), None, entry),
+        };
+        let mut builder = Self {
             path,
             source_id,
             ehdr,
@@ -113,11 +123,14 @@ where
             domain,
             interp: None,
             eh_frame_hdr: None,
+        };
+        for phdr in phdrs {
+            builder.parse_phdr(phdr)?;
         }
+        Ok(builder)
     }
 
-    /// Parse a program header and extract relevant information.
-    pub(crate) fn parse_phdr(&mut self, phdr: &ElfPhdr<Arch::Layout>) -> Result<()> {
+    fn parse_phdr(&mut self, phdr: &ElfPhdr<Arch::Layout>) -> Result<()> {
         match phdr.program_type() {
             ElfProgramType::DYNAMIC => {
                 self.dynamic = Some(DynamicSection {
@@ -135,7 +148,6 @@ where
                     ProtFlags::PROT_READ,
                 ))
             }
-            ElfProgramType::PHDR => {}
             ElfProgramType::INTERP => {
                 self.interp = Some(self.read_interp(phdr)?);
             }
@@ -167,25 +179,7 @@ where
         crate::elf::parse_interp(view.as_slice())
     }
 
-    /// Parse all program headers and collect the builder state they describe.
-    pub(crate) fn parse_phdrs(&mut self, phdrs: &[ElfPhdr<Arch::Layout>]) -> Result<()> {
-        for phdr in phdrs {
-            self.parse_phdr(phdr)?;
-        }
-        Ok(())
-    }
-
-    /// Create program headers from the parsed data
-    ///
-    /// This method creates the appropriate program header representation
-    /// based on whether they are mapped in memory or need to be stored
-    /// in a vector.
-    ///
-    /// # Arguments
-    /// * `phdrs` - Slice of program headers
-    ///
-    /// # Returns
-    /// An ElfPhdrs enum containing either mapped or vector-based headers
+    /// Borrow the mapped program headers when possible, otherwise copy the slice.
     pub(crate) fn create_phdrs(
         &self,
         phdrs: &[ElfPhdr<Arch::Layout>],

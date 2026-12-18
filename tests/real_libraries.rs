@@ -79,7 +79,7 @@ fn host_interpreter() -> elf_loader::Result<()> {
 #[test]
 fn host_zlib() -> elf_loader::Result<()> {
     use elf_loader::{
-        AddressSpaceId, Domain, LinkContext, host, linker::GraphModule, memory::VmAddr,
+        AddressSpaceId, Domain, LinkContext, host, linker::ModuleSpec, memory::VmAddr,
         tls::DefaultTlsResolver,
     };
 
@@ -97,7 +97,7 @@ fn host_zlib() -> elf_loader::Result<()> {
     assert!(zlib.needed_libs().any(|name| name == b"libc.so.6"));
     assert!(!zlib.phdrs().is_empty());
     let mut context = LinkContext::new(domain);
-    let leases = context.insert_batch([GraphModule::new("zlib", zlib)])?;
+    let leases = context.insert_batch([ModuleSpec::new("zlib", zlib)])?;
     let id = leases[0].id();
     let module = context.module(id)?;
     assert_eq!(module.search().soname(), Some(&b"libz.so.1"[..]));

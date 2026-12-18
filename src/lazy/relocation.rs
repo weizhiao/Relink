@@ -21,10 +21,6 @@ where
     R: RegionAccess,
     Tls: TlsResolver<Arch>,
 {
-    if image.relocation().pltrel().is_empty() {
-        return Ok(());
-    }
-
     let placement = Arch::LAZY_BINDING;
     let runtime = LazyRuntime::<Arch>::new(&image.inner.runtime);
 

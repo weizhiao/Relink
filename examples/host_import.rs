@@ -7,7 +7,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use elf_loader::{
         AddressSpaceId, Domain, LinkContext, Linker, Loader, host,
         input::{ElfFile, PathBuf},
-        linker::{GraphModule, LdCache, SearchConfig, SearchPathResolver},
+        linker::{LdCache, ModuleSpec, SearchConfig, SearchPathResolver},
         tls::DefaultTlsResolver,
     };
     use std::ffi::{CStr, c_char};
@@ -40,7 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // SAFETY: the cache candidate matches the native target and is the installed libc.
     let libc = unsafe { api.open(&domain, libc_path) }?;
     let mut context = LinkContext::new(domain);
-    context.insert_batch([GraphModule::new("libc.so.6", libc)])?;
+    context.insert_batch([ModuleSpec::new("libc.so.6", libc)])?;
 
     // Relink loads zlib and uses the imported host libc to satisfy its dependency.
     let resolver = SearchPathResolver::with_config(main.search(), SearchConfig::new().cache(cache));

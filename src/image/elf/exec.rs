@@ -64,9 +64,9 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         self.path().file_name()
     }
 
-    /// Returns the executable entry point address.
-    pub fn entry(&self) -> usize {
-        self.inner.entry.get()
+    /// Returns the runtime entry address, or `None` if the ELF header declares no entry point.
+    pub fn entry(&self) -> Option<VmAddr> {
+        self.inner.entry
     }
 
     /// Returns the interpreter path recorded in `PT_INTERP`, when present.
@@ -119,7 +119,7 @@ struct StaticExecInner<
     interp: Option<&'static [u8]>,
 
     /// Entry point of the executable
-    entry: VmAddr,
+    entry: Option<VmAddr>,
 
     /// User-defined data
     user_data: D,
@@ -145,11 +145,9 @@ where
     Tls: TlsResolver<Arch>,
 {
     pub(crate) fn build_static_exec(
-        mut self,
+        self,
         phdrs: &[ElfPhdr<Arch::Layout>],
     ) -> Result<StaticExec<D, Arch, R, Tls>> {
-        self.parse_phdrs(phdrs)?;
-
         let entry = self.entry;
         let tls = if let Some(info) = &self.tls_info {
             let image = self

@@ -2,10 +2,7 @@ use crate::{
     Result, TlsError,
     arch::NativeArch,
     elf::{ElfPhdr, ElfRelType, ElfSymbol, ElfSymbolType, SymbolEntry},
-    image::{
-        DynamicInfo, ExportTable, GlobalScope, Module, ModuleHandle, ModuleSearch, ModuleState,
-        WeakLocalScope,
-    },
+    image::{DynamicInfo, ExportTable, GlobalScope, LazyScope, Module, ModuleSearch, ModuleState},
     input::ModulePath,
     lazy::{LazySetup, LazyValues},
     logging,
@@ -82,8 +79,7 @@ pub(crate) trait CoreRuntimeModule<Arch: RelocationArch>: Module<Arch> {
 }
 
 pub(crate) struct LazyLookup<Arch: RelocationArch> {
-    pub(super) source: Weak<dyn Module<Arch>>,
-    pub(super) scope: WeakLocalScope<Arch>,
+    pub(super) scope: LazyScope<Arch>,
     pub(super) symbols: Option<Weak<SymbolRegistry<Arch>>>,
     pub(super) order: LookupOrder,
 }
@@ -131,35 +127,34 @@ where
         let Some(lazy) = self.lazy_lookup.get() else {
             return Ok(None);
         };
-        let Some(source) = lazy.source.upgrade().map(ModuleHandle::from_shared) else {
-            return Ok(None);
-        };
+        let global = lazy.scope.upgrade_global();
+        // Hold the namespace read lock until the selected provider is recorded
+        // so release cannot detach it between lookup and binding.
+        let global_guard = global.as_ref().map(GlobalScope::read);
         let Some(lookup) = lazy.scope.upgrade_local() else {
             return Ok(None);
         };
-        let global = lazy.scope.upgrade_global();
-        // Serialize lookup plus dependency recording with global-scope removal.
-        let global_guard = global.as_ref().map(GlobalScope::read);
         let symbolic = self.dynamic_info.as_ref().is_some_and(|info| info.symbolic);
         let symbols = lazy.symbols.as_ref().and_then(Weak::upgrade);
-        let search = SymbolSearch::new(&source, symbols.as_deref(), symbolic);
+        let search = SymbolSearch::new(self, symbols.as_deref(), symbolic);
         let Some(symdef) = search.find_lazy(symbol, &lookup, global_guard.as_deref(), lazy.order)
         else {
             return Ok(None);
         };
-        let effect = symdef.effect(source.as_ref());
+        let value = symdef.resolve(self)?;
+        let effect = symdef.effect(self);
         let pin = effect.pin();
-        source.state().install_effects(effect.provider, pin);
+        self.state.install_effects(effect.provider, pin);
         if let (Some(symbols), Some(pin)) = (symbols.as_ref(), pin) {
             symbols.queue_pin(pin);
         }
-        symdef.resolve(source.as_ref()).map(Some)
+        Ok(Some(value))
     }
 }
 
 /// Shared allocation backing one loaded ELF module.
 ///
-/// `ElfModule` is the concrete module type stored by [`ModuleHandle`] for ELF
+/// `ElfModule` is the concrete module type stored by [`ModuleHandle`](crate::image::ModuleHandle) for ELF
 /// images managed by [`crate::LinkContext`]. Its fields remain private to
 /// Relink, while its read-only methods expose ELF metadata and caller data
 /// without another allocation or a capability wrapper.
@@ -226,12 +221,10 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         &self.user_data
     }
 
-    /// Returns the runtime entry address, or zero for a relocatable object.
+    /// Returns the runtime entry address, or `None` for objects and images without an entry point.
     #[inline]
-    pub fn entry(&self) -> usize {
-        self.dynamic_info
-            .as_ref()
-            .map_or(0, |info| info.entry.get())
+    pub fn entry(&self) -> Option<VmAddr> {
+        self.dynamic_info.as_ref().and_then(|info| info.entry)
     }
 
     /// Returns the retained program headers, when available.

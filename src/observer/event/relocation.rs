@@ -3,11 +3,11 @@ use crate::{
     Result,
     arch::NativeArch,
     elf::{ElfRelEntry, ElfRelType, ElfSymbol, SymbolEntry, SymbolTableView},
-    image::ElfCore,
+    image::{ElfCore, ModuleInstanceId},
     input::Path,
     lazy::LazyValues,
     memory::{HostRegion, ImageMemory, RegionAccess, VmAddr},
-    relocation::{BindingDeps, RelocationArch, SymbolCache, SymbolResolver},
+    relocation::{BindingDeps, BindingEffect, RelocationArch, SymbolCache, SymbolResolver},
     tls::{TlsDescBinding, TlsResolver},
 };
 
@@ -137,26 +137,27 @@ pub struct SymbolBindingEvent<
     rel: Option<&'a ElfRelType<Arch>>,
     symbol: &'a ElfSymbol<Arch::Layout>,
     symbol_name: &'a [u8],
-    resolved: Option<VmAddr>,
+    resolved: Option<(VmAddr, BindingEffect)>,
 }
 
 impl<'a, D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
     SymbolBindingEvent<'a, D, Arch, R, Tls>
 {
     #[inline]
-    pub(crate) const fn new(
+    pub(crate) fn new(
         core: &'a ElfCore<D, Arch, R, Tls>,
         rel: Option<&'a ElfRelType<Arch>>,
         symbol: &'a ElfSymbol<Arch::Layout>,
         symbol_name: &'a [u8],
         resolved: Option<VmAddr>,
+        effect: BindingEffect,
     ) -> Self {
         Self {
             core,
             rel,
             symbol,
             symbol_name,
-            resolved,
+            resolved: resolved.map(|addr| (addr, effect)),
         }
     }
 
@@ -187,25 +188,44 @@ impl<'a, D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: T
 
     /// Returns the currently resolved address, if any.
     #[inline]
-    pub const fn resolved_addr(&self) -> Option<VmAddr> {
-        self.resolved
+    pub fn resolved_addr(&self) -> Option<VmAddr> {
+        self.resolved.map(|(addr, _)| addr)
     }
 
-    /// Sets the resolved address.
+    /// Returns the selected provider, if the binding depends on a module.
+    #[inline]
+    pub fn provider(&self) -> Option<ModuleInstanceId> {
+        self.resolved.and_then(|(_, effect)| effect.provider)
+    }
+
+    /// Replaces the binding with an externally managed address.
+    ///
+    /// This clears the original dependency. Keep the address valid for the
+    /// lifetime of the image, or use [`Self::set_binding`] for a module provider.
     #[inline]
     pub fn set_resolved_addr(&mut self, addr: VmAddr) {
-        self.resolved = Some(addr);
+        self.resolved = Some((addr, BindingEffect::default()));
     }
 
-    /// Clears the resolved address.
+    /// Replaces the address and records the module that supplies it.
+    ///
+    /// [`crate::Linker`] validates the provider at publication. Standalone
+    /// relocation requires the caller to keep the provider alive.
+    #[inline]
+    pub fn set_binding(&mut self, addr: VmAddr, provider: ModuleInstanceId) {
+        self.resolved = Some((addr, BindingEffect::from_provider(provider)));
+    }
+
+    /// Clears the binding and its dependency.
     #[inline]
     pub fn clear_resolved_addr(&mut self) {
         self.resolved = None;
     }
 
-    #[inline]
-    pub(crate) const fn into_resolved_addr(self) -> Option<VmAddr> {
-        self.resolved
+    pub(crate) fn finish(self, bindings: &mut BindingDeps) -> Option<VmAddr> {
+        let (addr, effect) = self.resolved?;
+        bindings.record(effect);
+        Some(addr)
     }
 }
 

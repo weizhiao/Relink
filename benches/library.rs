@@ -3,7 +3,7 @@ use criterion::{
     BenchmarkGroup, Criterion, criterion_group, criterion_main, measurement::WallTime,
 };
 use elf_loader::{
-    Linker, Loader,
+    Linker,
     elf::ElfSymbolType,
     image::{Module, SymbolLookup},
     input::PathBuf,
@@ -68,9 +68,7 @@ fn bench_libraries(c: &mut Criterion) {
     // A new group keeps results separate from the old reused-context measurements.
     let mut group = c.benchmark_group("load_teardown");
     for (soname, path) in &roots {
-        let linker = Linker::new()
-            .with_loader(Loader::new())
-            .with_resolver(cache.resolver());
+        let linker = Linker::new().with_resolver(cache.resolver());
         for (index, phase) in PHASES.iter().enumerate() {
             group.bench_function(format!("{soname}/relink/{phase}"), |b| {
                 b.iter_custom(|iterations| {

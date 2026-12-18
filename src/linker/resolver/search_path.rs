@@ -617,7 +617,7 @@ where
     }
 
     fn resolve<'cfg>(
-        &self,
+        &'cfg self,
         req: ResolveRequest<'_, Self::Root>,
     ) -> Result<ResolvedKey<'cfg, Arch>> {
         self.search_file(req, &|file| read_ehdr::<Arch>(file))

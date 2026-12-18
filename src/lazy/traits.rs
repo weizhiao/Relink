@@ -3,11 +3,6 @@
 use super::{LazyRuntime, LazySetup};
 use crate::{Result, relocation::RelocationArch, sync::Arc};
 
-/// Marker trait for raw image types that support lazy-binding fixup hooks.
-pub trait SupportLazy {}
-
-impl SupportLazy for () {}
-
 /// Configures lazy PLT binding for a mapped image.
 /// Implement this for custom runtimes. Given a [`LazyRuntime`], return the target
 /// entry addresses and state needed to resolve symbols on first use.

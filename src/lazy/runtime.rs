@@ -73,64 +73,50 @@ impl<'a, Arch: RelocationArch> LazyRuntime<'a, Arch> {
         self.core().module().memory()
     }
 
-    /// Returns one PLT relocation by lazy relocation index.
-    #[inline]
-    pub fn plt_relocation(&self, rela_idx: usize) -> Option<LazyPltReloc<'_, Arch>> {
-        let rel = self.core().plt()?.as_slice().get(rela_idx)?;
+    /// Borrows a validated jump slot from this image's PLT.
+    ///
+    /// The index is relative to the full PLT relocation table. Entries of
+    /// other types and entries without a symbol are rejected.
+    pub fn jump_slot(&self, index: usize) -> Result<LazyPltReloc<'_, Arch>> {
+        let rel = self
+            .runtime
+            .plt()
+            .and_then(|plt| plt.as_slice().get(index))
+            .ok_or(RelocationError::LazyBinding(
+                LazyBindingError::RelocIndexOutOfRange,
+            ))?;
+        if rel.r_type() != Arch::JUMP_SLOT || rel.r_symbol() == 0 {
+            return Err(RelocationError::LazyBinding(LazyBindingError::InvalidPltReloc).into());
+        }
         let symbol = self
-            .core()
+            .runtime
             .module()
             .exports()
             .elf_symbols()
             .view()
             .entry(rel.r_symbol());
-        Some(LazyPltReloc { rel, symbol })
+        Ok(LazyPltReloc {
+            runtime: *self,
+            rel,
+            symbol,
+        })
     }
 
-    /// Looks up a symbol through Relink's normal lazy binding lookup path.
-    #[inline]
-    pub fn lookup_symbol(&self, symbol: &SymbolEntry<'_, Arch::Layout>) -> Result<Option<VmAddr>> {
-        self.core().module().lookup_symbol(symbol)
-    }
-
-    /// Writes a resolved address into the relocation's jump slot.
-    pub fn write_jump_slot(&self, reloc: &LazyPltReloc<'_, Arch>, value: VmAddr) -> Result<()>
+    /// Resolves the symbol, patches its jump slot and returns the address.
+    pub fn resolve_default(&self, index: usize) -> Result<VmAddr>
     where
         <Arch::Layout as ElfLayout>::Word: ByteRepr,
     {
-        let word = <Arch::Layout as ElfLayout>::Word::from_usize(value.get());
-        let place = self.memory().base() + reloc.rel.r_offset();
-        unsafe { self.memory().write_value(place, word) }
-    }
-
-    /// Performs Relink's default lazy binding flow and writes the jump slot.
-    pub fn resolve_default(&self, rela_idx: usize) -> Result<VmAddr>
-    where
-        <Arch::Layout as ElfLayout>::Word: ByteRepr,
-    {
-        let reloc = self
-            .plt_relocation(rela_idx)
-            .ok_or(RelocationError::LazyBinding(
-                LazyBindingError::RelocIndexOutOfRange,
-            ))?;
-
-        if reloc.rel.r_type() != Arch::JUMP_SLOT || reloc.rel.r_symbol() == 0 {
-            return Err(RelocationError::LazyBinding(LazyBindingError::InvalidPltReloc).into());
-        }
-
-        let symbol = reloc.symbol();
-        let resolved = self
-            .lookup_symbol(symbol)?
-            .ok_or(RelocationError::LazyBinding(
-                LazyBindingError::UnknownSymbol,
-            ))?;
-        self.write_jump_slot(&reloc, resolved)?;
-        Ok(resolved)
+        let slot = self.jump_slot(index)?;
+        let addr = slot.resolve()?;
+        slot.write(addr)?;
+        Ok(addr)
     }
 }
 
 /// One lazy PLT relocation and its referenced symbol.
 pub struct LazyPltReloc<'a, Arch: RelocationArch> {
+    runtime: LazyRuntime<'a, Arch>,
     rel: &'a ElfRelType<Arch>,
     symbol: SymbolEntry<'a, Arch::Layout>,
 }
@@ -146,5 +132,31 @@ impl<'a, Arch: RelocationArch> LazyPltReloc<'a, Arch> {
     #[inline]
     pub const fn symbol(&self) -> &SymbolEntry<'a, Arch::Layout> {
         &self.symbol
+    }
+
+    /// Resolves this slot's symbol and records its provider without patching the PLT.
+    pub fn resolve(&self) -> Result<VmAddr> {
+        self.runtime
+            .core()
+            .module()
+            .lookup_symbol(&self.symbol)?
+            .ok_or_else(|| RelocationError::LazyBinding(LazyBindingError::UnknownSymbol).into())
+    }
+
+    /// Patches this jump slot in its originating image.
+    ///
+    /// Lazy setup must be complete. For custom addresses the binder is
+    /// responsible for keeping the target alive.
+    pub fn write(&self, value: VmAddr) -> Result<()>
+    where
+        <Arch::Layout as ElfLayout>::Word: ByteRepr,
+    {
+        if self.runtime.core().lazy_values().is_none() {
+            return Err(RelocationError::LazyBinding(LazyBindingError::Unsupported).into());
+        }
+        let memory = self.runtime.memory();
+        let word = <Arch::Layout as ElfLayout>::Word::from_usize(value.get());
+        let place = memory.base() + self.rel.r_offset();
+        unsafe { memory.write_value(place, word) }
     }
 }

@@ -3,12 +3,9 @@ use crate::{
     Result,
     arch::NativeArch,
     elf::ElfSymbol,
-    image::{
-        ExportTable, GlobalScope, LocalScope, Module, ModuleHandle, ModuleSearch, ModuleState,
-    },
+    image::{ExportTable, Module, ModuleHandle, ModuleScope, ModuleSearch, ModuleState},
     memory::{HostRegion, ImageMemory, RegionAccess, VmAddr},
-    relocation::{LookupOrder, RelocationArch, SymbolRegistry},
-    sync::Arc,
+    relocation::RelocationArch,
     tls::{TlsModule, TlsResolver},
 };
 use core::{fmt::Debug, ops::Deref};
@@ -23,7 +20,7 @@ pub struct LoadedCore<
     Tls: TlsResolver<Arch> = (),
 > {
     core: ElfCore<D, Arch, R, Tls>,
-    scope: LocalScope<Arch>,
+    scope: ModuleScope<Arch>,
 }
 
 impl<
@@ -87,23 +84,14 @@ impl<
     Tls: TlsResolver<Arch> + 'static,
 > LoadedCore<D, Arch, R, Tls>
 {
-    /// Wraps an [`ElfCore`] into a [`LoadedCore`].
-    ///
-    /// # Safety
-    ///
-    /// The caller must ensure the ELF object has been properly relocated.
     #[inline]
-    pub unsafe fn from_core(core: ElfCore<D, Arch, R, Tls>) -> Self {
-        let domain = core.domain().id();
-        LoadedCore {
-            core,
-            scope: LocalScope::empty(domain),
-        }
+    pub(crate) fn from_relocated(core: ElfCore<D, Arch, R, Tls>, scope: ModuleScope<Arch>) -> Self {
+        Self { core, scope }
     }
 
     /// Returns the relocation lookup scope retained by this module.
     #[inline]
-    pub const fn scope(&self) -> &LocalScope<Arch> {
+    pub const fn scope(&self) -> &ModuleScope<Arch> {
         &self.scope
     }
 
@@ -196,30 +184,10 @@ impl<
         unsafe { <dyn Module<Arch>>::get_version(self, name, version) }
     }
 
-    /// Creates a [`LoadedCore`] from an [`ElfCore`] and its retained relocation lookup scope.
-    ///
-    /// # Safety
-    /// The caller must ensure the ELF object has been properly relocated.
     #[inline]
-    pub unsafe fn from_core_scope(core: ElfCore<D, Arch, R, Tls>, scope: LocalScope<Arch>) -> Self {
-        core.set_lazy_lookup(&scope, None, None, LookupOrder::GlobalFirst);
-        Self { core, scope }
-    }
-
-    pub(crate) unsafe fn from_relocated(
-        core: ElfCore<D, Arch, R, Tls>,
-        scope: LocalScope<Arch>,
-        global: Option<&GlobalScope<Arch>>,
-        symbols: Option<Arc<SymbolRegistry<Arch>>>,
-        order: LookupOrder,
-    ) -> Self {
-        core.set_lazy_lookup(&scope, global, symbols.as_ref(), order);
-        Self { core, scope }
-    }
-
-    #[inline]
-    pub(crate) fn into_module_handle(self) -> ModuleHandle<Arch> {
-        self.core.into_module_handle()
+    pub(crate) fn into_linker_parts(self) -> (ModuleHandle<Arch>, Option<ModuleScope<Arch>>) {
+        let scope = self.core.lazy_lookup.get().is_some().then_some(self.scope);
+        (self.core.into_module_handle(), scope)
     }
 }
 

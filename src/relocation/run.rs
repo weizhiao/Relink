@@ -1,8 +1,8 @@
 use crate::{
     Relocator, Result,
     arch::NativeArch,
-    image::{GlobalScope, LocalScope, ModuleHandle, ModuleScope},
-    lazy::{LazyBinder, SupportLazy},
+    image::{GlobalScope, ModuleHandle, ModuleScope},
+    lazy::LazyBinder,
     observer::RelocationObserver,
     relocation::{
         BindingMode, LookupOrder, Relocatable, RelocateArgs, RelocationArch, SymbolRegistry,
@@ -16,13 +16,9 @@ use crate::{
 /// that image. It consumes itself when [`relocate`](Self::relocate) is called.
 pub struct RelocatorRun<'cfg, T, Arch: RelocationArch = NativeArch, Obs = (), Binder = ()> {
     object: T,
-    scope: LocalScope<Arch>,
-    global: Option<GlobalScope<Arch>>,
     observer: Obs,
-    binding: BindingMode,
-    lookup_order: LookupOrder,
-    symbols: Option<Arc<SymbolRegistry<Arch>>>,
-    relocator: &'cfg Relocator<Binder>,
+    domain: crate::runtime::DomainId,
+    args: RelocateArgs<'cfg, Arch, Binder>,
 }
 
 impl<Binder> Relocator<Binder> {
@@ -36,60 +32,19 @@ impl<Binder> Relocator<Binder> {
         Arch: RelocationArch,
         T: Relocatable<D, Arch = Arch>,
     {
-        let domain = object.domain().id();
-        self.start_run(object, LocalScope::empty(domain))
-    }
-
-    /// Starts a run with its final scope, avoiding an unused empty allocation.
-    pub(crate) fn run_with_local_scope<D: Send + Sync + 'static, T, Arch>(
-        &self,
-        object: T,
-        scope: LocalScope<Arch>,
-    ) -> Result<RelocatorRun<'_, T, Arch, (), Binder>>
-    where
-        Arch: RelocationArch,
-        T: Relocatable<D, Arch = Arch>,
-    {
-        object.domain().id().ensure(scope.domain_id())?;
-        Ok(self.start_run(object, scope))
-    }
-
-    #[inline]
-    fn start_run<T, Arch: RelocationArch>(
-        &self,
-        object: T,
-        scope: LocalScope<Arch>,
-    ) -> RelocatorRun<'_, T, Arch, (), Binder> {
         RelocatorRun {
+            domain: object.domain().id(),
             object,
-            scope,
-            global: None,
             observer: (),
-            binding: self.binding,
-            lookup_order: LookupOrder::GlobalFirst,
-            symbols: None,
-            relocator: self,
-        }
-    }
-}
-
-impl<'cfg, T, Arch, Obs, Binder> Clone for RelocatorRun<'cfg, T, Arch, Obs, Binder>
-where
-    Arch: RelocationArch,
-    T: Clone,
-    Obs: Clone,
-{
-    #[inline]
-    fn clone(&self) -> Self {
-        Self {
-            object: self.object.clone(),
-            scope: self.scope.clone(),
-            global: self.global.clone(),
-            observer: self.observer.clone(),
-            binding: self.binding,
-            lookup_order: self.lookup_order,
-            symbols: self.symbols.clone(),
-            relocator: self.relocator,
+            args: RelocateArgs {
+                scope: None,
+                global: None,
+                binding: self.binding,
+                lookup_order: LookupOrder::GlobalFirst,
+                symbols: None,
+                run_init: self.run_init,
+                lazy_binder: &self.lazy_binder,
+            },
         }
     }
 }
@@ -107,46 +62,32 @@ where
     where
         NewObs: RelocationObserver<Arch>,
     {
-        let RelocatorRun {
-            object,
-            scope,
-            global,
-            binding,
-            lookup_order,
-            symbols,
-            relocator,
-            observer: _,
-        } = self;
-
         RelocatorRun {
-            object,
-            scope,
-            global,
+            object: self.object,
             observer,
-            binding,
-            lookup_order,
-            symbols,
-            relocator,
+            domain: self.domain,
+            args: self.args,
         }
     }
 
-    /// Overrides the relocation binding mode.
+    /// Overrides the [`Relocator`] binding policy for this image.
+    /// [`BindingMode::Lazy`] requires a dynamic image and a compatible binder.
     #[inline]
     pub fn with_binding(mut self, binding: BindingMode) -> Self {
-        self.binding = binding;
+        self.args.binding = binding;
         self
     }
 
     /// Sets precedence between the local and context-global lookup scopes.
     #[inline]
     pub fn with_lookup_order(mut self, order: LookupOrder) -> Self {
-        self.lookup_order = order;
+        self.args.lookup_order = order;
         self
     }
 
     #[inline]
     pub(crate) fn symbol_registry(mut self, symbols: Arc<SymbolRegistry<Arch>>) -> Self {
-        self.symbols = Some(symbols);
+        self.args.symbols = Some(symbols);
         self
     }
 
@@ -157,50 +98,27 @@ where
     /// or unrelated global modules alive.
     #[inline]
     pub fn with_global_scope(mut self, global: &GlobalScope<Arch>) -> Result<Self> {
-        global.check_scope(&self.scope)?;
-        self.global = Some(global.clone());
+        self.domain.ensure(global.domain_id())?;
+        self.args.global = Some(global.clone());
         Ok(self)
     }
 
-    /// Admits modules for both eager and deferred lookup.
+    /// Replaces the local scope with these modules for eager and deferred lookup.
     /// Incompatible address domains or TLS runtimes are rejected before relocation.
     pub fn with_modules<I, R>(mut self, modules: I) -> Result<Self>
     where
         I: IntoIterator<Item = R>,
         R: Into<ModuleHandle<Arch>>,
     {
-        let mut group = ModuleScope::new(self.scope.domain_id());
-        group.replace(modules)?;
-        self.scope = LocalScope::from_group(group);
+        self.args.scope = Some(ModuleScope::try_from_modules(self.domain, modules)?);
         Ok(self)
     }
 
-    /// Attaches a compatible eager and deferred lookup scope.
-    pub fn with_local_scope(mut self, scope: LocalScope<Arch>) -> Result<Self> {
-        self.scope.check_scope(&scope)?;
-        self.scope = scope;
+    /// Uses a prebuilt local scope for eager and deferred lookup.
+    pub fn with_scope(mut self, scope: ModuleScope<Arch>) -> Result<Self> {
+        self.domain.ensure(scope.domain_id())?;
+        self.args.scope = Some(scope);
         Ok(self)
-    }
-}
-
-impl<'cfg, T, Arch, Obs, Binder> RelocatorRun<'cfg, T, Arch, Obs, Binder>
-where
-    T: SupportLazy,
-    Arch: RelocationArch,
-    Binder: LazyBinder<Arch>,
-{
-    /// Forces eager binding.
-    #[inline]
-    pub fn eager(mut self) -> Self {
-        self.binding = BindingMode::Eager;
-        self
-    }
-
-    /// Forces lazy binding.
-    #[inline]
-    pub fn lazy(mut self) -> Self {
-        self.binding = BindingMode::Lazy;
-        self
     }
 }
 
@@ -211,31 +129,11 @@ where
     Binder: LazyBinder<Arch>,
 {
     /// Executes relocation with the current run state.
-    pub fn relocate<D>(self) -> Result<<T as Relocatable<D>>::Output>
+    pub fn relocate<D>(mut self) -> Result<<T as Relocatable<D>>::Output>
     where
         D: Send + Sync + 'static,
         T: Relocatable<D, Arch = Arch>,
     {
-        let RelocatorRun {
-            object,
-            scope,
-            global,
-            mut observer,
-            binding,
-            lookup_order,
-            symbols,
-            relocator,
-        } = self;
-
-        object.relocate(RelocateArgs {
-            scope,
-            global,
-            symbols,
-            binding,
-            lookup_order,
-            run_init: relocator.run_init,
-            lazy_binder: &relocator.lazy_binder,
-            observer: &mut observer,
-        })
+        self.object.relocate(self.args, &mut self.observer)
     }
 }

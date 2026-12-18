@@ -20,7 +20,7 @@ use crate::{
 };
 use criterion::{BatchSize, BenchmarkId, Criterion};
 use elf_loader::{
-    Linker, Loader,
+    Linker,
     input::Path,
     os::{DefaultMmap, Mmap, ThpPolicy},
 };
@@ -133,22 +133,21 @@ fn run_worker(workload: Workload, backend: &str, library_path: &FsPath) {
         bench(workload, backend, &library, library_path);
         return;
     }
-    let loader = match backend {
-        "relink" => Loader::new(),
+    let linker = match backend {
+        "relink" => Linker::new(),
         "relink_thp" => {
             match DefaultMmap::new().thp_page_size() {
                 Some(size) => eprintln!("THP page size: {} MiB", size.bytes() / (1024 * 1024)),
                 None => eprintln!("THP size unavailable; THP optimization skipped"),
             }
-            Loader::new().with_thp(ThpPolicy::Collapse)
+            Linker::new().map_loader(|loader| loader.with_thp(ThpPolicy::Collapse))
         }
         _ => panic!("unknown benchmark backend: {backend}"),
     };
     let cache = LibraryCache::new(false);
     let hosts = HostLibraries::new(&cache);
     let mut context = hosts.context();
-    let loaded = Linker::new()
-        .with_loader(loader)
+    let loaded = linker
         .with_resolver(cache.resolver())
         .run()
         .load(

@@ -3,8 +3,8 @@ use elf_loader::{
     arch::NativeArch,
     memory::RegionAccess,
     observer::{
-        BeforeLoadEvent, DynamicRelocatedEvent, LinkerObserver, LoadHeaders, LoadObserver,
-        RelocationObserver, SymbolBindingEvent,
+        BeforeLoadEvent, DynamicRelocatedEvent, LoadHeaders, LoadObserver, RelocationObserver,
+        SymbolBindingEvent,
     },
     relocation::RelocationArch,
     tls::TlsResolver,
@@ -87,16 +87,14 @@ impl RelocationObserver for Observer {
     }
 }
 
-impl LinkerObserver<UserData> for Observer {}
-
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    use elf_loader::{LinkContext, Linker, Loader, input::PathBuf, linker::SearchPathResolver};
+    use elf_loader::{LinkContext, Linker, input::PathBuf, linker::SearchPathResolver};
     use std::ffi::c_int;
 
     env_logger::init();
     let mut context = LinkContext::for_process();
     let loaded = Linker::new()
-        .with_loader(Loader::new().with_data::<UserData>())
+        .map_loader(|loader| loader.with_data::<UserData>())
         .with_resolver(SearchPathResolver::new())
         .run()
         .with_observer(Observer::default())

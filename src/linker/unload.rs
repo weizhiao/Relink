@@ -2,16 +2,29 @@ use super::storage::ModuleId;
 use crate::{
     arch::NativeArch,
     image::{Module, ModuleHandle, ModuleScope},
+    logging,
     relocation::RelocationArch,
 };
 use alloc::vec::Vec;
 use core::{fmt, ops::Deref};
 
+// A destructor can make the first call through a PLT slot. Run it
+// while the entire group and its lookup scopes are still alive.
+pub(super) fn finalize_managed<Arch: RelocationArch>(module: &ModuleHandle<Arch>, managed: bool) {
+    if managed && let Err(err) = module.finalize() {
+        logging::error!(
+            "finalization failed for {}: {err}",
+            module.search().name().escape_ascii()
+        );
+    }
+}
+
 /// One module detached from a link context by [`super::LinkContext::release`].
 pub struct UnloadedModule<Meta = (), Arch: RelocationArch = NativeArch> {
     id: ModuleId,
     module: ModuleHandle<Arch>,
-    _retained: ModuleScope<Arch>,
+    managed: bool,
+    _retained: Option<ModuleScope<Arch>>,
     meta: Meta,
 }
 
@@ -23,12 +36,14 @@ where
     pub(super) const fn new(
         id: ModuleId,
         module: ModuleHandle<Arch>,
-        retained: ModuleScope<Arch>,
+        managed: bool,
+        retained: Option<ModuleScope<Arch>>,
         meta: Meta,
     ) -> Self {
         Self {
             id,
             module,
+            managed,
             _retained: retained,
             meta,
         }
@@ -69,7 +84,9 @@ where
 ///
 /// The collection retains the complete unload group so finalizers may still
 /// call code in dependencies that were detached at the same time. It dereferences
-/// to the detached modules in finalization order.
+/// to the detached modules in finalization order. Dropping the group runs
+/// finalizers for linker-loaded images in that order.
+/// Modules supplied by the caller keep their original lifecycle policy.
 pub struct UnloadGroup<Meta = (), Arch: RelocationArch = NativeArch> {
     modules: Vec<UnloadedModule<Meta, Arch>>,
 }
@@ -81,6 +98,14 @@ where
     #[inline]
     pub(super) fn new(modules: Vec<UnloadedModule<Meta, Arch>>) -> Self {
         Self { modules }
+    }
+}
+
+impl<Meta, Arch: RelocationArch> Drop for UnloadGroup<Meta, Arch> {
+    fn drop(&mut self) {
+        for entry in &self.modules {
+            finalize_managed(&entry.module, entry.managed);
+        }
     }
 }
 

@@ -9,6 +9,7 @@ use elf_loader::{
     input::ElfBinary,
     memory::{RegionAccess, VmAddr},
     observer::{RelocationObserver, SymbolBindingEvent},
+    relocation::BindingMode,
     tls::TlsResolver,
 };
 use fixtures::compile;
@@ -86,7 +87,7 @@ fn override_constructor_call() -> Result<()> {
     let library = Relocator::new()
         .defer_init()
         .run(raw)
-        .eager()
+        .with_binding(BindingMode::Eager)
         .with_observer(OverrideAdd)
         .relocate()?;
 
@@ -104,12 +105,11 @@ fn retry_failed_load_rollback() -> Result<()> {
         Error, LinkContext, Linker,
         error::CustomError,
         linker::SearchPathResolver,
-        observer::{DynamicRelocatedEvent, LinkerObserver, LoadObserver},
+        observer::{DynamicRelocatedEvent, LoadObserver},
     };
 
     struct RejectInit;
     impl LoadObserver for RejectInit {}
-    impl LinkerObserver for RejectInit {}
     impl RelocationObserver for RejectInit {
         fn on_dynamic_relocated<
             D: Send + Sync + 'static,
@@ -150,10 +150,11 @@ fn retry_failed_load_rollback() -> Result<()> {
 #[test]
 fn late_host_symbol() -> Result<()> {
     use elf_loader::{
-        LinkContext,
+        Error, LinkContext,
+        error::{LinkContextError, LinkerError},
         image::{SyntheticModule, SyntheticSymbol},
         lazy::NativeLazyBinder,
-        linker::GraphModule,
+        linker::{ExternalModule, ModuleSpec},
     };
 
     extern "C" fn host_points() -> i32 {
@@ -171,7 +172,7 @@ fn late_host_symbol() -> Result<()> {
     let plugin = Relocator::new()
         .with_lazy_binder(NativeLazyBinder::new())
         .run(raw)
-        .lazy()
+        .with_binding(BindingMode::Lazy)
         .with_global_scope(context.global_scope())?
         .relocate()?;
 
@@ -183,11 +184,133 @@ fn late_host_symbol() -> Result<()> {
             host_points as *const (),
         )],
     );
-    let lease = context.insert(GraphModule::new("host", host))?;
+    let lease = context.insert(ModuleSpec::new("host", host))?;
     context.promote_global(lease.id())?;
     let score = unsafe { plugin.get::<extern "C" fn() -> i32>("score") }?.unwrap();
     assert_eq!(score(), 102);
-    drop(plugin);
+    // Resolving all slots does not make an external lazy image shareable.
+    assert!(matches!(
+        ExternalModule::try_from(plugin),
+        Err(Error::Linker(LinkerError::Context { reason }))
+            if matches!(*reason, LinkContextError::LazyBindingImport { .. })
+    ));
     drop(context.release(lease)?);
+    Ok(())
+}
+
+#[cfg(feature = "lazy-binding")]
+#[test]
+fn lazy_constructor_calls_plt() -> Result<()> {
+    use elf_loader::lazy::NativeLazyBinder;
+
+    let path = compile(
+        "examples/library/example.c",
+        "lazy-init.so",
+        &["-shared", "-fPIC", "-Wl,-z,lazy"],
+    );
+    let raw = Loader::new()
+        .run(Domain::native(AddressSpaceId::PROCESS))
+        .load_dynamic(path)?;
+    let library = Relocator::new()
+        .with_lazy_binder(NativeLazyBinder::new())
+        .run(raw)
+        .with_binding(BindingMode::Lazy)
+        .relocate()?;
+    let value = unsafe { library.get::<extern "C" fn() -> i32>("example_value") }?.unwrap();
+    assert_eq!(value(), 7);
+    Ok(())
+}
+
+#[cfg(feature = "lazy-binding")]
+#[test]
+fn lazy_lookup_retains_original_group() -> Result<()> {
+    use elf_loader::{LinkContext, Linker, lazy::NativeLazyBinder, linker::SearchPathResolver};
+
+    compile(
+        "tests/fixtures/points.c",
+        "libpoints.so",
+        &["-shared", "-fPIC"],
+    );
+    compile(
+        "tests/fixtures/plugin.c",
+        "libplugin.so",
+        &[
+            "-shared",
+            "-fPIC",
+            "-Wl,-z,lazy",
+            "-L.",
+            "-lpoints",
+            "-Wl,-rpath,$ORIGIN",
+        ],
+    );
+    let root = compile(
+        "tests/fixtures/points.c",
+        "root.so",
+        &[
+            "-shared",
+            "-fPIC",
+            "-L.",
+            "-Wl,--no-as-needed",
+            "-lplugin",
+            "-Wl,-rpath,$ORIGIN",
+        ],
+    );
+    let mut search = SearchPathResolver::new();
+    search.push_rpath().push_runpath();
+    let linker = Linker::new().with_resolver(search).map_relocator(|r| {
+        r.with_lazy_binder(NativeLazyBinder::new())
+            .with_binding(BindingMode::Lazy)
+    });
+    let mut context = LinkContext::for_process();
+    let load = linker.run().load(&mut context, root)?;
+    let root = load.root();
+    let plugin = context.direct_deps(root)?.next().unwrap();
+    let lease = context.acquire(plugin)?;
+    assert!(load.release(&mut context)?.is_empty());
+
+    // Both the root and the dependency export points. The root still comes first.
+    let module = context.module(plugin)?;
+    let score = unsafe { module.get::<extern "C" fn() -> i32>("score") }?.unwrap();
+    assert_eq!(score(), 42);
+    assert!(context.reloc_deps(plugin)?.any(|id| id == root));
+
+    drop(context.release(lease)?);
+    assert!(context.is_empty());
+    Ok(())
+}
+
+#[cfg(all(feature = "lazy-binding", target_arch = "x86_64"))]
+#[test]
+fn relro_is_read_only_without_jump_slots() -> Result<()> {
+    use elf_loader::{elf::ElfProgramType, lazy::NativeLazyBinder};
+
+    let path = compile(
+        "tests/fixtures/points.c",
+        "no-plt.so",
+        &["-shared", "-fPIC", "-Wl,-z,relro,-z,lazy"],
+    );
+    let raw = Loader::new()
+        .run(Domain::native(AddressSpaceId::PROCESS))
+        .load_dynamic(path)?;
+    let relro = raw
+        .phdrs()
+        .iter()
+        .find(|p| p.program_type() == ElfProgramType::GNU_RELRO)
+        .unwrap();
+    let addr = (raw.memory().base() + relro.p_vaddr()).get();
+    let library = Relocator::new()
+        .with_lazy_binder(NativeLazyBinder::new())
+        .run(raw)
+        .with_binding(BindingMode::Lazy)
+        .relocate()?;
+    let maps = fs::read_to_string("/proc/self/maps").unwrap();
+    let permissions = maps.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        let (start, end) = fields.next()?.split_once('-')?;
+        let range = usize::from_str_radix(start, 16).ok()?..usize::from_str_radix(end, 16).ok()?;
+        range.contains(&addr).then(|| fields.next().unwrap())
+    });
+    assert_eq!(permissions, Some("r--p"));
+    drop(library);
     Ok(())
 }

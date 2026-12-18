@@ -5,12 +5,9 @@ use crate::sync::Arc;
 use crate::{
     ParseEhdrError, ParsePhdrError, Result,
     arch::NativeArch,
-    elf::{ElfFileType, ElfHeader, ElfPhdr, ElfShdr, has_dynamic_phdr},
-    image::{
-        RawDynamic, RawElf, ScannedDynamic, ScannedElf, ScannedExec, ScannedLoadParts,
-        SearchPathPool,
-    },
-    input::{ElfReader, IntoElfReader, ModuleSourceId, PathBuf},
+    elf::{ElfFileType, ElfHeader, ElfPhdr, ElfShdr},
+    image::{RawDynamic, RawElf, ScannedElf, ScannedLoadParts, SearchPathPool},
+    input::{ElfReader, IntoElfReader, PathBuf},
     logging,
     memory::{VmAddr, VmOffset},
     observer::{AfterLoadEvent, BeforeLoadEvent, LoadHeaders, LoadObserver},
@@ -25,7 +22,7 @@ use crate::{
 };
 use alloc::{boxed::Box, vec::Vec};
 
-use super::{ElfBuf, ImageBuilder, Loader, read_ehdr};
+use super::{ElfBuf, ImageBuilder, Loader, builder::ImageSource, read_ehdr};
 
 /// Per-run loader state.
 ///
@@ -133,7 +130,6 @@ where
 
         ehdr.check_file_type(&[ElfFileType::EXEC, ElfFileType::DYN])?;
         let phdrs = self.buf.prepare_phdrs(&ehdr, &object)?.unwrap_or_default();
-        let has_dynamic = has_dynamic_phdr(phdrs);
         let phdrs = Box::from(phdrs);
         let mapping = ScannedLoadParts {
             ehdr,
@@ -141,12 +137,7 @@ where
             reader: Box::new(object),
         };
 
-        if has_dynamic {
-            return ScannedDynamic::<Arch>::from_mapping(mapping, self.search_paths.as_deref_mut())
-                .map(ScannedElf::Dynamic);
-        }
-
-        ScannedExec::<Arch>::from_mapping(mapping).map(ScannedElf::StaticExec)
+        ScannedElf::from_mapping(mapping, self.search_paths.as_deref_mut())
     }
 }
 
@@ -181,7 +172,7 @@ where
             }
             ElfFileType::EXEC | ElfFileType::DYN => {
                 let phdrs = self.buf.prepare_phdrs(&ehdr, &object)?.unwrap_or_default();
-                let (builder, has_dynamic) = Self::prepare_image(
+                let builder = Self::prepare_image(
                     self.loader,
                     self.domain.clone(),
                     &mut self.observer,
@@ -193,7 +184,6 @@ where
                 Self::finish_image(
                     builder,
                     phdrs,
-                    has_dynamic,
                     &mut self.observer,
                     self.search_paths.as_deref_mut(),
                 )
@@ -227,7 +217,7 @@ where
 
         ehdr.check_file_type(&[ElfFileType::EXEC, ElfFileType::DYN])?;
         let phdrs = self.buf.prepare_phdrs(&ehdr, &object)?.unwrap_or_default();
-        let (builder, _) = Self::prepare_image(
+        let builder = Self::prepare_image(
             self.loader,
             self.domain.clone(),
             &mut self.observer,
@@ -255,14 +245,12 @@ where
         ehdr: ElfHeader<Arch::Layout>,
         phdrs: &[ElfPhdr<Arch::Layout>],
         require_dynamic: bool,
-    ) -> Result<(ImageBuilder<Tls, D, Arch, M::Region>, bool)> {
-        let path = PathBuf::from(object.path());
+    ) -> Result<ImageBuilder<Tls, D, Arch, M::Region>> {
         let mut user_data = D::default();
         let event =
             BeforeLoadEvent::new(object, &ehdr, LoadHeaders::Program(phdrs), &mut user_data);
-        let has_dynamic = event.is_dynamic();
         observer.on_before_load(event)?;
-        if require_dynamic && !has_dynamic {
+        if require_dynamic && !crate::elf::has_dynamic_phdr(phdrs) {
             return Err(ParsePhdrError::MissingDynamicSection.into());
         }
 
@@ -275,29 +263,27 @@ where
             page_size,
             loader.thp(),
         )?;
-        let entry = image_entry::<Arch>(segments.base(), &ehdr);
-        let builder = ImageBuilder::new(
+        ImageBuilder::new(
             segments,
-            path,
-            object.source_id(),
-            Some(ehdr),
-            entry,
+            ImageSource::Reader {
+                reader: object,
+                ehdr,
+            },
+            phdrs,
             loader.force_static_tls(),
             page_size,
             user_data,
             domain,
-        );
-        Ok((builder, has_dynamic))
+        )
     }
 
     fn finish_image(
         builder: ImageBuilder<Tls, D, Arch, M::Region>,
         phdrs: &[ElfPhdr<Arch::Layout>],
-        has_dynamic: bool,
         observer: &mut Obs,
         search_paths: Option<&mut SearchPathPool>,
     ) -> Result<RawElf<D, Arch, M::Region, Tls>> {
-        if has_dynamic {
+        if builder.dynamic.is_some() {
             Self::finish_dynamic_load(
                 builder,
                 phdrs,
@@ -345,7 +331,7 @@ where
 
         logging::debug!("Loading scanned image: {}", reader.path());
 
-        let (builder, has_dynamic) = Self::prepare_image(
+        let builder = Self::prepare_image(
             self.loader,
             self.domain.clone(),
             &mut self.observer,
@@ -357,7 +343,6 @@ where
         Self::finish_image(
             builder,
             &phdrs,
-            has_dynamic,
             &mut self.observer,
             self.search_paths.as_deref_mut(),
         )
@@ -366,8 +351,8 @@ where
     /// Wraps an already mapped dynamic image for relocation, such as a kernel-loaded executable.
     ///
     /// `load_bias` translates ELF virtual addresses to runtime addresses; it is
-    /// usually zero for fixed `ET_EXEC` images. `entry` is the runtime entry address
-    /// (such as `AT_ENTRY`).
+    /// usually zero for fixed `ET_EXEC` images. Pass the already relocated
+    /// runtime address (such as `AT_ENTRY`) in `entry`, or `None` for no entry point.
     ///
     /// # Safety
     /// `phdrs` must describe a valid image. Every `PT_LOAD` range must be mapped at
@@ -378,7 +363,7 @@ where
         path: impl Into<PathBuf>,
         load_bias: VmAddr,
         phdrs: impl Into<Vec<ElfPhdr<Arch::Layout>>>,
-        entry: usize,
+        entry: Option<VmAddr>,
     ) -> Result<RawDynamic<D, Arch, M::Region, Tls>> {
         let path = path.into();
         let phdrs = phdrs.into();
@@ -390,17 +375,15 @@ where
             unsafe { self.loader.mapper().alias_space(mapped_addr, layout.len)? },
             load_bias,
         );
-        let builder = ImageBuilder::<Tls, D, Arch, M::Region>::new(
+        let builder = ImageBuilder::new(
             segments,
-            path,
-            ModuleSourceId::fresh(),
-            None,
-            VmAddr::new(entry),
+            ImageSource::Mapped { path, entry },
+            &phdrs,
             self.loader.force_static_tls(),
             page_size,
             D::default(),
             self.domain.clone(),
-        );
+        )?;
         Self::finish_dynamic_load(
             builder,
             &phdrs,
@@ -408,14 +391,5 @@ where
             self.search_paths.as_deref_mut(),
             "Borrowed dynamic image",
         )
-    }
-}
-
-#[inline]
-fn image_entry<Arch: RelocationArch>(base: VmAddr, ehdr: &ElfHeader<Arch::Layout>) -> VmAddr {
-    if ehdr.is_dylib() {
-        base + VmOffset::new(ehdr.e_entry())
-    } else {
-        VmAddr::new(ehdr.e_entry())
     }
 }

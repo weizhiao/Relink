@@ -2,6 +2,7 @@ use elf_loader::{
     AddressSpaceId, Domain, Loader, Relocator, Result,
     arch::x86::X86Arch,
     elf::write::{DsoBuilder, DsoExport},
+    image::LoadedElf,
     input::ElfBinary,
     os::AllocMmap,
     runtime::NativeCodeExecutor,
@@ -16,12 +17,18 @@ mod host {
     use elf_loader::{
         Error, LinkContext, Linker, Result,
         error::LinkerError,
-        image::{Module, ModuleHandle, SyntheticModule, SyntheticSymbol},
+        image::{Module, SyntheticModule, SyntheticSymbol},
         input::{Path, PathBuf},
-        linker::{KeyResolver, ResolveInput, ResolveRequest, ResolvedKey, SearchPathResolver},
+        linker::{
+            ExternalModule, KeyResolver, ModuleSpec, ResolveInput, ResolveRequest, ResolvedKey,
+            SearchPathResolver,
+        },
     };
 
-    struct HostImports(ModuleHandle);
+    struct HostImports {
+        host: ExternalModule,
+        fallback: SearchPathResolver,
+    }
 
     impl KeyResolver for HostImports {
         type Root = PathBuf;
@@ -30,12 +37,15 @@ mod host {
             root.as_bytes()
         }
 
-        fn resolve<'cfg>(&self, req: ResolveRequest<'_, PathBuf>) -> Result<ResolvedKey<'cfg>> {
+        fn resolve<'cfg>(
+            &'cfg self,
+            req: ResolveRequest<'_, PathBuf>,
+        ) -> Result<ResolvedKey<'cfg>> {
             match req.input() {
                 ResolveInput::Dependency {
                     needed: b"libpoints.so",
-                } => Ok(ResolvedKey::module(self.0.clone(), [])),
-                _ => SearchPathResolver::new().resolve(req),
+                } => Ok(ResolvedKey::module(self.host.clone(), [])),
+                _ => self.fallback.resolve(req),
             }
         }
     }
@@ -87,7 +97,7 @@ mod host {
             ],
         );
         assert_eq!(host.search().name(), b"libpoints.so");
-        let host = ModuleHandle::from(host.with_search(search));
+        let host = ExternalModule::from(host.with_search(search));
         assert_eq!(host.search().name(), b"points.so");
         #[cfg(feature = "version")]
         {
@@ -95,16 +105,25 @@ mod host {
             assert_eq!(unsafe { **old }, 10);
         }
 
-        let linker = Linker::new().with_resolver(HostImports(host));
+        let mut other = LinkContext::for_process();
+        let shared = other.insert(ModuleSpec::new("host", host.clone()))?;
+        let linker = Linker::new().with_resolver(HostImports {
+            host,
+            fallback: SearchPathResolver::new(),
+        });
         let plugin = linker.run().load(&mut context, path)?;
         assert!(context.module_id(b"").is_none());
         let points = context.module_id("libpoints.so.1").unwrap();
         assert_eq!(context.module_id("libpoints.so"), Some(points));
+        assert!(context.module(points)?.ptr_eq(other.module(shared.id())?));
         let module = context.module(plugin.root())?;
         let score = unsafe { module.get::<extern "C" fn() -> i32>("score") }?.unwrap();
         assert_eq!(score(), 42);
+
         drop(plugin.release(&mut context)?);
         assert!(context.is_empty());
+        assert!(other.module(shared.id())?.state().is_initialized());
+        drop(other.release(shared)?);
         Ok(())
     }
 }
@@ -121,12 +140,96 @@ fn generated_elf32() -> Result<()> {
         .with_mmap(AllocMmap::new())
         .run(domain)
         .load(ElfBinary::new(image.soname, &image.bytes))?;
-    let library = Relocator::new()
-        .run(raw)
-        .relocate()?
-        .into_dynamic()
-        .unwrap();
+    let LoadedElf::Dynamic(library) = Relocator::new().run(raw).relocate()? else {
+        panic!("expected a dynamic image");
+    };
     let revision = unsafe { library.get::<*const [u8; 3]>("revision") }?.unwrap();
     assert_eq!(unsafe { &**revision }, b"1.2");
+    Ok(())
+}
+
+#[test]
+fn borrowed_resolver_and_non_clone_binder() -> Result<()> {
+    use elf_loader::{
+        LinkContext, Linker,
+        arch::NativeArch,
+        lazy::{LazyBinder, LazyRuntime, LazySetup},
+        linker::{KeyResolver, ResolveRequest, ResolvedKey},
+    };
+
+    struct Embedded(Vec<u8>);
+    impl KeyResolver for Embedded {
+        type Root = ();
+
+        fn root_key<'a>(&self, _: &'a ()) -> &'a [u8] {
+            b"embedded.so"
+        }
+
+        fn resolve<'a>(&'a self, _: ResolveRequest<'_, ()>) -> Result<ResolvedKey<'a>> {
+            ResolvedKey::load(ElfBinary::new("embedded.so", &self.0))
+        }
+    }
+    struct NoPlt;
+    impl LazyBinder<NativeArch> for NoPlt {
+        fn prepare(&self, _: LazyRuntime<'_, NativeArch>) -> Result<Option<LazySetup>> {
+            panic!("an image without PLT entries needs no default binder setup")
+        }
+    }
+
+    let image = DsoBuilder::<NativeArch>::new("embedded.so")
+        .with_text([0])
+        .build()?;
+    let linker = Linker::new()
+        .map_loader(|loader| loader.with_mmap(AllocMmap::new()))
+        .with_resolver(Embedded(image.bytes))
+        .map_relocator(|r| r.with_lazy_binder(NoPlt));
+    let mut context = LinkContext::for_process();
+    let load = linker.run().load(&mut context, ())?;
+    drop(linker);
+    assert_eq!(context.module_id("embedded.so"), Some(load.root()));
+    drop(load.release(&mut context)?);
+    Ok(())
+}
+
+#[test]
+fn global_visibility_follows_module_lifetime() -> Result<()> {
+    use elf_loader::{
+        LinkContext,
+        image::{Module, SyntheticModule},
+        linker::ModuleSpec,
+    };
+
+    let mut context = LinkContext::for_process();
+    let provider = SyntheticModule::new(context.domain(), "provider", []);
+    let root = SyntheticModule::new(context.domain(), "root", []);
+    let dep = provider.state().instance_id();
+    let [root, provider] = context
+        .insert_batch([
+            ModuleSpec::new("root", root).dependencies([dep]),
+            ModuleSpec::new("provider", provider),
+        ])?
+        .into_vec()
+        .try_into()
+        .unwrap();
+    context.extend_global(&[root.id(), root.id()])?;
+    let snapshot = context.global_scope().modules();
+    context.promote_global(root.id())?;
+    assert_eq!(snapshot.len(), 1);
+    let global = context.global_scope().modules();
+    assert_eq!(global.len(), 2);
+    assert_eq!(global[0].search().name(), b"root");
+    assert_eq!(global[1].search().name(), b"provider");
+
+    let stale = provider.id();
+    drop(context.release(provider)?);
+    drop(context.release(root)?);
+    assert!(context.global_scope().modules().is_empty());
+    let new = SyntheticModule::new(context.domain(), "new", []);
+    let lease = context.insert(ModuleSpec::new("new", new))?;
+    assert!(context.extend_global(&[lease.id(), stale]).is_err());
+    assert!(context.global_scope().modules().is_empty());
+    context.promote_global(lease.id())?;
+    assert_eq!(context.global_scope().modules().len(), 1);
+    drop(context.release(lease)?);
     Ok(())
 }

@@ -9,7 +9,7 @@ use crate::{
     elf::ElfPhdr,
     image::LoadedCore,
     input::Path,
-    lazy::{LazyBinder, SupportLazy},
+    lazy::LazyBinder,
     memory::{HostRegion, RegionAccess, VmAddr},
     observer::RelocationObserver,
     relocation::{Relocatable, RelocateArgs, RelocationArch},
@@ -45,11 +45,6 @@ where
     /// A relocatable object file (typically `.o`).
     #[cfg(feature = "object")]
     Object(RawObject<D, Arch, R, Tls>),
-}
-
-impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
-    SupportLazy for RawElf<D, Arch, R, Tls>
-{
 }
 
 /// A fully relocated and ready-to-use ELF module.
@@ -109,14 +104,14 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         self.path().file_name()
     }
 
-    /// Returns the entry point of the ELF file.
+    /// Returns the runtime entry address, or `None` for objects and images without an entry point.
     #[inline]
-    pub fn entry(&self) -> usize {
+    pub fn entry(&self) -> Option<VmAddr> {
         match self {
             RawElf::Dynamic(dynamic) => dynamic.entry(),
             RawElf::Static(exec) => exec.entry(),
             #[cfg(feature = "object")]
-            RawElf::Object(_) => 0,
+            RawElf::Object(_) => None,
         }
     }
 
@@ -157,62 +152,6 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
 impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
     LoadedElf<D, Arch, R, Tls>
 {
-    /// Consumes a dynamic image, returning `None` for other variants.
-    #[inline]
-    pub fn into_dynamic(self) -> Option<LoadedCore<D, Arch, R, Tls>> {
-        match self {
-            LoadedElf::Dynamic(dynamic) => Some(dynamic),
-            _ => None,
-        }
-    }
-
-    /// Consumes a static image, returning `None` for other variants.
-    #[inline]
-    pub fn into_static(self) -> Option<StaticExec<D, Arch, R, Tls>> {
-        match self {
-            LoadedElf::Static(exec) => Some(exec),
-            _ => None,
-        }
-    }
-
-    /// Consumes an object file, returning `None` for other variants.
-    #[cfg(feature = "object")]
-    #[inline]
-    pub fn into_object(self) -> Option<LoadedCore<D, Arch, R, Tls>> {
-        match self {
-            LoadedElf::Object(object) => Some(object),
-            _ => None,
-        }
-    }
-
-    /// Borrows a dynamic image, returning `None` for other variants.
-    #[inline]
-    pub fn as_dynamic(&self) -> Option<&LoadedCore<D, Arch, R, Tls>> {
-        match self {
-            LoadedElf::Dynamic(dynamic) => Some(dynamic),
-            _ => None,
-        }
-    }
-
-    /// Borrows a static image, returning `None` for other variants.
-    #[inline]
-    pub fn as_static(&self) -> Option<&StaticExec<D, Arch, R, Tls>> {
-        match self {
-            LoadedElf::Static(exec) => Some(exec),
-            _ => None,
-        }
-    }
-
-    /// Borrows an object file, returning `None` for other variants.
-    #[cfg(feature = "object")]
-    #[inline]
-    pub fn as_object(&self) -> Option<&LoadedCore<D, Arch, R, Tls>> {
-        match self {
-            LoadedElf::Object(object) => Some(object),
-            _ => None,
-        }
-    }
-
     /// Returns the loader source path or caller-provided source identifier.
     #[inline]
     pub fn path(&self) -> &Path {
@@ -249,21 +188,27 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
 
     fn relocate<Obs, Binder>(
         self,
-        args: RelocateArgs<'_, Arch, Obs, Binder>,
+        args: RelocateArgs<'_, Arch, Binder>,
+        observer: &mut Obs,
     ) -> Result<Self::Output>
     where
         Obs: RelocationObserver<Arch> + ?Sized,
         Binder: LazyBinder<Arch> + ?Sized,
     {
         match self {
-            RawElf::Dynamic(dynamic) => {
-                Ok(LoadedElf::Dynamic(Relocatable::relocate(dynamic, args)?))
+            RawElf::Dynamic(dynamic) => Ok(LoadedElf::Dynamic(Relocatable::relocate(
+                dynamic, args, observer,
+            )?)),
+            RawElf::Static(exec) => {
+                args.binding.check_lazy_support(false)?;
+                Ok(LoadedElf::Static(exec))
             }
-            RawElf::Static(exec) => Ok(LoadedElf::Static(exec)),
             #[cfg(feature = "object")]
-            RawElf::Object(relocatable) => {
-                Ok(LoadedElf::Object(Relocatable::relocate(relocatable, args)?))
-            }
+            RawElf::Object(relocatable) => Ok(LoadedElf::Object(Relocatable::relocate(
+                relocatable,
+                args,
+                observer,
+            )?)),
         }
     }
 }

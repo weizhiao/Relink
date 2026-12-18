@@ -1,11 +1,11 @@
 //! Dynamic ELF relocation.
 use crate::{
-    ByteRepr, LazyBindingError, RelocReason, RelocationError, Result,
+    ByteRepr, RelocReason, Result,
     arch::NativeArch,
     elf::{ElfDynamicTag, ElfLayout, ElfRelEntry, ElfRelType, ElfRelr, ElfSectionType, ElfWord},
     error::RelocTableError,
     hint::{likely, unlikely},
-    image::{GlobalScope, LoadedCore, Module, RawDynamic},
+    image::{GlobalScope, LoadedCore, Module, ModuleScope, RawDynamic},
     lazy::{LazyBinder, LazyRuntime, install_plt, relocate_jump_slot},
     logging,
     memory::{ImageMemory, ImageMemoryExt, MappedView, RegionAccess, VmOffset},
@@ -36,7 +36,8 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
 
     pub(crate) fn relocate_impl<Obs, Binder>(
         self,
-        args: RelocateArgs<'_, Arch, Obs, Binder>,
+        args: RelocateArgs<'_, Arch, Binder>,
+        observer: &mut Obs,
     ) -> Result<LoadedCore<D, Arch, R, Tls>>
     where
         D: Send + Sync + 'static,
@@ -54,14 +55,14 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
             lookup_order,
             run_init,
             lazy_binder,
-            observer,
             ..
         } = args;
+        let scope = scope.unwrap_or_else(|| ModuleScope::new(self.domain_id()));
         let relocation = self.relocation();
 
         let wants_lazy = match binding {
             BindingMode::Eager => false,
-            BindingMode::Default => self.is_lazy(),
+            BindingMode::Default => self.allows_lazy_binding() && !relocation.pltrel().is_empty(),
             BindingMode::Lazy => true,
         };
         let setup = if wants_lazy {
@@ -69,13 +70,21 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         } else {
             None
         };
-        if matches!(binding, BindingMode::Lazy) && setup.is_none() {
-            return Err(RelocationError::LazyBinding(LazyBindingError::Unsupported).into());
-        }
+        binding.check_lazy_support(setup.is_some())?;
+        // Even a compatible binder has nothing to patch in an image without
+        // jump slots. Such images can still receive full RELRO protection.
+        let setup = setup.filter(|_| {
+            relocation
+                .pltrel()
+                .iter()
+                .any(|rel| rel.r_type() == Arch::JUMP_SLOT)
+        });
         let lazy = setup.is_some();
         if let Some(setup) = setup {
             logging::debug!("Using lazy binding for {}", self.name().escape_ascii());
             install_plt(setup, &self)?;
+            // Relocation callbacks and constructors can already call through the PLT.
+            self.set_lazy_lookup(&scope, global.as_ref(), symbols.as_ref(), lookup_order);
         }
         // Stabilize global lookup order and retain providers until dependency
         // bindings have been installed on the relocated module.
@@ -92,7 +101,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         let mut helper = RelocHelper::new(
             &self,
             &resolver,
-            BindingDeps::new(),
+            BindingDeps::default(),
             self.inner.exports.elf_symbols().view(),
             self.segments(),
             observer,
@@ -138,10 +147,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
 
         let core = self.into_core();
         bindings.install(core.state());
-        let loaded = unsafe {
-            LoadedCore::from_relocated(core, scope, global.as_ref(), symbols, lookup_order)
-        };
-        Ok(loaded)
+        Ok(LoadedCore::from_relocated(core, scope))
     }
 }
 
@@ -245,9 +251,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         let base = self.segments().base();
         let reloc = self.relocation();
 
-        // Process PLT relocations
-        let pltrel = reloc.pltrel.as_slice();
-        for rel in pltrel {
+        for rel in reloc.pltrel.as_slice() {
             let place = base + rel.r_offset();
             if !helper.handle_pre(rel, place)?.is_unhandled() {
                 continue;

@@ -6,7 +6,7 @@ use crate::{
     elf::SymbolLookup,
     input::ModuleSourceId,
     memory::VmAddr,
-    relocation::RelocationArch,
+    relocation::{BindingDeps, RelocationArch},
     runtime::{AddressSpaceId, Domain, DomainId},
     sync::{Arc, AtomicU8, AtomicUsize, Ordering, Weak, arc_unsize},
 };
@@ -71,15 +71,7 @@ pub struct ModuleState {
     id: ModuleInstanceId,
     domain: DomainId,
     phase: AtomicU8,
-    // Relocation facts follow this concrete module across context imports.
-    // Context-specific pin counts remain owned by LinkContext.
-    effects: Mutex<ModuleEffects>,
-}
-
-#[derive(Default)]
-struct ModuleEffects {
-    bindings: Vec<ModuleInstanceId>,
-    pins: Vec<ModuleInstanceId>,
+    deps: Mutex<BindingDeps>,
 }
 
 /// Non-owning identity of one loaded module instance.
@@ -118,6 +110,11 @@ impl ModuleInstanceId {
         }
     }
 
+    // Staged sources already store the source identity as their map key.
+    pub(crate) const fn serial(self) -> NonZeroUsize {
+        self.instance
+    }
+
     /// Returns the stable identity of the source backing this instance.
     #[inline]
     pub const fn source_id(self) -> ModuleSourceId {
@@ -133,7 +130,7 @@ impl ModuleState {
             id: ModuleInstanceId::new(source),
             domain,
             phase: AtomicU8::new(UNINITIALIZED),
-            effects: Mutex::new(ModuleEffects::default()),
+            deps: Mutex::new(BindingDeps::default()),
         }
     }
 
@@ -144,7 +141,7 @@ impl ModuleState {
             id: ModuleInstanceId::new(source),
             domain,
             phase: AtomicU8::new(INITIALIZED),
-            effects: Mutex::new(ModuleEffects::default()),
+            deps: Mutex::new(BindingDeps::default()),
         }
     }
 
@@ -165,8 +162,12 @@ impl ModuleState {
         &self,
         f: impl FnOnce(&[ModuleInstanceId], &[ModuleInstanceId]) -> T,
     ) -> T {
-        let effects = self.effects.lock();
-        f(&effects.bindings, &effects.pins)
+        let deps = self.deps.lock();
+        f(deps.providers(), deps.pins())
+    }
+
+    pub(crate) fn is_finalized(&self) -> bool {
+        self.phase.load(Ordering::Acquire) == FINALIZED
     }
 
     pub(crate) fn install_effects(
@@ -174,17 +175,9 @@ impl ModuleState {
         bindings: impl IntoIterator<Item = ModuleInstanceId>,
         pins: impl IntoIterator<Item = ModuleInstanceId>,
     ) {
-        let mut effects = self.effects.lock();
-        for binding in bindings {
-            if binding != self.id && !effects.bindings.contains(&binding) {
-                effects.bindings.push(binding);
-            }
-        }
-        for pin in pins {
-            if !effects.pins.contains(&pin) {
-                effects.pins.push(pin);
-            }
-        }
+        self.deps
+            .lock()
+            .extend(bindings.into_iter().filter(|id| *id != self.id), pins);
     }
 
     /// Records that this module must remain committed once publication succeeds.
@@ -271,7 +264,8 @@ impl Default for ModuleState {
 }
 
 /// A shared module handle.
-/// Clones keep the same module alive; finalization occurs when its owner is dropped.
+/// Clones keep the module allocation alive. A linker may run finalizers
+/// before releasing the last handle to a detached image.
 pub struct ModuleHandle<Arch: RelocationArch = NativeArch> {
     module: Arc<dyn Module<Arch>>,
 }
@@ -288,8 +282,8 @@ impl<Arch: RelocationArch> Clone for ModuleHandle<Arch> {
 impl<Arch: RelocationArch> ModuleHandle<Arch> {
     /// Creates the canonical shared handle for a module.
     ///
-    /// Clone this handle when the same logical module is used in another scope
-    /// or link context.
+    /// Clones can be used in other lookup scopes. For registration in a link
+    /// context, construct an [`ExternalModule`](crate::linker::ExternalModule) instead.
     #[inline]
     pub fn new<M>(module: M) -> Self
     where
@@ -338,28 +332,23 @@ impl<Arch: RelocationArch> AsRef<dyn Module<Arch>> for ModuleHandle<Arch> {
     }
 }
 
-/// An ordered list of modules for symbol lookup that keeps its modules alive.
+/// An ordered snapshot of module handles for symbol lookup.
 ///
 /// Changes to a clone do not affect other copies. Added modules must match the
 /// scope's [`DomainId`]. Dereferences to a read-only module slice.
+///
+/// A snapshot keeps the allocations alive. To prevent a linker-loaded module
+/// from being finalized, keep its [`ModuleLease`](crate::linker::ModuleLease)
+/// active in its context.
 pub struct ModuleScope<Arch: RelocationArch = NativeArch> {
     modules: Arc<Vec<ModuleHandle<Arch>>>,
     domain: DomainId,
 }
 
-/// Local symbol scopes for immediate relocation and lazy binding.
-/// Linker-managed images normally use their dependency closure for lazy binding.
-pub struct LocalScope<Arch: RelocationArch = NativeArch> {
-    groups: Arc<[ModuleScope<Arch>]>,
-    lazy: ModuleScope<Arch>,
-}
-
-/// Weak references to the local and global scopes used by lazy binding.
-/// The linker's local scope is the requesting module's dependency closure.
-pub(crate) struct WeakLocalScope<Arch: RelocationArch = NativeArch> {
+/// The module borrows its lookup environment to avoid owning itself.
+pub(crate) struct LazyScope<Arch: RelocationArch> {
     local: Weak<Vec<ModuleHandle<Arch>>>,
     global: Option<Weak<GlobalScopeInner<Arch>>>,
-    domain: DomainId,
 }
 
 /// Shared live global lookup order owned by a [`LinkContext`](crate::LinkContext).
@@ -418,13 +407,25 @@ impl<Arch: RelocationArch> ModuleScope<Arch> {
         self.domain
     }
 
-    /// Checks compatibility without revisiting modules already admitted here.
-    pub(crate) fn check_scope(&self, other: &Self) -> Result<()> {
-        self.domain.ensure(other.domain)
+    /// Creates a snapshot after checking all modules against the domain.
+    pub fn try_from_modules<I, R>(domain: DomainId, modules: I) -> Result<Self>
+    where
+        I: IntoIterator<Item = R>,
+        R: Into<ModuleHandle<Arch>>,
+    {
+        Ok(Self::from_admitted(domain, Self::admit(domain, modules)?))
     }
 
-    fn check_module(&self, module: &ModuleHandle<Arch>) -> Result<()> {
-        self.domain.ensure(module.domain_id())
+    fn admit<I, R>(domain: DomainId, modules: I) -> Result<Vec<ModuleHandle<Arch>>>
+    where
+        I: IntoIterator<Item = R>,
+        R: Into<ModuleHandle<Arch>>,
+    {
+        let modules = modules.into_iter().map(Into::into).collect::<Vec<_>>();
+        for module in &modules {
+            domain.ensure(module.domain_id())?;
+        }
+        Ok(modules)
     }
 
     // Only context/session records that have already passed admission use this.
@@ -442,7 +443,7 @@ impl<Arch: RelocationArch> ModuleScope<Arch> {
 
     /// Admits a module without modifying existing snapshots.
     pub fn push(&mut self, module: ModuleHandle<Arch>) -> Result<()> {
-        self.check_module(&module)?;
+        self.domain.ensure(module.domain_id())?;
         self.push_admitted(module);
         Ok(())
     }
@@ -453,11 +454,7 @@ impl<Arch: RelocationArch> ModuleScope<Arch> {
         I: IntoIterator<Item = R>,
         R: Into<ModuleHandle<Arch>>,
     {
-        let modules = modules.into_iter().map(Into::into).collect::<Vec<_>>();
-        for module in &modules {
-            self.check_module(module)?;
-        }
-        self.modules = Arc::new(modules);
+        *self = Self::try_from_modules(self.domain, modules)?;
         Ok(())
     }
 
@@ -467,27 +464,16 @@ impl<Arch: RelocationArch> ModuleScope<Arch> {
         I: IntoIterator<Item = R>,
         R: Into<ModuleHandle<Arch>>,
     {
-        let modules = modules.into_iter().map(Into::into).collect::<Vec<_>>();
-        for module in &modules {
-            self.check_module(module)?;
+        let modules = Self::admit(self.domain, modules)?;
+        if !modules.is_empty() {
+            Arc::make_mut(&mut self.modules).extend(modules);
         }
-        Arc::make_mut(&mut self.modules).extend(modules);
         Ok(())
     }
 
     /// Retains only modules accepted by `keep` without modifying existing snapshots.
     pub fn retain(&mut self, keep: impl FnMut(&ModuleHandle<Arch>) -> bool) {
         Arc::make_mut(&mut self.modules).retain(keep);
-    }
-}
-
-impl<Arch: RelocationArch> Clone for LocalScope<Arch> {
-    #[inline]
-    fn clone(&self) -> Self {
-        Self {
-            groups: Arc::clone(&self.groups),
-            lazy: self.lazy.clone(),
-        }
     }
 }
 
@@ -500,133 +486,21 @@ impl<Arch: RelocationArch> Clone for GlobalScope<Arch> {
     }
 }
 
-impl<Arch> fmt::Debug for LocalScope<Arch>
-where
-    Arch: RelocationArch,
-{
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LocalScope")
-            .field("groups", &self.groups)
-            .field("lazy", &self.lazy)
-            .finish()
-    }
-}
-
-impl<Arch: RelocationArch> LocalScope<Arch> {
-    /// Creates an empty local scope bound to a fixed runtime.
-    pub fn empty(domain: DomainId) -> Self {
-        Self {
-            groups: Arc::from([]),
-            lazy: ModuleScope::new(domain),
-        }
-    }
-
-    /// Uses one admitted group for both eager and deferred lookup.
-    pub fn from_group(group: ModuleScope<Arch>) -> Self {
-        Self {
-            groups: Arc::from([group.clone()]),
-            lazy: group,
-        }
-    }
-
-    /// Combines compatible eager groups and a deferred scope.
-    pub fn new<I>(groups: I, lazy: ModuleScope<Arch>) -> Result<Self>
-    where
-        I: IntoIterator<Item = ModuleScope<Arch>>,
-    {
-        let groups = groups.into_iter().collect::<Arc<[_]>>();
-        for group in groups.iter() {
-            lazy.check_scope(group)?;
-        }
-        Ok(Self { groups, lazy })
-    }
-
-    /// Returns the complete runtime domain identity.
-    pub const fn domain_id(&self) -> DomainId {
-        self.lazy.domain_id()
-    }
-
-    pub(crate) fn check_scope(&self, other: &Self) -> Result<()> {
-        self.lazy.check_scope(&other.lazy)
-    }
-
+impl<Arch: RelocationArch> ModuleScope<Arch> {
     #[inline]
-    pub(crate) fn downgrade(&self, global: Option<&GlobalScope<Arch>>) -> WeakLocalScope<Arch> {
-        let domain = self.domain_id();
-        debug_assert!(global.is_none_or(|global| global.domain_id() == domain));
-        WeakLocalScope {
-            local: Arc::downgrade(&self.lazy.modules),
+    pub(crate) fn downgrade(&self, global: Option<&GlobalScope<Arch>>) -> LazyScope<Arch> {
+        debug_assert!(global.is_none_or(|global| global.domain_id() == self.domain));
+        LazyScope {
+            local: Arc::downgrade(&self.modules),
             global: global.map(GlobalScope::downgrade),
-            domain: self.lazy.domain,
         }
-    }
-
-    /// Returns the eager module groups in lookup order.
-    #[inline]
-    pub fn groups(&self) -> &[ModuleScope<Arch>] {
-        &self.groups
-    }
-
-    /// Returns the local scope retained for deferred PLT lookup.
-    #[inline]
-    pub const fn lazy_scope(&self) -> &ModuleScope<Arch> {
-        &self.lazy
-    }
-
-    /// Appends a compatible eager group without changing deferred lookup.
-    pub fn push_eager(&mut self, group: ModuleScope<Arch>) -> Result<()> {
-        self.extend_eager([group])
-    }
-
-    /// Appends compatible eager groups atomically.
-    pub fn extend_eager<I>(&mut self, groups: I) -> Result<()>
-    where
-        I: IntoIterator<Item = ModuleScope<Arch>>,
-    {
-        let groups = groups.into_iter().collect::<Vec<_>>();
-        for group in &groups {
-            self.lazy.check_scope(group)?;
-        }
-        let mut current = self.groups.to_vec();
-        current.extend(groups);
-        self.groups = Arc::from(current);
-        Ok(())
-    }
-
-    /// Iterates over eager lookup modules in order.
-    #[inline]
-    pub fn iter(&self) -> impl Iterator<Item = &ModuleHandle<Arch>> {
-        self.groups.iter().flat_map(|group| group.iter())
-    }
-
-    /// Returns the number of eager lookup entries.
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.groups.iter().map(|group| group.len()).sum()
-    }
-
-    /// Returns whether the eager lookup scope is empty.
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.groups.iter().all(|group| group.is_empty())
-    }
-
-    /// Replaces the local scope retained for deferred PLT lookup.
-    #[inline]
-    pub fn set_lazy_scope(&mut self, scope: ModuleScope<Arch>) -> Result<()> {
-        self.lazy.check_scope(&scope)?;
-        self.lazy = scope;
-        Ok(())
     }
 }
 
-impl<Arch: RelocationArch> WeakLocalScope<Arch> {
+impl<Arch: RelocationArch> LazyScope<Arch> {
     #[inline]
-    pub(crate) fn upgrade_local(&self) -> Option<ModuleScope<Arch>> {
-        Some(ModuleScope {
-            modules: self.local.upgrade()?,
-            domain: self.domain,
-        })
+    pub(crate) fn upgrade_local(&self) -> Option<Arc<Vec<ModuleHandle<Arch>>>> {
+        self.local.upgrade()
     }
 
     #[inline]
@@ -653,10 +527,6 @@ impl<Arch: RelocationArch> GlobalScope<Arch> {
     /// Returns the runtime domain shared by modules in this scope.
     pub fn domain_id(&self) -> DomainId {
         self.inner.domain
-    }
-
-    pub(crate) fn check_scope(&self, scope: &LocalScope<Arch>) -> Result<()> {
-        self.inner.domain.ensure(scope.domain_id())
     }
 
     #[inline]

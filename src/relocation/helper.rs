@@ -16,33 +16,42 @@ use alloc::{collections::BTreeMap, vec::Vec};
 
 /// Providers actually selected while relocating one module.
 ///
-/// Collection is kept separate from [`ModuleState`] so a failed relocation
-/// cannot leave lifetime edges installed for an image that was never published.
+/// Eager relocation collects these locally and installs them in [`ModuleState`]
+/// only on success. Lazy lookup updates the installed set directly.
+#[derive(Default)]
 pub(crate) struct BindingDeps {
     providers: Vec<ModuleInstanceId>,
     pins: Vec<ModuleInstanceId>,
 }
 
 impl BindingDeps {
-    #[inline]
-    pub(crate) const fn new() -> Self {
-        Self {
-            providers: Vec::new(),
-            pins: Vec::new(),
-        }
+    pub(crate) fn providers(&self) -> &[ModuleInstanceId] {
+        &self.providers
+    }
+
+    pub(crate) fn pins(&self) -> &[ModuleInstanceId] {
+        &self.pins
     }
 
     #[inline]
     pub(crate) fn record(&mut self, effect: BindingEffect) {
-        if let Some(provider) = effect.provider
-            && !self.providers.contains(&provider)
-        {
-            self.providers.push(provider);
+        self.extend(effect.provider, effect.pin());
+    }
+
+    pub(crate) fn extend(
+        &mut self,
+        providers: impl IntoIterator<Item = ModuleInstanceId>,
+        pins: impl IntoIterator<Item = ModuleInstanceId>,
+    ) {
+        for provider in providers {
+            if !self.providers.contains(&provider) {
+                self.providers.push(provider);
+            }
         }
-        if let Some(pin) = effect.pin()
-            && !self.pins.contains(&pin)
-        {
-            self.pins.push(pin);
+        for pin in pins {
+            if !self.pins.contains(&pin) {
+                self.pins.push(pin);
+            }
         }
     }
 
@@ -300,13 +309,15 @@ where
         }
         let cached = self.symbol_cache.as_ref().unwrap();
         let (resolved, effect) = cached.resolve(&**self.core)?;
-        let mut event =
-            SymbolBindingEvent::new(self.core, Some(rel), cached.symbol, cached.name, resolved);
+        let mut event = SymbolBindingEvent::new(
+            self.core,
+            Some(rel),
+            cached.symbol,
+            cached.name,
+            resolved,
+            effect,
+        );
         self.observer.on_symbol_binding(&mut event)?;
-        let resolved = event.into_resolved_addr();
-        if resolved.is_some() {
-            self.record_binding(effect);
-        }
-        Ok(resolved)
+        Ok(event.finish(&mut self.bindings))
     }
 }

@@ -4,7 +4,7 @@ mod libraries;
 #[path = "../benches/support/timing.rs"]
 mod timing;
 
-use elf_loader::{Linker, Loader, input::PathBuf};
+use elf_loader::{Linker, input::PathBuf};
 use std::{
     hint::black_box,
     time::{Duration, Instant},
@@ -67,9 +67,7 @@ fn main() {
     let cache = libraries::LibraryCache::new(false);
     let hosts = libraries::HostLibraries::new(&cache);
     let path = libraries::root_path(&cache, &name);
-    let linker = Linker::new()
-        .with_loader(Loader::new())
-        .with_resolver(cache.resolver());
+    let linker = Linker::new().with_resolver(cache.resolver());
     let measure = |iterations| {
         timing::measure(
             iterations as u64,

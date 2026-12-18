@@ -138,12 +138,14 @@ where
 
     fn relocate<Obs, Binder>(
         self,
-        args: RelocateArgs<'_, Arch, Obs, Binder>,
+        args: RelocateArgs<'_, Arch, Binder>,
+        observer: &mut Obs,
     ) -> Result<Self::Output>
     where
         Obs: RelocationObserver<Arch> + ?Sized,
         Binder: LazyBinder<Arch> + ?Sized,
     {
-        self.relocate_impl(args)
+        args.binding.check_lazy_support(false)?;
+        self.relocate_impl(args, observer)
     }
 }

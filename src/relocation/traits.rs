@@ -1,8 +1,8 @@
 use crate::{
-    ByteRepr, Result,
+    ByteRepr, LazyBindingError, RelocationError, Result,
     arch::ArchKind,
     elf::{ElfLayout, ElfMachine, ElfRelEntry, ElfRelocationType, ElfTarget, ElfWord},
-    image::{GlobalScope, LocalScope},
+    image::{GlobalScope, ModuleScope},
     lazy::{LazyBinder, LazyPlacement},
     memory::{ImageMemory, ImageMemoryExt, RegionAccess},
     observer::{RelocationEvent, RelocationObserver},
@@ -162,13 +162,25 @@ pub trait RelocationArch: Sized + 'static {
 /// or overrides it when lazy binding support is enabled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BindingMode {
-    /// Follow the ELF object's default binding behavior.
+    /// Follow the image's binding policy, using eager binding if no binder is available.
     #[default]
     Default,
     /// Force eager binding.
     Eager,
-    /// Force lazy binding.
+    /// Require lazy binding. Static images, relocatable objects, and dynamic
+    /// images without a compatible binder return [`LazyBindingError::Unsupported`].
+    /// A compatible binder is still required when the PLT has no jump slots.
+    /// In that case the loader leaves RELRO protection enabled.
     Lazy,
+}
+
+impl BindingMode {
+    pub(crate) fn check_lazy_support(self, supported: bool) -> Result<()> {
+        if self == Self::Lazy && !supported {
+            return Err(RelocationError::LazyBinding(LazyBindingError::Unsupported).into());
+        }
+        Ok(())
+    }
 }
 
 /// Precedence between the context-global and module-local lookup scopes.
@@ -187,15 +199,14 @@ pub enum LookupOrder {
 }
 
 /// Internal relocation configuration shared across raw image types.
-pub struct RelocateArgs<'a, Arch: RelocationArch, Obs: ?Sized, Binder: ?Sized> {
-    pub(crate) scope: LocalScope<Arch>,
+pub struct RelocateArgs<'a, Arch: RelocationArch, Binder: ?Sized> {
+    pub(crate) scope: Option<ModuleScope<Arch>>,
     pub(crate) global: Option<GlobalScope<Arch>>,
     pub(crate) symbols: Option<Arc<SymbolRegistry<Arch>>>,
     pub(crate) binding: BindingMode,
     pub(crate) lookup_order: LookupOrder,
     pub(crate) run_init: bool,
     pub(crate) lazy_binder: &'a Binder,
-    pub(crate) observer: &'a mut Obs,
 }
 
 /// A raw image that supports relocation for its associated architecture.
@@ -219,7 +230,8 @@ pub trait Relocatable<D = ()>: Sized {
     /// Executes relocation using the implementor's target architecture.
     fn relocate<Obs, Binder>(
         self,
-        args: RelocateArgs<'_, Self::Arch, Obs, Binder>,
+        args: RelocateArgs<'_, Self::Arch, Binder>,
+        observer: &mut Obs,
     ) -> Result<Self::Output>
     where
         Obs: RelocationObserver<Self::Arch> + ?Sized,

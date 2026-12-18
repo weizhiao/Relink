@@ -1,14 +1,14 @@
 use super::{
+    ExternalModule,
     resolver::{
         KeyResolver, LoaderVisitor, ResolveRequest, ResolvedDependency, ResolvedKey, ResolvedKind,
     },
     session::ResolveSession,
-    storage::{CommittedStorage, ModuleKey, ModuleSlot},
+    storage::{CommittedStorage, LoadGroup, ModuleKey, ModuleSlot},
 };
 use crate::{
     Result,
-    entity::EntitySet,
-    image::{Module, ModuleHandle, ModuleSearch, PathTokens, RawDynamic},
+    image::{Module, ModuleScope, ModuleSearch, PathTokens, RawDynamic},
     input::ModuleSourceId,
     loader::LoaderRun,
     memory::RegionAccess,
@@ -17,26 +17,13 @@ use crate::{
     relocation::RelocationArch,
     tls::TlsResolver,
 };
-use alloc::{boxed::Box, vec::Vec};
+use alloc::vec::Vec;
 
 #[inline]
 fn push_dep(deps: &mut Vec<ModuleSlot>, dep: ModuleSlot) {
     if !deps.contains(&dep) {
         deps.push(dep);
     }
-}
-
-fn search_aliases(
-    search: &ModuleSearch,
-    entry_key: &[u8],
-) -> (Option<ModuleKey>, Option<ModuleKey>) {
-    let path = search.path().as_bytes();
-    let path = (!path.is_empty() && path != entry_key).then(|| ModuleKey::from(path));
-    let soname = search
-        .soname()
-        .filter(|soname| *soname != entry_key && Some(*soname) != path.as_deref())
-        .map(ModuleKey::from);
-    (path, soname)
 }
 
 pub(super) struct ResolveContext<
@@ -84,6 +71,28 @@ where
             .or_else(|| self.session.module_for_source(id))
     }
 
+    fn reserve_named(
+        &mut self,
+        source: ModuleSourceId,
+        loader: Option<ModuleSlot>,
+        key: &ModuleKey,
+        search: &ModuleSearch,
+    ) -> ModuleSlot {
+        let slot = self.session.reserve_source(self.committed, source, loader);
+        self.session.bind_key(key.clone(), slot);
+        let path = search.path().as_bytes();
+        if !path.is_empty() && path != key.as_bytes() {
+            self.session.bind_key(path.into(), slot);
+        }
+        if let Some(soname) = search.soname()
+            && soname != key.as_bytes()
+            && (path.is_empty() || soname != path)
+        {
+            self.session.bind_key(soname.into(), slot);
+        }
+        slot
+    }
+
     pub(super) fn stage_dynamic(
         &mut self,
         entry_key: ModuleKey,
@@ -91,39 +100,19 @@ where
         loader: Option<ModuleSlot>,
     ) -> ModuleSlot {
         let source = payload.state().instance_id().source_id();
-        let (path, soname) = search_aliases(&payload.search, &entry_key);
-        let (slot, generation) = self.session.reserve_source(self.committed, source, loader);
-        self.session
-            .stage_dynamic(slot, generation, entry_key.clone(), payload);
-        self.session.bind_key(entry_key, slot);
-        if let Some(path) = path {
-            self.session.bind_key(path, slot);
-        }
-        if let Some(soname) = soname {
-            self.session.bind_key(soname, slot);
-        }
+        let slot = self.reserve_named(source, loader, &entry_key, &payload.search);
+        self.session.stage_dynamic(slot, entry_key, payload);
         slot
     }
 
     fn stage_module(
         &mut self,
         entry_key: ModuleKey,
-        module: ModuleHandle<Arch>,
+        module: ExternalModule<Arch>,
         parent: Option<ModuleSlot>,
     ) -> ModuleSlot {
-        let (path, soname) = search_aliases(module.search(), &entry_key);
-        let (slot, generation) =
-            self.session
-                .reserve_source(self.committed, module.source_id(), parent);
-        self.session
-            .stage_module(slot, generation, entry_key.clone(), module, Box::default());
-        self.session.bind_key(entry_key, slot);
-        if let Some(path) = path {
-            self.session.bind_key(path, slot);
-        }
-        if let Some(soname) = soname {
-            self.session.bind_key(soname, slot);
-        }
+        let slot = self.reserve_named(module.source_id(), parent, &entry_key, module.search());
+        self.session.stage_module(slot, entry_key, module);
         slot
     }
 
@@ -159,6 +148,7 @@ where
                         self.session.bind_key(entry_key, slot);
                         slot
                     } else {
+                        module.ensure_live()?;
                         module_deps = Some(deps);
                         self.stage_module(entry_key, module, parent)
                     }
@@ -183,16 +173,6 @@ where
             self.session.pin(slot);
         }
         Ok(slot)
-    }
-
-    fn known_direct_deps(&self, slot: ModuleSlot) -> Option<&[ModuleSlot]> {
-        if let Some(direct_deps) = self.session.direct_deps(slot) {
-            return Some(direct_deps);
-        }
-
-        self.committed
-            .module(slot)
-            .map(|module| module.direct_deps())
     }
 
     fn source(&self, slot: ModuleSlot) -> &RawDynamic<D, Arch, R, Tls> {
@@ -233,7 +213,7 @@ where
         &self,
         root: Resolver::Root,
         caller: Option<ModuleSlot>,
-        resolver: &Resolver,
+        resolver: &'cfg Resolver,
     ) -> Result<ResolvedKey<'cfg, Arch>>
     where
         Resolver: KeyResolver<Arch>,
@@ -267,7 +247,7 @@ where
         Ok(self.module_for_source(source))
     }
 
-    fn direct_deps_for<Obs, M, Resolver>(
+    fn pending_deps_for<Obs, M, Resolver>(
         &mut self,
         slot: ModuleSlot,
         loader: &mut LoaderRun<'_, Obs, D, Tls, Arch, M>,
@@ -278,20 +258,7 @@ where
         Obs: LoadObserver<D, Arch>,
         M: Mmap<Region = R>,
     {
-        if !self.session.contains_pending(slot) && self.committed.contains_module(slot) {
-            self.session.track(slot, self.committed.generation(slot));
-            if self.session.direct_deps(slot).is_none() {
-                let direct_deps = self
-                    .committed
-                    .module(slot)
-                    .expect("committed module must remain available while resolving")
-                    .direct_deps()
-                    .to_vec()
-                    .into_boxed_slice();
-                self.session.cache_committed_deps(slot, direct_deps);
-            }
-        }
-        if self.known_direct_deps(slot).is_none() {
+        if self.session.direct_deps(slot).is_none() {
             let needed_len = self.source(slot).needed_libs().len();
             let mut direct_deps = Vec::with_capacity(needed_len);
             for idx in 0..needed_len {
@@ -321,7 +288,8 @@ where
             self.session.set_direct_deps(slot, direct_deps);
         }
         Ok(self
-            .known_direct_deps(slot)
+            .session
+            .direct_deps(slot)
             .expect("resolved module must retain its direct dependencies"))
     }
 
@@ -330,33 +298,44 @@ where
         root: ModuleSlot,
         loader: &mut LoaderRun<'_, Obs, D, Tls, Arch, M>,
         resolver: &Resolver,
-    ) -> Result<()>
+    ) -> Result<Option<ModuleScope<Arch>>>
     where
         Resolver: KeyResolver<Arch>,
         Obs: LoadObserver<D, Arch>,
         M: Mmap<Region = R>,
     {
-        if !self.session.contains_pending(root) {
-            self.session.track(root, self.committed.generation(root));
-            return Ok(());
+        if self.committed.contains_module(root) {
+            self.session
+                .track_committed(self.committed.make_module_id(root));
+            return Ok(None);
         }
 
-        let mut visited = EntitySet::default();
-        visited.insert(root);
-        let mut group_order = Vec::new();
-        group_order.push(root);
-        let mut cursor = 0;
-        while cursor < group_order.len() {
-            let slot = group_order[cursor];
-            cursor += 1;
-            for &dep in self.direct_deps_for(slot, loader, resolver)? {
-                if visited.insert(dep) {
-                    group_order.push(dep);
-                }
+        let mut group = LoadGroup::new(root);
+        let mut members = Vec::new();
+        while let Some(slot) = group.next() {
+            if let Some(entry) = self.committed.module(slot) {
+                // LoadGroup visits each slot once, so each committed id needs one check.
+                self.session
+                    .track_committed(self.committed.make_module_id(slot));
+                group.extend(entry.direct_deps());
+                members.push(entry.handle().clone());
+                continue;
             }
+            group.extend(self.pending_deps_for(slot, loader, resolver)?);
+            let module = if let Some(raw) = self.session.dynamic_payload(slot) {
+                raw.module_handle()
+            } else {
+                self.session
+                    .staged_module(slot)
+                    .expect("resolved module must have a handle")
+                    .clone()
+            };
+            members.push(module);
         }
-        self.session.set_group_order(group_order);
-        Ok(())
+        Ok(Some(ModuleScope::from_admitted(
+            self.committed.domain(),
+            members,
+        )))
     }
 
     pub(super) fn resolve_root<Obs, M, Resolver>(
@@ -373,8 +352,6 @@ where
         M: Mmap<Region = R>,
     {
         let resolved = self.resolve_root_input(root, caller, resolver)?;
-        let root = self.stage(request_key, resolved, caller, loader)?;
-        self.resolve_graph(root, loader, resolver)?;
-        Ok(root)
+        self.stage(request_key, resolved, caller, loader)
     }
 }

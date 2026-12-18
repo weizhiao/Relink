@@ -1,7 +1,10 @@
-use super::{super::ModuleKey, ResolveRequest};
+use super::{
+    super::{ExternalModule, ModuleKey},
+    ResolveRequest,
+};
 use crate::{
-    Result, arch::NativeArch, elf::ElfHeader, image::ModuleHandle, input::ElfReader,
-    loader::read_ehdr, relocation::RelocationArch,
+    Result, arch::NativeArch, elf::ElfHeader, input::ElfReader, loader::read_ehdr,
+    relocation::RelocationArch,
 };
 use alloc::{boxed::Box, vec::Vec};
 
@@ -19,7 +22,7 @@ pub(crate) enum ResolvedKind<'cfg, Arch: RelocationArch = NativeArch> {
     /// published and initialized with the transaction.
     Module {
         /// Module exposed for symbol lookup.
-        module: ModuleHandle<Arch>,
+        module: ExternalModule<Arch>,
         /// Dependencies resolved as part of this graph fragment.
         deps: Vec<ResolvedDependency<'cfg, Arch>>,
     },
@@ -74,10 +77,20 @@ impl<'cfg, Arch: RelocationArch> ResolvedKey<'cfg, Arch> {
         }
     }
 
-    /// Creates a result backed by a module not yet committed to this context.
+    /// Provides an externally managed module and its dependencies.
+    ///
+    /// Use [`Self::load`] for a fresh image when the original was loaded by
+    /// [`crate::Linker`] or uses lazy binding.
+    ///
+    /// ```compile_fail,E0277
+    /// use elf_loader::{image::ModuleHandle, linker::ResolvedKey};
+    /// fn resolve(handle: ModuleHandle) {
+    ///     let _: ResolvedKey<'_> = ResolvedKey::module(handle, []);
+    /// }
+    /// ```
     #[inline]
     pub fn module(
-        module: impl Into<ModuleHandle<Arch>>,
+        module: impl Into<ExternalModule<Arch>>,
         deps: impl Into<Vec<ResolvedDependency<'cfg, Arch>>>,
     ) -> Self {
         Self {
@@ -142,6 +155,11 @@ pub trait KeyResolver<Arch: RelocationArch = NativeArch> {
     }
 
     /// Resolves a root input or one `DT_NEEDED` dependency.
-    fn resolve<'cfg>(&self, req: ResolveRequest<'_, Self::Root>)
-    -> Result<ResolvedKey<'cfg, Arch>>;
+    ///
+    /// Readers may borrow ELF bytes from the resolver for the duration of
+    /// loading. The request's search metadata is only valid during this call.
+    fn resolve<'cfg>(
+        &'cfg self,
+        req: ResolveRequest<'_, Self::Root>,
+    ) -> Result<ResolvedKey<'cfg, Arch>>;
 }

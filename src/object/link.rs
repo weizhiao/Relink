@@ -5,8 +5,8 @@ use crate::{
         ElfSymbol, ElfSymbolType, ElfWord, Lifecycle,
     },
     image::{
-        ElfCore, GlobalScope, LoadedCore, Module, RawObject, SymbolLookup, SymbolMap, SymbolName,
-        SyntheticSymbol,
+        ElfCore, GlobalScope, LoadedCore, Module, ModuleScope, RawObject, SymbolLookup, SymbolMap,
+        SymbolName, SyntheticSymbol,
     },
     lazy::LazyBinder,
     logging,
@@ -30,7 +30,8 @@ where
 {
     pub(crate) fn relocate_impl<Obs, Binder>(
         self,
-        args: RelocateArgs<'_, Arch, Obs, Binder>,
+        args: RelocateArgs<'_, Arch, Binder>,
+        observer: &mut Obs,
     ) -> Result<LoadedCore<D, Arch, R, Tls>>
     where
         Obs: RelocationObserver<Arch> + ?Sized,
@@ -43,9 +44,9 @@ where
             symbols,
             lookup_order,
             run_init,
-            observer,
             ..
         } = args;
+        let scope = scope.unwrap_or_else(|| ModuleScope::new(self.core.domain_id()));
         // Stabilize global lookup order and retain providers until dependency
         // bindings have been installed on the relocated module.
         let global_snapshot = global.as_ref().map(GlobalScope::modules);
@@ -58,7 +59,7 @@ where
             self.core.symbolic(),
             lookup_order,
         );
-        let mut bindings = BindingDeps::new();
+        let mut bindings = BindingDeps::default();
         let relocation_segments =
             ObjectSegmentView::new(self.core.segments(), self.init_segments.as_ref());
         // This pass consumes the raw object and exclusively binds its symbol table.
@@ -159,9 +160,7 @@ where
         logging::info!("Relocation completed for {}", core.name().escape_ascii());
 
         bindings.install(core.state());
-        Ok(unsafe {
-            LoadedCore::from_relocated(core, scope, global.as_ref(), symbols, lookup_order)
-        })
+        Ok(LoadedCore::from_relocated(core, scope))
     }
 
     fn simplify_symbols<Obs>(
@@ -203,12 +202,11 @@ where
                                 .then_some(got_base)
                         });
                     let mut event =
-                        SymbolBindingEvent::new(core, None, symbol, entry.name(), resolved);
+                        SymbolBindingEvent::new(core, None, symbol, entry.name(), resolved, effect);
                     observer.on_symbol_binding(&mut event)?;
-                    let Some(resolved) = event.into_resolved_addr() else {
+                    let Some(resolved) = event.finish(bindings) else {
                         return Err(unresolved_symbol_error(core, entry.name()));
                     };
-                    bindings.record(effect);
                     resolved
                 } else {
                     let Some(section_id) = ElfSectionId::from_symbol_shndx(symbol.st_shndx())

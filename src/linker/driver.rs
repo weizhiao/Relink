@@ -82,8 +82,15 @@ impl LoadResult {
 /// [`Relocator`](crate::Relocator). Loaded modules belong to the supplied
 /// [`LinkContext`](crate::LinkContext), so the linker can be reused across contexts.
 ///
-/// Immediate relocation searches the full load group. Lazy PLT lookup searches
-/// the requesting module's dependency closure and the context's global scope.
+/// By default, relocation searches the global scope followed by the root and
+/// its dependencies in breadth-first order. Lazy PLT entries use the current
+/// global scope and the same local group on first use. Reusing a dependency
+/// in another load does not add that load's modules to its search order.
+///
+/// A module with lazy jump slots keeps its original load group alive in
+/// this context until it becomes unreachable, even after its last slot resolves.
+/// Use eager binding to let a shared dependency outlive its original root
+/// when it does not bind to that root.
 ///
 /// # Example
 ///
@@ -191,18 +198,9 @@ where
         }
     }
 
-    /// Sets the relocator template used for loaded modules.
-    ///
-    /// Dynamic initialization remains deferred until after the module group is committed.
-    pub fn with_relocator<NewRelocBinder>(
-        self,
-        relocator: Relocator<NewRelocBinder>,
-    ) -> Linker<Arch, L, R, NewRelocBinder> {
-        self.map_relocator(|_| relocator)
-    }
-
     /// Reconfigures the relocator template used for loaded modules.
     ///
+    /// Use `map_relocator(|_| relocator)` to supply an existing configuration.
     /// Dynamic initialization remains deferred until after the module group is committed.
     pub fn map_relocator<NewRelocBinder>(
         self,
@@ -235,20 +233,8 @@ where
     Arch: RelocationArch,
     M: Mmap,
 {
-    /// Sets the loader template used to load root modules and dependencies.
-    #[allow(clippy::type_complexity)]
-    pub fn with_loader<NewD, NewM>(
-        self,
-        loader: Loader<NewD, Arch, NewM>,
-    ) -> Linker<Arch, Loader<NewD, Arch, NewM>, R, RelocBinder>
-    where
-        NewD: Send + Sync + 'static,
-        NewM: Mmap,
-    {
-        self.map_loader(|_| loader)
-    }
-
-    /// Reconfigures the underlying loader.
+    /// Reconfigures the loader used for root modules and dependencies.
+    /// Use `map_loader(|_| loader)` to supply an existing configuration.
     #[allow(clippy::type_complexity)]
     pub fn map_loader<NewD, NewM>(
         self,

@@ -735,7 +735,7 @@ impl Display for RelocationError {
 
 /// Structured lazy binding failure details.
 pub enum LazyBindingError {
-    /// The configured binder cannot provide lazy binding for the target environment.
+    /// The image or configured binder does not support lazy binding.
     Unsupported,
     /// The image has no GOT/PLTGOT entry to install lazy binding state.
     MissingGotPlt,
@@ -751,7 +751,7 @@ impl Display for LazyBindingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unsupported => {
-                f.write_str("lazy binding operation is not supported for this target architecture")
+                f.write_str("lazy binding is not supported by this image or binder")
             }
             Self::MissingGotPlt => f.write_str("missing GOT/PLTGOT entry"),
             Self::RelocIndexOutOfRange => f.write_str("relocation index is out of range"),
@@ -885,6 +885,11 @@ pub enum LinkContextError {
         /// Identity of the conflicting source.
         source: ModuleSourceId,
     },
+    /// An externally managed image with lazy binding cannot join a link context.
+    LazyBindingImport {
+        /// The image that uses lazy binding.
+        id: ModuleInstanceId,
+    },
     /// A graph dependency does not identify an available module instance.
     DependencyMissing {
         /// Missing module instance.
@@ -914,6 +919,9 @@ impl Display for LinkContextError {
                     f,
                     "module source {source:?} is occupied by another instance"
                 )
+            }
+            Self::LazyBindingImport { id } => {
+                write!(f, "cannot share module {id:?} because it uses lazy binding")
             }
             Self::DependencyMissing { id } => {
                 write!(f, "module dependency {id:?} is not available")
@@ -958,8 +966,6 @@ impl Display for LinkerError {
 pub enum TlsError {
     /// The current resolver does not support the requested TLS operation.
     ResolverUnsupported,
-    /// Thread storage is being destroyed or already mutably borrowed.
-    ThreadStorageUnavailable,
     /// The platform could not create or install thread-local storage.
     ThreadStorageFailed {
         /// Error code returned by the platform thread-storage operation.
@@ -983,9 +989,6 @@ impl Display for TlsError {
         match self {
             Self::ResolverUnsupported => {
                 f.write_str("TLS operation is not supported by the configured resolver")
-            }
-            Self::ThreadStorageUnavailable => {
-                f.write_str("TLS thread storage is being destroyed or is already borrowed")
             }
             Self::ThreadStorageFailed { code } => {
                 write!(f, "TLS thread storage operation failed with error: {code}")

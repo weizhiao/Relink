@@ -59,12 +59,6 @@ impl ArchKind {
         <NativeArch as RelocationArch>::KIND
     }
 
-    /// Returns whether this architecture is the current compilation target.
-    #[inline]
-    pub fn is_native(self) -> bool {
-        self == Self::native()
-    }
-
     /// Returns the ELF `e_machine` value for this architecture.
     #[inline]
     pub const fn e_machine(self) -> ElfMachine {

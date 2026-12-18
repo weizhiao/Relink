@@ -1,4 +1,7 @@
-use super::unload::{UnloadGroup, UnloadedModule};
+use super::{
+    ExternalModule,
+    unload::{UnloadGroup, UnloadedModule, finalize_managed},
+};
 use crate::{
     LinkContextError, LinkerError, Result,
     arch::NativeArch,
@@ -12,7 +15,7 @@ use crate::{
 };
 use alloc::{
     boxed::Box,
-    collections::{BTreeMap, btree_map::Entry},
+    collections::{BTreeMap, VecDeque, btree_map::Entry},
     string::String,
     vec::Vec,
 };
@@ -152,6 +155,30 @@ impl EntityRef for ModuleSlot {
     }
 }
 
+/// Breadth-first traversal in dependency declaration order, including the root.
+pub(super) struct LoadGroup {
+    queue: VecDeque<ModuleSlot>,
+    seen: EntitySet<ModuleSlot>,
+}
+
+impl LoadGroup {
+    pub(super) fn new(root: ModuleSlot) -> Self {
+        Self {
+            queue: VecDeque::from([root]),
+            seen: [root].into_iter().collect(),
+        }
+    }
+
+    pub(super) fn next(&mut self) -> Option<ModuleSlot> {
+        self.queue.pop_front()
+    }
+
+    pub(super) fn extend(&mut self, deps: &[ModuleSlot]) {
+        self.queue
+            .extend(deps.iter().copied().filter(|&dep| self.seen.insert(dep)));
+    }
+}
+
 /// Identity of one committed module incarnation in a
 /// [`LinkContext`](super::LinkContext).
 ///
@@ -166,11 +193,7 @@ pub struct ModuleId {
 
 impl ModuleId {
     #[inline]
-    pub(in crate::linker) const fn from_slot(
-        context: ContextId,
-        slot: ModuleSlot,
-        generation: u32,
-    ) -> Self {
+    const fn from_slot(context: ContextId, slot: ModuleSlot, generation: u32) -> Self {
         Self {
             context,
             slot,
@@ -254,12 +277,6 @@ where
     Arch: RelocationArch,
 {
     #[inline]
-    pub(super) fn cache_load_group(&mut self, scope: ModuleScope<Arch>) {
-        debug_assert!(self.entry.load_group.is_none());
-        self.entry.load_group = Some(scope);
-    }
-
-    #[inline]
     pub(crate) fn acquire_root(&mut self) {
         self.entry.roots = self
             .entry
@@ -302,7 +319,7 @@ where
     }
 }
 
-pub(in crate::linker) type ReservationReturns = Arc<Mutex<Vec<(ModuleSlot, u32)>>>;
+pub(in crate::linker) type ReservationReturns = Arc<Mutex<Vec<ModuleSlot>>>;
 
 pub(crate) struct CommittedStorage<Meta = (), Arch: RelocationArch = NativeArch> {
     context: ContextId,
@@ -427,11 +444,6 @@ where
     }
 
     #[inline]
-    pub(in crate::linker) fn generation(&self, slot: ModuleSlot) -> u32 {
-        self.entries[slot].generation
-    }
-
-    #[inline]
     pub(in crate::linker) fn module_for_source(
         &self,
         source: ModuleSourceId,
@@ -507,20 +519,49 @@ where
         result
     }
 
+    // Global membership lasts until this entry is removed. Traversal must
+    // still visit the dependencies of an already visible module.
+    pub(super) fn promote_global(
+        &mut self,
+        slot: ModuleSlot,
+        global: &mut ModuleScope<Arch>,
+    ) -> &[ModuleSlot] {
+        let entry = self.entries[slot]
+            .entry
+            .as_mut()
+            .expect("global module must be committed");
+        if !entry.global {
+            global.push_admitted(entry.module.clone());
+            entry.global = true;
+        }
+        &entry.direct_deps
+    }
+
+    pub(super) fn extend_global(
+        &mut self,
+        modules: &[ModuleId],
+        global: &mut ModuleScope<Arch>,
+    ) -> Result<()> {
+        for &id in modules {
+            self.checked_module(id)?;
+        }
+        for id in modules {
+            self.promote_global(id.slot, global);
+        }
+        Ok(())
+    }
+
     pub(crate) fn reservation_returns(&self) -> ReservationReturns {
         Arc::clone(&self.reservation_returns)
     }
 
     pub(crate) fn reclaim_returned_slots(&mut self) {
         let mut returned = self.reservation_returns.lock();
-        for (slot, generation) in returned.drain(..) {
-            let cell = &mut self.entries[slot];
-            assert_eq!(
-                cell.generation, generation,
-                "returned reservation must match the slot generation"
+        for slot in returned.drain(..) {
+            assert!(
+                self.entries[slot].entry.is_none(),
+                "returned reservation must be vacant"
             );
-            assert!(cell.entry.is_none(), "returned reservation must be vacant");
-            cell.advance_generation();
             self.free_slots.push(slot);
         }
     }
@@ -535,16 +576,48 @@ where
         })
     }
 
-    pub(crate) fn remove_batch(
+    /// Direct dependency edges are immutable for a committed instance.
+    pub(super) fn load_group(&mut self, root: ModuleSlot) -> ModuleScope<Arch> {
+        let entry = self
+            .module(root)
+            .expect("load group root must be committed");
+        if let Some(scope) = &entry.load_group {
+            return scope.clone();
+        }
+
+        let mut members = Vec::new();
+        let mut group = LoadGroup::new(root);
+        while let Some(slot) = group.next() {
+            let module = self
+                .module(slot)
+                .expect("load group members must be committed");
+            members.push(module.handle().clone());
+            group.extend(module.direct_deps());
+        }
+        let scope = ModuleScope::from_admitted(self.domain, members);
+        self.entries[root]
+            .entry
+            .as_mut()
+            .expect("load group root must be committed")
+            .load_group = Some(scope.clone());
+        scope
+    }
+
+    pub(super) fn remove_unreachable(
         &mut self,
-        order: Vec<ModuleSlot>,
         reachable: &EntitySet<ModuleSlot>,
+        mut order: Vec<ModuleSlot>,
     ) -> UnloadGroup<Meta, Arch> {
+        debug_assert!(order.is_empty());
+        order.extend(
+            self.lifecycle()
+                .rev()
+                .filter(|&slot| !reachable.contains(slot)),
+        );
+
         let mut modules = Vec::with_capacity(order.len());
         for &slot in &order {
-            let id = self.make_module_id(slot);
-            let (module, retained, meta) = self.remove(slot);
-            modules.push(UnloadedModule::new(id, module, retained, meta));
+            modules.push(self.remove(slot));
         }
         if !modules.is_empty() {
             // Reuse the unload order if the empty free list would otherwise grow.
@@ -560,7 +633,8 @@ where
     }
 
     #[inline]
-    fn remove(&mut self, slot: ModuleSlot) -> (ModuleHandle<Arch>, ModuleScope<Arch>, Meta) {
+    fn remove(&mut self, slot: ModuleSlot) -> UnloadedModule<Meta, Arch> {
+        let id = self.make_module_id(slot);
         let entry = {
             let cell = &mut self.entries[slot];
             let entry = cell
@@ -584,7 +658,13 @@ where
             .remove(&entry.module.source_id())
             .expect("committed module must have a source entry");
         assert_eq!(indexed, slot, "module source must refer to its slot");
-        (entry.module, entry.retained, entry.meta)
+        UnloadedModule::new(
+            id,
+            entry.module,
+            entry.managed,
+            entry.load_group,
+            entry.meta,
+        )
     }
 
     fn prune_removed(&mut self, reachable: &EntitySet<ModuleSlot>) {
@@ -646,8 +726,7 @@ impl<Meta, Arch: RelocationArch> Publication<'_, Meta, Arch> {
 }
 
 struct ModuleCell<Meta = (), Arch: RelocationArch = NativeArch> {
-    // Incremented on publication, removal, and reservation reclamation to guard
-    // transactional references and make unloaded module ids stale.
+    // Only publication and removal change the identity of a committed module.
     generation: u32,
     entry: Option<StoredEntry<Meta, Arch>>,
 }
@@ -666,13 +745,15 @@ pub(in crate::linker) struct StoredEntry<Meta = (), Arch: RelocationArch = Nativ
     entry_key: ModuleKey,
     aliases: Vec<ModuleKey>,
     module: ModuleHandle<Arch>,
+    // Only images relocated by this linker are finalized on unload.
+    managed: bool,
     loader: Option<ModuleSlot>,
     direct_deps: Box<[ModuleSlot]>,
-    // Keeps only this module's dependency closure alive for deferred lookup and
-    // finalization; the wider relocation group is owned by its root entry.
-    retained: ModuleScope<Arch>,
-    // Direct dependency edges are immutable for one committed incarnation.
-    load_group: Option<ModuleScope<Arch>>,
+    // A lifetime edge only. It must not change DT_NEEDED or symbol lookup order.
+    lazy_root: Option<ModuleSlot>,
+    // Cached breadth-first group, also backing lazy lookup through finalization.
+    pub(super) load_group: Option<ModuleScope<Arch>>,
+    global: bool,
     roots: usize,
     pins: usize,
     meta: Meta,
@@ -703,13 +784,8 @@ where
     }
 
     #[inline]
-    pub(in crate::linker) const fn retained(&self) -> &ModuleScope<Arch> {
-        &self.retained
-    }
-
-    #[inline]
-    pub(in crate::linker) const fn load_group(&self) -> Option<&ModuleScope<Arch>> {
-        self.load_group.as_ref()
+    pub(super) fn lifetime_deps(&self) -> impl Iterator<Item = ModuleSlot> + '_ {
+        self.direct_deps.iter().copied().chain(self.lazy_root)
     }
 
     #[inline]
@@ -722,25 +798,40 @@ where
         &self.meta
     }
 
+    /// Direct insertion acquires one lease for every external module.
+    pub(super) fn external(
+        key: ModuleKey,
+        module: ExternalModule<Arch>,
+        direct_deps: Box<[ModuleSlot]>,
+        meta: Meta,
+    ) -> Self {
+        Self {
+            roots: 1,
+            ..Self::new(key, module.into(), false, None, direct_deps, None, meta)
+        }
+    }
+
     #[inline]
     pub(in crate::linker) fn new(
         entry_key: ModuleKey,
         module: ModuleHandle<Arch>,
+        managed: bool,
         loader: Option<ModuleSlot>,
         direct_deps: Box<[ModuleSlot]>,
-        retained: ModuleScope<Arch>,
-        roots: usize,
+        lazy_root: Option<ModuleSlot>,
         meta: Meta,
     ) -> Self {
         Self {
             entry_key,
             aliases: Vec::new(),
             module,
+            managed,
             loader,
             direct_deps,
-            retained,
+            lazy_root,
             load_group: None,
-            roots,
+            global: false,
+            roots: 0,
             pins: 0,
             meta,
         }
@@ -752,8 +843,12 @@ where
     Arch: RelocationArch,
 {
     fn drop(&mut self) {
-        // ModuleHandle performs the release. Taking entries here only preserves
-        // dependent-before-dependency finalization for modules without scopes.
+        for slot in self.lifecycle.iter().rev().copied() {
+            if let Some(entry) = self.module(slot) {
+                finalize_managed(&entry.module, entry.managed);
+            }
+        }
+        // Release externally owned handles in reverse lifecycle order too.
         for slot in self.lifecycle.iter().rev().copied() {
             if let Some(cell) = self.entries.get_mut(slot) {
                 let _ = cell.entry.take();

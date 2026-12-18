@@ -2,10 +2,10 @@ use super::{ElfModule, defs::LazyLookup};
 use crate::{
     Result,
     arch::NativeArch,
-    image::{GlobalScope, LocalScope, Module, ModuleHandle},
+    image::{GlobalScope, Module, ModuleHandle, ModuleScope},
     memory::{HostRegion, RegionAccess},
     relocation::{LookupOrder, RelocationArch, SymbolRegistry},
-    sync::{Arc, Weak, arc_downgrade_unsize, arc_unsize},
+    sync::{Arc, Weak, arc_unsize},
     tls::TlsResolver,
 };
 use core::{fmt::Debug, ops::Deref};
@@ -100,19 +100,16 @@ impl<
     #[inline]
     pub(crate) fn set_lazy_lookup(
         &self,
-        scope: &LocalScope<Arch>,
+        scope: &ModuleScope<Arch>,
         global: Option<&GlobalScope<Arch>>,
         symbols: Option<&Arc<SymbolRegistry<Arch>>>,
         order: LookupOrder,
     ) {
-        if self.inner.runtime.lazy_values().is_none() {
-            return;
-        }
+        debug_assert!(self.inner.runtime.lazy_values().is_some());
         assert!(
             self.inner
                 .lazy_lookup
                 .set(LazyLookup {
-                    source: arc_downgrade_unsize!(&self.inner => dyn Module<Arch>),
                     scope: scope.downgrade(global),
                     symbols: symbols.map(Arc::downgrade),
                     order,

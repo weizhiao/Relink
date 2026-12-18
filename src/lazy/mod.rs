@@ -18,4 +18,4 @@ pub use native::NativeLazyBinder;
 pub(crate) use native::dl_fixup;
 pub(crate) use relocation::{install_plt, relocate_jump_slot};
 pub use runtime::{LazyPltReloc, LazyRuntime};
-pub use traits::{LazyBinder, SupportLazy};
+pub use traits::LazyBinder;

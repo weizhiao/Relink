@@ -1,15 +1,11 @@
 use super::{
-    AfterLoadEvent, BeforeLoadEvent, DynamicRelocatedEvent, HandleResult, LinkerRelocationEvent,
-    RelocationEvent, SymbolBindingEvent,
+    AfterLoadEvent, BeforeLoadEvent, DynamicRelocatedEvent, HandleResult, RelocationEvent,
+    SymbolBindingEvent,
 };
 #[cfg(feature = "object")]
 use super::{ObjectRelocatedEvent, SectionLayoutEvent};
 use crate::{
-    Result,
-    arch::NativeArch,
-    memory::{HostRegion, RegionAccess},
-    relocation::RelocationArch,
-    tls::TlsResolver,
+    Result, arch::NativeArch, memory::RegionAccess, relocation::RelocationArch, tls::TlsResolver,
 };
 use alloc::boxed::Box;
 
@@ -97,32 +93,9 @@ pub trait RelocationObserver<Arch: RelocationArch = NativeArch> {
     }
 }
 
-/// Policy hooks for linker-specific stages.
-pub trait LinkerObserver<
-    D: Send + Sync + 'static = (),
-    Arch: RelocationArch = NativeArch,
-    R: RegionAccess = HostRegion,
-    Tls: TlsResolver<Arch> = (),
->
-{
-    /// Adjusts the lookup scope for one module before relocation.
-    #[inline]
-    fn on_relocation(&mut self, _event: &mut LinkerRelocationEvent<D, Arch, R, Tls>) -> Result<()> {
-        Ok(())
-    }
-}
-
 impl<D: Send + Sync + 'static, Arch: RelocationArch> LoadObserver<D, Arch> for () {}
 
 impl<Arch: RelocationArch> RelocationObserver<Arch> for () {}
-
-impl<D: Send + Sync + 'static, Arch, R, Tls> LinkerObserver<D, Arch, R, Tls> for ()
-where
-    Arch: RelocationArch,
-    R: RegionAccess,
-    Tls: TlsResolver<Arch>,
-{
-}
 
 macro_rules! impl_observer_forwarding {
     ($($wrapper:ty),+ $(,)?) => {
@@ -200,19 +173,6 @@ macro_rules! impl_observer_forwarding {
                     event: &mut DynamicRelocatedEvent<'_, D, Arch, R, Tls>,
                 ) -> Result<()> {
                     (**self).on_dynamic_relocated(event)
-                }
-            }
-
-            impl<D: Send + Sync + 'static, Arch, R, Tls, O> LinkerObserver<D, Arch, R, Tls> for $wrapper
-            where
-                Arch: RelocationArch,
-                R: RegionAccess,
-                Tls: TlsResolver<Arch>,
-                O: LinkerObserver<D, Arch, R, Tls> + ?Sized,
-            {
-                #[inline]
-                fn on_relocation(&mut self, event: &mut LinkerRelocationEvent<D, Arch, R, Tls>) -> Result<()> {
-                    (**self).on_relocation(event)
                 }
             }
         )+

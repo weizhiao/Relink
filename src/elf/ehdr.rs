@@ -317,13 +317,6 @@ impl<L: ElfLayout> ElfHeader<L> {
         self.file_type() == ElfFileType::DYN
     }
 
-    /// Returns `true` for either loadable file type, `ET_EXEC` or `ET_DYN`.
-    #[inline]
-    pub fn is_executable(&self) -> bool {
-        let file_type = self.file_type();
-        file_type == ElfFileType::EXEC || file_type == ElfFileType::DYN
-    }
-
     /// Returns the parsed ELF class of this header.
     #[inline]
     pub fn class(&self) -> ElfClass {
@@ -360,7 +353,7 @@ impl<L: ElfLayout> ElfHeader<L> {
         ElfFileType::new(self.ehdr.e_type())
     }
 
-    /// Returns the entry-point virtual address (`e_entry`) as a native-sized value.
+    /// Returns the raw `e_entry` before applying the load bias. Zero means no entry point.
     #[inline]
     pub fn e_entry(&self) -> usize {
         self.ehdr.e_entry()

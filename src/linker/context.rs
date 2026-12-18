@@ -1,5 +1,6 @@
 use super::storage::{
-    CommittedStorage, ContextId, LeaseError, ModuleId, ModuleKey, ModuleLease, ModuleSlot,
+    CommittedStorage, ContextId, LeaseError, LoadGroup, ModuleId, ModuleKey, ModuleLease,
+    ModuleSlot,
 };
 use super::unload::UnloadGroup;
 use crate::{
@@ -14,7 +15,7 @@ use crate::{
     sync::Arc,
     tls::TlsResolver,
 };
-use alloc::{collections::VecDeque, vec::Vec};
+use alloc::vec::Vec;
 
 /// A symbol namespace containing loaded modules and their dependencies.
 ///
@@ -22,12 +23,14 @@ use alloc::{collections::VecDeque, vec::Vec};
 /// Contexts can share a domain while keeping independent module IDs, dependency
 /// graphs, and GNU unique symbol definitions.
 ///
-/// `Meta` belongs to each context entry and is created separately on import.
-/// Store data that must follow the shared module in the module itself.
+/// Each context owns the ELF images it loads through [`crate::Linker`].
+/// Load a fresh image in each context or register an [`ExternalModule`](super::ExternalModule)
+/// with [`Self::insert`]. Each entry has its own `Meta`.
 pub struct LinkContext<Meta = (), Arch: RelocationArch = NativeArch, Tls: TlsResolver<Arch> = ()> {
     pub(super) domain: Domain<Arch, Tls>,
-    pub(super) global: GlobalScope<Arch>,
+    // Finalizers may still need the global namespace during context teardown.
     pub(super) committed: CommittedStorage<Meta, Arch>,
+    pub(super) global: GlobalScope<Arch>,
     pub(super) symbols: Arc<SymbolRegistry<Arch>>,
     pub(crate) search_paths: SearchPathPool,
 }
@@ -193,8 +196,7 @@ where
     ///
     /// A newly loaded root or manually inserted module returns `None`. Reusing a
     /// module preserves its original loader. Unloading that loader clears the
-    /// relationship. When copying modules on import, both ends of the relationship
-    /// must belong to the imported closure.
+    /// relationship.
     #[inline]
     pub fn module_loader(&self, id: ModuleId) -> Result<Option<ModuleId>> {
         Ok(self
@@ -298,24 +300,10 @@ where
     /// reachability continue to control module lifetime.
     pub fn promote_global(&mut self, root: ModuleId) -> Result<()> {
         let root = self.committed.module_slot(root)?;
-        let mut visited = EntitySet::default();
-        let mut queue = VecDeque::from([root]);
+        let mut group = LoadGroup::new(root);
         let mut global = self.global.write();
-        while let Some(slot) = queue.pop_front() {
-            if !visited.insert(slot) {
-                continue;
-            }
-            let module = self
-                .committed
-                .module(slot)
-                .expect("global traversal must only contain committed modules");
-            if !global
-                .iter()
-                .any(|candidate| candidate.source_id() == module.handle().source_id())
-            {
-                global.push_admitted(module.handle().clone());
-            }
-            queue.extend(module.direct_deps().iter().copied());
+        while let Some(slot) = group.next() {
+            group.extend(self.committed.promote_global(slot, &mut global));
         }
         Ok(())
     }
@@ -323,34 +311,18 @@ where
     /// Appends modules to global lookup order without traversing their dependencies.
     /// Leases, pins, and dependency reachability still control module lifetime.
     pub fn extend_global(&mut self, modules: &[ModuleId]) -> Result<()> {
-        for &id in modules {
-            self.committed.module_slot(id)?;
-        }
-
-        let mut global = self.global.write();
-        for &id in modules {
-            let slot = self
-                .committed
-                .module_slot(id)
-                .expect("validated global module id must remain committed");
-            let module = self
-                .committed
-                .module(slot)
-                .expect("validated global module id must refer to committed state");
-            if !global
-                .iter()
-                .any(|candidate| candidate.source_id() == module.handle().source_id())
-            {
-                global.push_admitted(module.handle().clone());
-            }
-        }
-        Ok(())
+        self.committed
+            .extend_global(modules, &mut self.global.write())
     }
 
     /// Releases one direct acquisition and detaches all modules that become unreachable.
     ///
     /// This consumes the corresponding [`ModuleLease`]. Dropping a lease without
     /// calling this method leaves the acquisition active until this context is dropped.
+    ///
+    /// A reachable lazy-bound dependency keeps its original load root and
+    /// that root's dependency group alive, even after all jump slots resolve.
+    /// Releasing the root lease alone may therefore leave the whole group loaded.
     ///
     /// The returned collection keeps the entire unload group alive. Drop it
     /// after releasing any external registry lock to run pending finalizers.
@@ -411,7 +383,7 @@ where
                 .committed
                 .module(slot)
                 .expect("lifecycle must only contain committed modules");
-            pending.extend(module.direct_deps().iter().copied());
+            pending.extend(module.lifetime_deps());
             module.handle().state().with_effects(|bindings, _| {
                 pending.extend(
                     bindings
@@ -421,57 +393,21 @@ where
             });
         }
 
-        // The traversal exhausted this buffer; reuse it for reverse unload order.
-        pending.extend(
-            self.committed
-                .lifecycle()
-                .rev()
-                .filter(|slot| !reachable.contains(*slot)),
-        );
         global.retain(|module| {
             self.committed
                 .module_for_source(module.source_id())
                 .is_some_and(|slot| reachable.contains(slot))
         });
-        Ok(self.committed.remove_batch(pending, &reachable))
+        // The traversal exhausted this buffer. Reuse it for reverse unload order.
+        Ok(self.committed.remove_unreachable(&reachable, pending))
     }
 
-    /// Returns the retained breadth-first dependency scope rooted at `root`.
+    /// Returns a breadth-first snapshot of `root` and its dependencies.
+    ///
+    /// Keep a [`ModuleLease`] for `root` active while using its code. Cloning
+    /// the scope does not prevent finalization after [`release`](Self::release).
     pub fn load_group(&mut self, root: ModuleId) -> Result<ModuleScope<Arch>> {
         let root_slot = self.committed.module_slot(root)?;
-        let root_module = self
-            .committed
-            .module(root_slot)
-            .expect("validated module id must refer to committed state");
-        if let Some(scope) = root_module.load_group() {
-            return Ok(scope.clone());
-        }
-
-        let mut scope = Vec::new();
-        let mut visited = EntitySet::default();
-        let mut queue = VecDeque::new();
-        visited.insert(root_slot);
-        queue.push_back(root_slot);
-
-        while let Some(slot) = queue.pop_front() {
-            let module = self
-                .committed
-                .module(slot)
-                .expect("load group traversal must only contain committed modules");
-
-            scope.push(module.handle().clone());
-            for &dep in module.direct_deps() {
-                if visited.insert(dep) {
-                    queue.push_back(dep);
-                }
-            }
-        }
-
-        let scope = ModuleScope::from_admitted(self.domain.id(), scope);
-        self.committed
-            .module_mut(root_slot)
-            .expect("validated module id must refer to committed state")
-            .cache_load_group(scope.clone());
-        Ok(scope)
+        Ok(self.committed.load_group(root_slot))
     }
 }

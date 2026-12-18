@@ -1,9 +1,8 @@
 //! Root library lookup and the shared, explicit host-runtime boundary.
 use elf_loader::{
     AddressSpaceId, Domain, LinkContext, Loader, host,
-    image::ModuleHandle,
     input::{ElfFile, Path as ElfPath},
-    linker::{GraphModule, LdCache, SearchPathResolver},
+    linker::{ExternalModule, LdCache, ModuleSpec, SearchPathResolver},
     tls::DefaultTlsResolver,
 };
 use std::{
@@ -96,7 +95,7 @@ pub fn root_path(cache: &LibraryCache, name: &str) -> PathBuf {
 /// Native runtimes shared by the benchmark contexts.
 pub struct HostLibraries {
     domain: Domain<elf_loader::arch::NativeArch, DefaultTlsResolver>,
-    libraries: Vec<(&'static str, ModuleHandle)>,
+    libraries: Vec<(&'static str, ExternalModule)>,
 }
 
 impl HostLibraries {
@@ -122,7 +121,7 @@ impl HostLibraries {
         let modules = self
             .libraries
             .iter()
-            .map(|(soname, module)| GraphModule::new(*soname, module.clone()));
+            .map(|(soname, module)| ModuleSpec::new(*soname, module.clone()));
         context.insert_batch(modules).unwrap();
         context
     }

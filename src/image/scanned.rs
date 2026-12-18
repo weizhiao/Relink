@@ -185,21 +185,26 @@ impl<L: ElfLayout> SectionTable<L> {
 pub struct ScannedDynamic<Arch: RelocationArch = NativeArch> {
     source_id: ModuleSourceId,
     search: ModuleSearch,
-    mapping: ScannedLoadParts<Arch>,
-    interp: Option<Box<[u8]>>,
+    metadata: ScannedMetadata<Arch>,
     strtab: Box<[u8]>,
-    section_table: Option<SectionTable<Arch::Layout>>,
     needed_libs: Box<[Range<usize>]>,
 }
 
 /// A static executable that has been parsed but not yet mapped into memory.
 pub struct ScannedExec<Arch: RelocationArch = NativeArch> {
+    metadata: ScannedMetadata<Arch>,
+}
+
+struct ScannedMetadata<Arch: RelocationArch> {
     mapping: ScannedLoadParts<Arch>,
     interp: Option<Box<[u8]>>,
     section_table: Option<SectionTable<Arch::Layout>>,
 }
 
-/// A scanned ELF image classified by the metadata available before mapping.
+/// A scanned ELF image classified by the presence of `PT_DYNAMIC`.
+///
+/// Read headers, sections, and the interpreter directly on the scan result.
+/// Match [`Self::Dynamic`] to inspect dependencies and search paths.
 #[derive(Debug)]
 pub enum ScannedElf<Arch: RelocationArch = NativeArch> {
     /// An image with `PT_DYNAMIC` metadata.
@@ -268,13 +273,7 @@ impl<Arch: RelocationArch> fmt::Debug for ScannedDynamic<Arch> {
             .field("path", &self.path())
             .field("soname", &self.search().soname())
             .field("needed_libs", &self.needed_libs().collect::<Vec<_>>())
-            .field(
-                "sections",
-                &self
-                    .section_table
-                    .as_ref()
-                    .map_or(0, |table| table.sections.len()),
-            )
+            .field("sections", &self.sections().len())
             .finish()
     }
 }
@@ -283,22 +282,75 @@ impl<Arch: RelocationArch> fmt::Debug for ScannedExec<Arch> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ScannedExec")
             .field("path", &self.path())
-            .field(
-                "sections",
-                &self
-                    .section_table
-                    .as_ref()
-                    .map_or(0, |table| table.sections.len()),
-            )
+            .field("sections", &self.sections().len())
             .finish()
     }
 }
 
+// Keep the same inherent accessors on both variants and the enum.
+macro_rules! scanned_accessors {
+    () => {
+        /// Returns the image identity used for diagnostics.
+        #[inline]
+        pub fn name(&self) -> &[u8] {
+            self.path().file_name()
+        }
+
+        /// Returns the parsed ELF header.
+        #[inline]
+        pub fn ehdr(&self) -> &ElfHeader<Arch::Layout> {
+            &self.metadata().mapping.ehdr
+        }
+
+        /// Returns the parsed program headers.
+        #[inline]
+        pub fn phdrs(&self) -> &[ElfPhdr<Arch::Layout>] {
+            &self.metadata().mapping.phdrs
+        }
+
+        /// Returns the bytes of the interpreter path, excluding the NUL terminator.
+        #[inline]
+        pub fn interp(&self) -> Option<&[u8]> {
+            self.metadata().interp.as_deref()
+        }
+
+        /// Returns the raw ELF section headers, when the section table is usable.
+        #[inline]
+        pub fn section_headers(&self) -> Option<&[ElfShdr<Arch::Layout>]> {
+            self.metadata()
+                .section_table
+                .as_ref()
+                .map(|table| table.sections.as_ref())
+        }
+
+        /// Returns one scanned section by id.
+        #[inline]
+        pub fn section(&self, id: ElfSectionId) -> Option<ScannedSection<'_, Arch::Layout>> {
+            self.sections().nth(id.index())
+        }
+
+        /// Iterates over all scanned sections together with stable ids.
+        #[inline]
+        pub fn sections(&self) -> impl ExactSizeIterator<Item = ScannedSection<'_, Arch::Layout>> {
+            SectionTable::iter(self.metadata().section_table.as_ref())
+        }
+    };
+}
+
 impl<Arch: RelocationArch> ScannedElf<Arch> {
+    scanned_accessors!();
+
+    fn metadata(&self) -> &ScannedMetadata<Arch> {
+        match self {
+            Self::Dynamic(image) => &image.metadata,
+            Self::StaticExec(image) => &image.metadata,
+        }
+    }
+
     pub(crate) fn into_load_parts(self) -> ScannedLoadParts<Arch> {
         match self {
-            Self::Dynamic(image) => image.mapping,
-            Self::StaticExec(image) => image.mapping,
+            Self::Dynamic(image) => image.metadata.mapping,
+            Self::StaticExec(image) => image.metadata.mapping,
         }
     }
 
@@ -311,122 +363,33 @@ impl<Arch: RelocationArch> ScannedElf<Arch> {
         }
     }
 
-    /// Returns the ELF image identity used for diagnostics.
-    #[inline]
-    pub fn name(&self) -> &[u8] {
-        match self {
-            Self::Dynamic(image) => image.name(),
-            Self::StaticExec(image) => image.name(),
-        }
-    }
-
-    /// Returns the parsed ELF header.
-    #[inline]
-    pub fn ehdr(&self) -> &ElfHeader<Arch::Layout> {
-        match self {
-            Self::Dynamic(image) => image.ehdr(),
-            Self::StaticExec(image) => image.ehdr(),
-        }
-    }
-
-    /// Returns the parsed program headers.
-    #[inline]
-    pub fn phdrs(&self) -> &[ElfPhdr<Arch::Layout>] {
-        match self {
-            Self::Dynamic(image) => image.phdrs(),
-            Self::StaticExec(image) => image.phdrs(),
-        }
-    }
-
-    /// Returns the bytes of the interpreter path, excluding the NUL terminator.
-    #[inline]
-    pub fn interp(&self) -> Option<&[u8]> {
-        match self {
-            Self::Dynamic(image) => image.interp(),
-            Self::StaticExec(image) => image.interp(),
-        }
-    }
-
-    /// Returns the dynamic scan data when this is a dynamic image.
-    #[inline]
-    pub fn as_dynamic(&self) -> Option<&ScannedDynamic<Arch>> {
-        match self {
-            Self::Dynamic(image) => Some(image),
-            Self::StaticExec(_) => None,
-        }
-    }
-
-    /// Returns the static executable scan data when this is a static executable.
-    #[inline]
-    pub fn as_static_exec(&self) -> Option<&ScannedExec<Arch>> {
-        match self {
-            Self::Dynamic(_) => None,
-            Self::StaticExec(image) => Some(image),
-        }
-    }
-
-    /// Consumes this value and returns dynamic scan data when present.
-    #[inline]
-    pub fn into_dynamic(self) -> Option<ScannedDynamic<Arch>> {
-        match self {
-            Self::Dynamic(image) => Some(image),
-            Self::StaticExec(_) => None,
-        }
-    }
-
-    /// Consumes this value and returns static executable scan data when present.
-    #[inline]
-    pub fn into_static_exec(self) -> Option<ScannedExec<Arch>> {
-        match self {
-            Self::Dynamic(_) => None,
-            Self::StaticExec(image) => Some(image),
-        }
-    }
-
-    /// Returns the raw ELF section headers, when the section table is usable.
-    #[inline]
-    pub fn section_headers(&self) -> Option<&[ElfShdr<Arch::Layout>]> {
-        match self {
-            Self::Dynamic(image) => image.section_headers(),
-            Self::StaticExec(image) => image.section_headers(),
-        }
-    }
-
-    /// Returns one scanned section by id.
-    #[inline]
-    pub fn section(&self, id: ElfSectionId) -> Option<ScannedSection<'_, Arch::Layout>> {
-        match self {
-            Self::Dynamic(image) => image.section(id),
-            Self::StaticExec(image) => image.section(id),
-        }
-    }
-
-    /// Iterates over all scanned sections together with stable ids.
-    #[inline]
-    pub fn sections(&self) -> impl ExactSizeIterator<Item = ScannedSection<'_, Arch::Layout>> {
-        SectionTable::iter(match self {
-            Self::Dynamic(image) => image.section_table.as_ref(),
-            Self::StaticExec(image) => image.section_table.as_ref(),
-        })
-    }
-}
-
-impl<Arch: RelocationArch> ScannedDynamic<Arch> {
     pub(crate) fn from_mapping(
         mapping: ScannedLoadParts<Arch>,
         search_paths: Option<&mut SearchPathPool>,
     ) -> Result<Self> {
         let reader = mapping.reader.as_ref();
-        let source_id = reader.source_id();
         let interp = read_interp(reader, &mapping.phdrs)?;
+        let dynamic = crate::elf::has_dynamic_phdr(&mapping.phdrs)
+            .then(|| DynamicScanParts::new(reader, &mapping.phdrs))
+            .transpose()?;
+        let section_table = SectionTable::new(reader, &mapping.ehdr)?;
+        let metadata = ScannedMetadata {
+            mapping,
+            interp,
+            section_table,
+        };
+        let Some(dynamic) = dynamic else {
+            return Ok(Self::StaticExec(ScannedExec { metadata }));
+        };
+        let reader = metadata.mapping.reader.as_ref();
+        let source_id = reader.source_id();
         let DynamicScanParts {
             strtab,
             needed_libs,
             soname,
             rpath,
             runpath,
-        } = DynamicScanParts::new(reader, &mapping.phdrs)?;
-        let section_table = SectionTable::new(reader, &mapping.ehdr)?;
+        } = dynamic;
         let soname = soname.map(|range| &strtab[range]);
         let runpath = runpath.map(|range| &strtab[range]);
         let rpath = rpath.map(|range| &strtab[range]);
@@ -436,15 +399,21 @@ impl<Arch: RelocationArch> ScannedDynamic<Arch> {
             Some(paths) => paths.module_search(path, soname, runpath, rpath),
             None => ModuleSearch::from_dynamic(path, soname, runpath, rpath),
         };
-        Ok(Self {
+        Ok(Self::Dynamic(ScannedDynamic {
             source_id,
             search,
-            mapping,
-            interp,
+            metadata,
             strtab,
-            section_table,
             needed_libs,
-        })
+        }))
+    }
+}
+
+impl<Arch: RelocationArch> ScannedDynamic<Arch> {
+    scanned_accessors!();
+
+    fn metadata(&self) -> &ScannedMetadata<Arch> {
+        &self.metadata
     }
 
     /// Returns the loader source path or caller-provided source identifier.
@@ -453,34 +422,10 @@ impl<Arch: RelocationArch> ScannedDynamic<Arch> {
         self.search.path()
     }
 
-    /// Returns the ELF image identity used for diagnostics.
-    #[inline]
-    pub fn name(&self) -> &[u8] {
-        self.search.name()
-    }
-
     /// Returns the stable identity of this scanned source.
     #[inline]
     pub const fn source_id(&self) -> ModuleSourceId {
         self.source_id
-    }
-
-    /// Returns the parsed ELF header.
-    #[inline]
-    pub fn ehdr(&self) -> &ElfHeader<Arch::Layout> {
-        &self.mapping.ehdr
-    }
-
-    /// Returns the parsed program headers.
-    #[inline]
-    pub fn phdrs(&self) -> &[ElfPhdr<Arch::Layout>] {
-        &self.mapping.phdrs
-    }
-
-    /// Returns the bytes of the interpreter path, excluding the NUL terminator.
-    #[inline]
-    pub fn interp(&self) -> Option<&[u8]> {
-        self.interp.as_deref()
     }
 
     /// Returns expanded module search metadata.
@@ -496,89 +441,19 @@ impl<Arch: RelocationArch> ScannedDynamic<Arch> {
             .iter()
             .map(|range| &self.strtab[range.clone()])
     }
-
-    /// Returns the raw ELF section headers, when the section table is usable.
-    #[inline]
-    pub fn section_headers(&self) -> Option<&[ElfShdr<Arch::Layout>]> {
-        self.section_table
-            .as_ref()
-            .map(|table| table.sections.as_ref())
-    }
-
-    /// Returns one scanned section by id.
-    #[inline]
-    pub fn section(&self, id: ElfSectionId) -> Option<ScannedSection<'_, Arch::Layout>> {
-        self.sections().nth(id.index())
-    }
-
-    /// Iterates over all scanned sections together with stable ids.
-    #[inline]
-    pub fn sections(&self) -> impl ExactSizeIterator<Item = ScannedSection<'_, Arch::Layout>> {
-        SectionTable::iter(self.section_table.as_ref())
-    }
 }
 
 impl<Arch: RelocationArch> ScannedExec<Arch> {
-    pub(crate) fn from_mapping(mapping: ScannedLoadParts<Arch>) -> Result<Self> {
-        let reader = mapping.reader.as_ref();
-        let interp = read_interp(reader, &mapping.phdrs)?;
-        let section_table = SectionTable::new(reader, &mapping.ehdr)?;
+    scanned_accessors!();
 
-        Ok(Self {
-            mapping,
-            interp,
-            section_table,
-        })
+    fn metadata(&self) -> &ScannedMetadata<Arch> {
+        &self.metadata
     }
 
     /// Returns the loader source path or caller-provided source identifier.
     #[inline]
     pub fn path(&self) -> &Path {
-        self.mapping.reader.path()
-    }
-
-    /// Returns the executable identity used for diagnostics.
-    #[inline]
-    pub fn name(&self) -> &[u8] {
-        self.path().file_name()
-    }
-
-    /// Returns the parsed ELF header.
-    #[inline]
-    pub fn ehdr(&self) -> &ElfHeader<Arch::Layout> {
-        &self.mapping.ehdr
-    }
-
-    /// Returns the parsed program headers.
-    #[inline]
-    pub fn phdrs(&self) -> &[ElfPhdr<Arch::Layout>] {
-        &self.mapping.phdrs
-    }
-
-    /// Returns the bytes of the interpreter path, excluding the NUL terminator.
-    #[inline]
-    pub fn interp(&self) -> Option<&[u8]> {
-        self.interp.as_deref()
-    }
-
-    /// Returns the raw ELF section headers, when the section table is usable.
-    #[inline]
-    pub fn section_headers(&self) -> Option<&[ElfShdr<Arch::Layout>]> {
-        self.section_table
-            .as_ref()
-            .map(|table| table.sections.as_ref())
-    }
-
-    /// Returns one scanned section by id.
-    #[inline]
-    pub fn section(&self, id: ElfSectionId) -> Option<ScannedSection<'_, Arch::Layout>> {
-        self.sections().nth(id.index())
-    }
-
-    /// Iterates over all scanned sections together with stable ids.
-    #[inline]
-    pub fn sections(&self) -> impl ExactSizeIterator<Item = ScannedSection<'_, Arch::Layout>> {
-        SectionTable::iter(self.section_table.as_ref())
+        self.metadata.mapping.reader.path()
     }
 }
 

@@ -10,7 +10,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .load(path)?;
 
     println!("Loaded executable: {}", exec.name().escape_ascii());
-    println!("Entry point: 0x{:x}", exec.entry());
+    match exec.entry() {
+        Some(entry) => println!("Entry point: {entry}"),
+        None => println!("No entry point"),
+    }
     println!("Base address: {}", exec.base());
     Ok(())
 }

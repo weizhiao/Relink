@@ -18,7 +18,7 @@
 //!   [`input::ElfFile`], or [`input::ElfBinary`].
 //!
 //! Typed symbols borrow their loaded image. Use [`relocation::RelocatorRun::with_modules`] or
-//! [`image::LocalScope`] to resolve references against other ELF images and synthetic modules.
+//! [`image::ModuleScope`] to resolve references against other ELF images and synthetic modules.
 //!
 //! ## Example
 //!
@@ -143,8 +143,9 @@
 //!   [`Loader::run`] or [`LinkContext::new`]. Domains start with TLS disabled;
 //!   use [`Domain::with_tls`] to enable it.
 //! - `lazy-binding`: enables the built-in `NativeLazyBinder`. Custom
-//!   [`lazy::LazyBinder`] implementations and [`relocation::RelocatorRun::lazy`] are always available;
-//!   [`Relocator::new`] remains eager until a binder is configured.
+//!   [`lazy::LazyBinder`] implementations are always available. Configure a binder
+//!   with [`Relocator::with_lazy_binder`] and use [`relocation::RelocatorRun::with_binding`]
+//!   with [`relocation::BindingMode::Lazy`] to require lazy binding for one image.
 //! - `object`: enables `loader::LoaderRun::load_object` and relocatable object (`ET_REL`) loading.
 //! - `version`: enables version-aware `get_version` symbol lookups.
 //! - `std`: enables standard-library integration and host-library imports on Linux with glibc or musl.

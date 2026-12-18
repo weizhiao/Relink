@@ -149,10 +149,6 @@ pub trait ElfRelEntry<L: ElfLayout = NativeElfLayout> {
     where
         Memory: ImageMemory + ?Sized,
         L::Word: ByteRepr;
-    /// Returns this entry as an explicit-addend relocation, when applicable.
-    fn as_rela(&self) -> Option<&ElfRela<L>>;
-    /// Returns this entry as an implicit-addend relocation, when applicable.
-    fn as_rel(&self) -> Option<&ElfRel<L>>;
     /// Builds an entry from raw `r_offset`/`r_info`/`r_addend` fields, used when
     /// expanding Android packed relocations into plain entries.
     fn from_fields(r_offset: usize, r_info: usize, r_addend: isize) -> Self;
@@ -191,16 +187,6 @@ impl<L: ElfLayout> ElfRelEntry<L> for ElfRela<L> {
     {
         Ok(ElfRela::r_addend(self))
     }
-
-    #[inline]
-    fn as_rela(&self) -> Option<&ElfRela<L>> {
-        Some(self)
-    }
-
-    #[inline]
-    fn as_rel(&self) -> Option<&ElfRel<L>> {
-        None
-    }
 }
 
 impl<L: ElfLayout> ElfRelEntry<L> for ElfRel<L> {
@@ -235,16 +221,6 @@ impl<L: ElfLayout> ElfRelEntry<L> for ElfRel<L> {
     {
         let word = unsafe { memory.read_value::<L::Word>(place)? };
         Ok(word.to_usize() as isize)
-    }
-
-    #[inline]
-    fn as_rela(&self) -> Option<&ElfRela<L>> {
-        None
-    }
-
-    #[inline]
-    fn as_rel(&self) -> Option<&ElfRel<L>> {
-        Some(self)
     }
 }
 

@@ -8,7 +8,7 @@ use crate::{
         HashTable, LifecycleSpec, SymbolTable,
     },
     input::ModulePath,
-    lazy::{LazyBinder, SupportLazy},
+    lazy::LazyBinder,
     loader::ImageBuilder,
     logging,
     memory::{HostRegion, ImageMemoryExt, RegionAccess, VmAddr, VmOffset},
@@ -77,7 +77,7 @@ impl<L: ElfLayout> SymbolTable<L> {
 }
 
 pub(crate) struct DynamicInfo<Arch: RelocationArch = NativeArch> {
-    pub(crate) entry: VmAddr,
+    pub(crate) entry: Option<VmAddr>,
     pub(crate) eh_frame_hdr: Option<NonNull<u8>>,
     pub(crate) phdrs: ElfPhdrs<Arch::Layout>,
     pub(crate) needed_libs: Box<[&'static [u8]]>,
@@ -89,8 +89,8 @@ pub(crate) struct DynamicInfo<Arch: RelocationArch = NativeArch> {
 /// This structure holds additional data that is needed during the relocation
 /// process but is not part of the core ELF object structure.
 struct ElfExtraData<Arch: RelocationArch = NativeArch> {
-    /// Indicates whether lazy binding is enabled for this object
-    lazy: bool,
+    /// The image's binding policy before any caller override.
+    bind_now: bool,
 
     /// Dynamic relocation information (rela.dyn and rela.plt)
     relocation: DynamicRelocation<Arch>,
@@ -117,7 +117,7 @@ struct ElfExtraData<Arch: RelocationArch = NativeArch> {
 impl<Arch: RelocationArch> core::fmt::Debug for ElfExtraData<Arch> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("ElfExtraData")
-            .field("lazy", &self.lazy)
+            .field("bind_now", &self.bind_now)
             .field("relro", &self.relro.is_some())
             .finish()
     }
@@ -147,16 +147,11 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
 {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("RawDynamic")
-            .field("entry", &format_args!("0x{:x}", self.entry()))
+            .field("entry", &self.entry())
             .field("module", &self.module)
             .field("extra", &self.extra)
             .finish()
     }
-}
-
-impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
-    SupportLazy for RawDynamic<D, Arch, R, Tls>
-{
 }
 
 impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
@@ -168,10 +163,11 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         self.module
     }
 
-    /// Whether lazy binding is enabled for the current ELF object
+    /// Whether the ELF flags permit lazy binding under the default policy.
+    /// Actual use also requires a compatible binder and PLT jump slots.
     #[inline]
-    pub fn is_lazy(&self) -> bool {
-        self.extra.lazy
+    pub fn allows_lazy_binding(&self) -> bool {
+        !self.extra.bind_now
     }
 
     /// Returns the target-visible `DT_PLTGOT` address used by lazy binding.
@@ -272,12 +268,10 @@ where
 {
     /// Build a dynamic image from the collected loader state.
     pub(crate) fn build_dynamic(
-        mut self,
+        self,
         phdrs: &[ElfPhdr<Arch::Layout>],
         search_paths: Option<&mut SearchPathPool>,
     ) -> Result<RawDynamic<D, Arch, R, Tls>> {
-        self.parse_phdrs(phdrs)?;
-
         let phdrs = self.create_phdrs(phdrs)?;
         let dynamic = self.dynamic.ok_or(ParsePhdrError::MissingDynamicSection)?;
         let dynamic_addr = dynamic.addr;
@@ -361,7 +355,7 @@ where
         Ok(RawDynamic {
             interp: self.interp,
             extra: ElfExtraData::<Arch> {
-                lazy: !dynamic.bind_now,
+                bind_now: dynamic.bind_now,
                 relro: self.relro,
                 dynamic_addr,
                 dt_debug_addr: dynamic.dt_debug_addr,
@@ -393,12 +387,13 @@ where
 
     fn relocate<Obs, Binder>(
         self,
-        args: RelocateArgs<'_, Arch, Obs, Binder>,
+        args: RelocateArgs<'_, Arch, Binder>,
+        observer: &mut Obs,
     ) -> Result<Self::Output>
     where
         Obs: RelocationObserver<Arch> + ?Sized,
         Binder: LazyBinder<Arch> + ?Sized,
     {
-        self.relocate_impl(args)
+        self.relocate_impl(args, observer)
     }
 }
