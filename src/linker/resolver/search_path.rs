@@ -60,7 +60,8 @@ pub struct CandidateRequest<'a> {
 }
 
 impl<'a> CandidateRequest<'a> {
-    /// Returns the requested root path or dependency name/path.
+    /// Returns the library name after dynamic string token expansion.
+    /// Paths containing a directory separator bypass search providers.
     #[inline]
     pub const fn requested(&self) -> &'a Path {
         self.requested
@@ -72,10 +73,14 @@ impl<'a> CandidateRequest<'a> {
         self.owner
     }
 
-    /// Returns the owner directory used for `$ORIGIN` expansion.
+    /// Expands `$ORIGIN` relative to the requesting module's directory.
+    ///
+    /// `$LIB` and `$PLATFORM` use the target values configured in [`SearchPathPool`].
+    /// Returns `None` if the path needs a value that has not been configured.
     #[inline]
-    pub fn origin(&self) -> &'a Path {
-        self.owner.path().parent()
+    pub fn expand(&self, path: impl AsRef<Path>) -> Option<PathBuf> {
+        self.tokens
+            .expand(path.as_ref(), self.owner.path().parent())
     }
 }
 
@@ -452,23 +457,19 @@ impl SearchPathResolver {
                 Path::from_elf_bytes(needed).ok_or_else(|| req.unresolved())?
             }
         };
-        let request = CandidateRequest {
+        let mut request = CandidateRequest {
             requested,
             owner: req.search(),
             tokens: req.tokens(),
         };
 
+        let expanded;
+        if requested.as_bytes().contains(&b'$') {
+            expanded = request.expand(requested).ok_or_else(|| req.unresolved())?;
+            request.requested = expanded.as_path();
+        }
+        let requested = request.requested();
         let mut incompatible = None;
-
-        let expanded = if requested.as_bytes().contains(&b'$') {
-            let Some(expanded) = request.tokens.expand(requested, request.origin()) else {
-                return Err(req.unresolved());
-            };
-            Some(expanded)
-        } else {
-            None
-        };
-        let requested = expanded.as_ref().map_or(requested, PathBuf::as_path);
         if requested.has_dir_separator() {
             return self
                 .try_candidate(requested, None, false, &mut incompatible, validate)?

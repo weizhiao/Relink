@@ -144,6 +144,33 @@ mod host {
 }
 
 #[test]
+fn candidate_path_expansion() -> Result<()> {
+    use elf_loader::{image::SearchPathPool, input::Path, linker::SearchPathResolver};
+
+    let mut pool = SearchPathPool::new();
+    pool.set_lib("lib64");
+    let owner = pool.module_search(
+        Path::new("/app/plugin.so").try_into().unwrap(),
+        None,
+        None,
+        None,
+    );
+    let mut resolver = SearchPathResolver::new().with_opener(|path| {
+        assert_eq!(path.as_bytes(), b"/app/lib64/lib64.so");
+        Ok(Box::new(ElfBinary::new("lib64.so", &[])))
+    });
+    resolver.push_search_dir_provider(|request, dirs| {
+        assert_eq!(request.requested().as_bytes(), b"lib64.so");
+        assert!(request.expand("$PLATFORM").is_none());
+        dirs.extend(request.expand("$ORIGIN/$LIB"));
+        Ok(())
+    });
+    resolver.open_file("$LIB.so", Some(&owner), &pool, &|_| Ok(()))?;
+    resolver.open_file("$ORIGIN/$LIB/$LIB.so", Some(&owner), &pool, &|_| Ok(()))?;
+    Ok(())
+}
+
+#[test]
 fn generated_elf32() -> Result<()> {
     let mut builder = DsoBuilder::<X86Arch>::new("settings.so").with_text(*b"v1.2");
     builder.add_export(DsoExport::object("revision", 1, 3));
