@@ -194,7 +194,7 @@ fn late_host_symbol() -> Result<()> {
         Err(Error::Linker(LinkerError::Context { reason }))
             if matches!(*reason, LinkContextError::LazyBindingImport { .. })
     ));
-    drop(context.release(lease)?);
+    context.release(lease)?;
     Ok(())
 }
 
@@ -266,7 +266,8 @@ fn lazy_lookup_retains_original_group() -> Result<()> {
     let root = load.root();
     let plugin = context.direct_deps(root)?.next().unwrap();
     let lease = context.acquire(plugin)?;
-    assert!(load.release(&mut context)?.is_empty());
+    load.release(&mut context)?;
+    assert!(context.contains_module(root)?);
 
     // Both the root and the dependency export points. The root still comes first.
     let module = context.module(plugin)?;
@@ -274,7 +275,7 @@ fn lazy_lookup_retains_original_group() -> Result<()> {
     assert_eq!(score(), 42);
     assert!(context.reloc_deps(plugin)?.any(|id| id == root));
 
-    drop(context.release(lease)?);
+    context.release(lease)?;
     assert!(context.is_empty());
     Ok(())
 }

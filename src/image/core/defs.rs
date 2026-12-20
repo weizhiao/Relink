@@ -11,7 +11,7 @@ use crate::{
     relocation::{LookupOrder, RelocationArch, SymbolRegistry, SymbolSearch},
     runtime::{CodeContext, CodeExecutor, Domain, DomainId},
     segment::ElfSegments,
-    sync::{OnceCell, Weak},
+    sync::{Arc, OnceCell, Weak},
     tls::{ImageTlsState, TLS_GET_ADDR_SYMBOL, TlsModule, TlsResolver},
 };
 use alloc::boxed::Box;
@@ -25,7 +25,7 @@ pub(crate) struct CoreRuntime<Arch: RelocationArch = NativeArch> {
     /// Immutable PLT metadata, independent of the selected binding mode.
     plt: Option<MappedView<ElfRelType<Arch>>>,
     /// Lazy-binding values and state retained for the module lifetime.
-    lazy: OnceCell<LazySetup>,
+    lazy: OnceCell<LazyState<Arch>>,
     module: for<'a> unsafe fn(&'a Self) -> &'a dyn CoreRuntimeModule<Arch>,
 }
 
@@ -56,16 +56,28 @@ impl<Arch: RelocationArch> CoreRuntime<Arch> {
     }
 
     #[inline]
-    pub(crate) fn set_lazy(&self, setup: LazySetup) {
+    pub(crate) fn set_lazy(
+        &self,
+        setup: LazySetup,
+        scope: LazyScope<Arch>,
+        symbols: Option<&Arc<SymbolRegistry<Arch>>>,
+        order: LookupOrder,
+    ) {
+        let state = LazyState {
+            setup,
+            scope,
+            symbols: symbols.map(Arc::downgrade),
+            order,
+        };
         assert!(
-            self.lazy.set(setup).is_ok(),
+            self.lazy.set(state).is_ok(),
             "lazy binding setup must be installed only once",
         );
     }
 
     #[inline]
     pub(crate) fn lazy_values(&self) -> Option<LazyValues> {
-        self.lazy.get().map(LazySetup::values)
+        self.lazy.get().map(|state| state.setup.values())
     }
 
     #[inline]
@@ -78,10 +90,11 @@ pub(crate) trait CoreRuntimeModule<Arch: RelocationArch>: Module<Arch> {
     fn lookup_symbol(&self, symbol: &SymbolEntry<'_, Arch::Layout>) -> Result<Option<VmAddr>>;
 }
 
-pub(crate) struct LazyLookup<Arch: RelocationArch> {
-    pub(super) scope: LazyScope<Arch>,
-    pub(super) symbols: Option<Weak<SymbolRegistry<Arch>>>,
-    pub(super) order: LookupOrder,
+struct LazyState<Arch: RelocationArch> {
+    setup: LazySetup,
+    scope: LazyScope<Arch>,
+    symbols: Option<Weak<SymbolRegistry<Arch>>>,
+    order: LookupOrder,
 }
 
 #[inline]
@@ -124,7 +137,7 @@ where
             ));
         }
 
-        let Some(lazy) = self.lazy_lookup.get() else {
+        let Some(lazy) = self.runtime.lazy.get() else {
             return Ok(None);
         };
         let global = lazy.scope.upgrade_global();
@@ -183,9 +196,6 @@ pub struct ElfModule<
 
     /// Dynamic metadata exclusively owned by this module.
     pub(crate) dynamic_info: Option<Box<DynamicInfo<Arch>>>,
-
-    /// Weak state used by lazy symbol lookup without retaining dependencies.
-    pub(crate) lazy_lookup: OnceCell<LazyLookup<Arch>>,
 
     /// TLS runtime state for this loaded object.
     pub(crate) tls: ImageTlsState,

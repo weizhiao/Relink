@@ -82,7 +82,7 @@ fn bench_libraries(c: &mut Criterion) {
                                 .unwrap()
                         },
                         |context, loaded| {
-                            drop(loaded.release(context).unwrap());
+                            loaded.release(context).unwrap();
                         },
                     )
                     .phases()[index]
@@ -218,7 +218,7 @@ fn bench_symbol_lookup(
         });
     }
     drop(native);
-    drop(loaded.release(&mut context).unwrap());
+    loaded.release(&mut context).unwrap();
 }
 
 criterion_group!(benches, bench_libraries);

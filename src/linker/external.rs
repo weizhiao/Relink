@@ -14,7 +14,9 @@ use core::ops::Deref;
 /// Clone this handle to register the same instance in compatible contexts
 /// through [`ModuleSpec`](super::ModuleSpec) or [`ResolvedKey::module`](super::ResolvedKey::module).
 /// Host and synthetic modules convert directly. Use [`Self::try_from`] for
-/// a [`LoadedCore`] relocated independently without lazy binding.
+/// an independently relocated, initialized [`LoadedCore`] without lazy binding.
+/// If initialization was deferred, call [`Module::initialize`] before conversion.
+/// Keep the module initialized until all users, including finalizers, finish.
 ///
 /// ```
 /// use elf_loader::{LinkContext, image::SyntheticModule, linker::{ExternalModule, ModuleSpec}};
@@ -26,8 +28,8 @@ use core::ops::Deref;
 /// let first = a.insert(ModuleSpec::new("host", host.clone()))?;
 /// let second = b.insert(ModuleSpec::new("host", host))?;
 /// assert!(a.module(first.id())?.ptr_eq(b.module(second.id())?));
-/// drop(a.release(first)?);
-/// drop(b.release(second)?);
+/// a.release(first)?;
+/// b.release(second)?;
 /// # Ok(())
 /// # }
 /// ```
@@ -47,7 +49,7 @@ impl<Arch: RelocationArch> ExternalModule<Arch> {
     /// Wraps a custom module for registration in multiple contexts.
     ///
     /// # Safety
-    /// The module must be fully relocated and independently owned. It must
+    /// The module must be fully relocated, initialized, and independently owned. It must
     /// not be managed by a linker or depend on deferred symbol lookup.
     /// Keep its code, data, TLS and all symbol providers valid until the
     /// last use in every context, including calls from finalizers.
@@ -55,9 +57,11 @@ impl<Arch: RelocationArch> ExternalModule<Arch> {
         Self(handle)
     }
 
-    pub(super) fn ensure_live(&self) -> Result<()> {
-        if self.state().is_finalized() {
-            return Err(custom_error("cannot insert a finalized module"));
+    pub(super) fn ensure_initialized(module: &ModuleHandle<Arch>) -> Result<()> {
+        if !module.state().is_initialized() {
+            return Err(custom_error(
+                "external modules must be initialized before registration",
+            ));
         }
         Ok(())
     }
@@ -113,12 +117,14 @@ where
     /// Retains the local lookup scope along with the image. A lazy image
     /// returns [`LinkContextError::LazyBindingImport`] even after all slots resolve.
     fn try_from(module: LoadedCore<D, Arch, R, Tls>) -> Result<Self> {
-        if module.lazy_lookup.get().is_some() {
+        if module.runtime.lazy_values().is_some() {
             return Err(LinkerError::context(LinkContextError::LazyBindingImport {
                 id: module.state().instance_id(),
             })
             .into());
         }
-        Ok(Self(module.into()))
+        let external = Self(module.into());
+        Self::ensure_initialized(&external)?;
+        Ok(external)
     }
 }

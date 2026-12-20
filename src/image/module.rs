@@ -126,21 +126,20 @@ impl ModuleState {
     /// Creates state for a module whose initializer has not run.
     #[inline]
     pub fn new(source: ModuleSourceId, domain: DomainId) -> Self {
-        Self {
-            id: ModuleInstanceId::new(source),
-            domain,
-            phase: AtomicU8::new(UNINITIALIZED),
-            deps: Mutex::new(BindingDeps::default()),
-        }
+        Self::with_phase(source, domain, UNINITIALIZED)
     }
 
     /// Creates state for a module that is already initialized.
     #[inline]
     pub fn initialized(source: ModuleSourceId, domain: DomainId) -> Self {
+        Self::with_phase(source, domain, INITIALIZED)
+    }
+
+    fn with_phase(source: ModuleSourceId, domain: DomainId, phase: u8) -> Self {
         Self {
             id: ModuleInstanceId::new(source),
             domain,
-            phase: AtomicU8::new(INITIALIZED),
+            phase: AtomicU8::new(phase),
             deps: Mutex::new(BindingDeps::default()),
         }
     }
@@ -164,10 +163,6 @@ impl ModuleState {
     ) -> T {
         let deps = self.deps.lock();
         f(deps.providers(), deps.pins())
-    }
-
-    pub(crate) fn is_finalized(&self) -> bool {
-        self.phase.load(Ordering::Acquire) == FINALIZED
     }
 
     pub(crate) fn install_effects(
@@ -397,6 +392,15 @@ impl<Arch: RelocationArch> Deref for ModuleScope<Arch> {
 }
 
 impl<Arch: RelocationArch> ModuleScope<Arch> {
+    #[inline]
+    pub(crate) fn downgrade(&self, global: Option<&GlobalScope<Arch>>) -> LazyScope<Arch> {
+        debug_assert!(global.is_none_or(|global| global.domain_id() == self.domain));
+        LazyScope {
+            local: Arc::downgrade(&self.modules),
+            global: global.map(GlobalScope::downgrade),
+        }
+    }
+
     /// Creates an empty scope bound to a fixed runtime domain.
     pub fn new(domain: DomainId) -> Self {
         Self::from_admitted(domain, Vec::new())
@@ -448,16 +452,6 @@ impl<Arch: RelocationArch> ModuleScope<Arch> {
         Ok(())
     }
 
-    /// Replaces the scope atomically after admitting every supplied module.
-    pub fn replace<I, R>(&mut self, modules: I) -> Result<()>
-    where
-        I: IntoIterator<Item = R>,
-        R: Into<ModuleHandle<Arch>>,
-    {
-        *self = Self::try_from_modules(self.domain, modules)?;
-        Ok(())
-    }
-
     /// Appends modules atomically after admitting every supplied module.
     pub fn extend<I, R>(&mut self, modules: I) -> Result<()>
     where
@@ -482,17 +476,6 @@ impl<Arch: RelocationArch> Clone for GlobalScope<Arch> {
     fn clone(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
-        }
-    }
-}
-
-impl<Arch: RelocationArch> ModuleScope<Arch> {
-    #[inline]
-    pub(crate) fn downgrade(&self, global: Option<&GlobalScope<Arch>>) -> LazyScope<Arch> {
-        debug_assert!(global.is_none_or(|global| global.domain_id() == self.domain));
-        LazyScope {
-            local: Arc::downgrade(&self.modules),
-            global: global.map(GlobalScope::downgrade),
         }
     }
 }

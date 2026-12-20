@@ -126,7 +126,7 @@ impl<Arch: RelocationArch> SyntheticModule<Arch> {
         exports: SymbolMap<Arch::Layout>,
     ) -> Self {
         Self {
-            state: ModuleState::new(source, domain.id()),
+            state: ModuleState::initialized(source, domain.id()),
             search,
             memory: Box::new(UnmappedImageMemory),
             tls: None,

@@ -161,7 +161,7 @@ fn run_worker(workload: Workload, backend: &str, library_path: &FsPath) {
         context.module(loaded.root()).unwrap(),
         library_path,
     );
-    drop(loaded.release(&mut context).unwrap());
+    loaded.release(&mut context).unwrap();
 }
 
 fn bench(workload: Workload, backend: &str, library: &(impl Symbols + ?Sized), path: &FsPath) {

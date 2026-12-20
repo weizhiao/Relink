@@ -82,9 +82,14 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         let lazy = setup.is_some();
         if let Some(setup) = setup {
             logging::debug!("Using lazy binding for {}", self.name().escape_ascii());
-            install_plt(setup, &self)?;
+            install_plt(&setup, &self)?;
             // Relocation callbacks and constructors can already call through the PLT.
-            self.set_lazy_lookup(&scope, global.as_ref(), symbols.as_ref(), lookup_order);
+            self.inner.runtime.set_lazy(
+                setup,
+                scope.downgrade(global.as_ref()),
+                symbols.as_ref(),
+                lookup_order,
+            );
         }
         // Stabilize global lookup order and retain providers until dependency
         // bindings have been installed on the relocated module.

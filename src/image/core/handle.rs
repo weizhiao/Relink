@@ -1,10 +1,10 @@
-use super::{ElfModule, defs::LazyLookup};
+use super::ElfModule;
 use crate::{
     Result,
     arch::NativeArch,
-    image::{GlobalScope, Module, ModuleHandle, ModuleScope},
+    image::{Module, ModuleHandle},
     memory::{HostRegion, RegionAccess},
-    relocation::{LookupOrder, RelocationArch, SymbolRegistry},
+    relocation::RelocationArch,
     sync::{Arc, Weak, arc_unsize},
     tls::TlsResolver,
 };
@@ -94,29 +94,6 @@ impl<
     #[inline]
     pub fn user_data_mut(&mut self) -> Option<&mut D> {
         Arc::get_mut(&mut self.inner).map(|inner| &mut inner.user_data)
-    }
-
-    /// Installs the weak state needed by lazy symbol lookup.
-    #[inline]
-    pub(crate) fn set_lazy_lookup(
-        &self,
-        scope: &ModuleScope<Arch>,
-        global: Option<&GlobalScope<Arch>>,
-        symbols: Option<&Arc<SymbolRegistry<Arch>>>,
-        order: LookupOrder,
-    ) {
-        debug_assert!(self.inner.runtime.lazy_values().is_some());
-        assert!(
-            self.inner
-                .lazy_lookup
-                .set(LazyLookup {
-                    scope: scope.downgrade(global),
-                    symbols: symbols.map(Arc::downgrade),
-                    order,
-                })
-                .is_ok(),
-            "lazy lookup state must be installed only once",
-        );
     }
 
     pub(crate) fn publish_tls(&self) -> Result<()> {

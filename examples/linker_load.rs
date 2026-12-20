@@ -27,6 +27,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         module.search().name().escape_ascii(),
         loaded.modules().len()
     );
-    drop(loaded.release(&mut context)?);
+    loaded.release(&mut context)?;
     Ok(())
 }

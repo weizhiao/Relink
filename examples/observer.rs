@@ -109,6 +109,6 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         function()
     };
     println!("after initialization: example_value() = {value}");
-    drop(loaded.release(&mut context)?);
+    loaded.release(&mut context)?;
     Ok(())
 }

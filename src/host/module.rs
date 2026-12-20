@@ -29,7 +29,7 @@ unsafe impl Sync for HostPhdrs {}
 
 /// An ELF shared object retained by the native loader.
 ///
-/// Convert it into a [`ModuleHandle`] to share it across scopes or link contexts.
+/// Use [`ModuleHandle`] for lookup scopes or [`crate::linker::ExternalModule`] to share it across contexts.
 pub struct HostModule {
     pub(super) inner: SyntheticModule,
     pub(super) needed: Box<[Box<[u8]>]>,

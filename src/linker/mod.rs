@@ -26,4 +26,4 @@ pub use resolver::{
 };
 pub use run::{FailedLoad, LinkerRun, PreparedLoad, PublishedLoad, RelocatedLoad};
 pub use storage::{ContextId, LeaseError, ModuleId, ModuleKey, ModuleLease};
-pub use unload::{UnloadGroup, UnloadedModule};
+pub use unload::PendingUnload;

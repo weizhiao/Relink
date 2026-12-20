@@ -44,7 +44,7 @@ mod host {
             match req.input() {
                 ResolveInput::Dependency {
                     needed: b"libpoints.so",
-                } => Ok(ResolvedKey::module(self.host.clone(), [])),
+                } => Ok(ResolvedKey::module(self.host.clone(), []).with_aliases(["host-points"])),
                 _ => self.fallback.resolve(req),
             }
         }
@@ -115,15 +115,21 @@ mod host {
         assert!(context.module_id(b"").is_none());
         let points = context.module_id("libpoints.so.1").unwrap();
         assert_eq!(context.module_id("libpoints.so"), Some(points));
+        assert_eq!(
+            linker
+                .run()
+                .resolve_committed(&mut context, "host-points".into())?,
+            Some(points)
+        );
         assert!(context.module(points)?.ptr_eq(other.module(shared.id())?));
         let module = context.module(plugin.root())?;
         let score = unsafe { module.get::<extern "C" fn() -> i32>("score") }?.unwrap();
         assert_eq!(score(), 42);
 
-        drop(plugin.release(&mut context)?);
+        plugin.release(&mut context)?;
         assert!(context.is_empty());
         assert!(other.module(shared.id())?.state().is_initialized());
-        drop(other.release(shared)?);
+        other.release(shared)?;
         Ok(())
     }
 }
@@ -187,7 +193,25 @@ fn borrowed_resolver_and_non_clone_binder() -> Result<()> {
     let load = linker.run().load(&mut context, ())?;
     drop(linker);
     assert_eq!(context.module_id("embedded.so"), Some(load.root()));
-    drop(load.release(&mut context)?);
+    load.release(&mut context)?;
+    Ok(())
+}
+
+#[test]
+fn deferred_release_retains_metadata_until_finalization() -> Result<()> {
+    use elf_loader::{LinkContext, image::SyntheticModule, linker::ModuleSpec};
+    use std::sync::Mutex;
+
+    let lock = Mutex::new(());
+    let mut context = LinkContext::new(Domain::native(AddressSpaceId::PROCESS));
+    let module = SyntheticModule::new(context.domain(), "host", []);
+    let lease = context.insert(ModuleSpec::with_meta("host", module, lock.lock().unwrap()))?;
+    // SAFETY: this is the only batch and the context outlives it.
+    let pending = unsafe { context.release_deferred(lease)? };
+    assert!(context.is_empty());
+    assert!(lock.try_lock().is_err());
+    drop(pending);
+    assert!(lock.try_lock().is_ok());
     Ok(())
 }
 
@@ -203,6 +227,14 @@ fn global_visibility_follows_module_lifetime() -> Result<()> {
     let provider = SyntheticModule::new(context.domain(), "provider", []);
     let root = SyntheticModule::new(context.domain(), "root", []);
     let dep = provider.state().instance_id();
+    // Reject a missing dependency without publishing a partial batch.
+    let invalid = SyntheticModule::new(context.domain(), "invalid", []);
+    assert!(
+        context
+            .insert(ModuleSpec::new("invalid", invalid).dependencies([dep]))
+            .is_err()
+    );
+    assert!(context.is_empty());
     let [root, provider] = context
         .insert_batch([
             ModuleSpec::new("root", root).dependencies([dep]),
@@ -221,8 +253,8 @@ fn global_visibility_follows_module_lifetime() -> Result<()> {
     assert_eq!(global[1].search().name(), b"provider");
 
     let stale = provider.id();
-    drop(context.release(provider)?);
-    drop(context.release(root)?);
+    context.release(provider)?;
+    context.release(root)?;
     assert!(context.global_scope().modules().is_empty());
     let new = SyntheticModule::new(context.domain(), "new", []);
     let lease = context.insert(ModuleSpec::new("new", new))?;
@@ -230,6 +262,6 @@ fn global_visibility_follows_module_lifetime() -> Result<()> {
     assert!(context.global_scope().modules().is_empty());
     context.promote_global(lease.id())?;
     assert_eq!(context.global_scope().modules().len(), 1);
-    drop(context.release(lease)?);
+    context.release(lease)?;
     Ok(())
 }

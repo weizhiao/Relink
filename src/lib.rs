@@ -89,7 +89,7 @@
 //!             .expect("symbol `run` not found")
 //!     };
 //!     let _ = run();
-//!     drop(loaded.release(&mut context)?);
+//!     loaded.release(&mut context)?;
 //!
 //!     Ok(())
 //! }

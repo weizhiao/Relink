@@ -408,7 +408,7 @@ impl<'lib, Arch: RelocationArch> SymbolSearch<'lib, Arch> {
 
     #[cold]
     fn weak_undef<'find>(sym: &'find ElfSymbol<Arch::Layout>) -> Option<SymDef<'find, Arch>> {
-        if sym.is_weak() && sym.is_undef() {
+        if sym.is_weak() {
             debug_assert_eq!(sym.st_value(), 0);
             Some(SymDef::WeakUndef)
         } else {

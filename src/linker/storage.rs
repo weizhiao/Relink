@@ -1,6 +1,6 @@
 use super::{
     ExternalModule,
-    unload::{UnloadGroup, UnloadedModule, finalize_managed},
+    unload::{DetachedModule, PendingUnload, finalize},
 };
 use crate::{
     LinkContextError, LinkerError, Result,
@@ -143,7 +143,7 @@ impl Display for ContextId {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(in crate::linker) struct ModuleSlot(usize);
+pub(super) struct ModuleSlot(usize);
 
 impl EntityRef for ModuleSlot {
     fn new(index: usize) -> Self {
@@ -254,7 +254,7 @@ impl<T> From<LeaseError<T>> for crate::Error {
 
 impl ModuleLease {
     #[inline]
-    pub(in crate::linker) const fn new(id: ModuleId) -> Self {
+    pub(super) const fn new(id: ModuleId) -> Self {
         Self { id }
     }
 
@@ -265,7 +265,7 @@ impl ModuleLease {
     }
 }
 
-pub(in crate::linker) struct CommittedModuleMut<'a, Meta, Arch>
+pub(super) struct CommittedModuleMut<'a, Meta, Arch>
 where
     Arch: RelocationArch,
 {
@@ -319,7 +319,7 @@ where
     }
 }
 
-pub(in crate::linker) type ReservationReturns = Arc<Mutex<Vec<ModuleSlot>>>;
+pub(super) type ReservationReturns = Arc<Mutex<Vec<ModuleSlot>>>;
 
 pub(crate) struct CommittedStorage<Meta = (), Arch: RelocationArch = NativeArch> {
     context: ContextId,
@@ -367,25 +367,22 @@ where
     }
 
     #[inline]
-    pub(in crate::linker) fn make_module_id(&self, slot: ModuleSlot) -> ModuleId {
+    pub(super) fn make_module_id(&self, slot: ModuleSlot) -> ModuleId {
         ModuleId::from_slot(self.context, slot, self.entries[slot].generation)
     }
 
     #[inline]
-    pub(in crate::linker) fn module_slot(&self, id: ModuleId) -> Result<ModuleSlot> {
+    pub(super) fn module_slot(&self, id: ModuleId) -> Result<ModuleSlot> {
         self.checked_module(id).map(|_| id.slot)
     }
 
     #[inline]
-    pub(in crate::linker) fn contains_id(&self, id: ModuleId) -> Result<bool> {
+    pub(super) fn contains_id(&self, id: ModuleId) -> Result<bool> {
         Ok(self.find_by_id(id)?.is_some())
     }
 
     #[inline]
-    pub(in crate::linker) fn checked_module(
-        &self,
-        id: ModuleId,
-    ) -> Result<&StoredEntry<Meta, Arch>> {
+    pub(super) fn checked_module(&self, id: ModuleId) -> Result<&StoredEntry<Meta, Arch>> {
         self.find_by_id(id)?
             .ok_or_else(|| LinkerError::context(LinkContextError::StaleModuleId { id }).into())
     }
@@ -409,7 +406,7 @@ where
     }
 
     #[inline]
-    pub(in crate::linker) fn module(&self, slot: ModuleSlot) -> Option<&StoredEntry<Meta, Arch>> {
+    pub(super) fn module(&self, slot: ModuleSlot) -> Option<&StoredEntry<Meta, Arch>> {
         self.entries.get(slot)?.entry.as_ref()
     }
 
@@ -427,7 +424,7 @@ where
     }
 
     #[inline]
-    pub(in crate::linker) fn module_for_key(&self, key: impl AsRef<[u8]>) -> Option<ModuleSlot> {
+    pub(super) fn module_for_key(&self, key: impl AsRef<[u8]>) -> Option<ModuleSlot> {
         let module = self.bindings.get(key.as_ref())?.first().copied()?;
         debug_assert!(
             self.contains_module(module),
@@ -437,25 +434,19 @@ where
     }
 
     #[inline]
-    pub(in crate::linker) fn contains_module(&self, slot: ModuleSlot) -> bool {
+    pub(super) fn contains_module(&self, slot: ModuleSlot) -> bool {
         self.entries
             .get(slot)
             .is_some_and(|cell| cell.entry.is_some())
     }
 
     #[inline]
-    pub(in crate::linker) fn module_for_source(
-        &self,
-        source: ModuleSourceId,
-    ) -> Option<ModuleSlot> {
+    pub(super) fn module_for_source(&self, source: ModuleSourceId) -> Option<ModuleSlot> {
         self.sources.get(&source).copied()
     }
 
     #[inline]
-    pub(in crate::linker) fn module_for_binding(
-        &self,
-        binding: ModuleInstanceId,
-    ) -> Option<ModuleSlot> {
+    pub(super) fn module_for_binding(&self, binding: ModuleInstanceId) -> Option<ModuleSlot> {
         let slot = self.module_for_source(binding.source_id())?;
         (binding == self.module(slot)?.handle().state().instance_id()).then_some(slot)
     }
@@ -607,7 +598,7 @@ where
         &mut self,
         reachable: &EntitySet<ModuleSlot>,
         mut order: Vec<ModuleSlot>,
-    ) -> UnloadGroup<Meta, Arch> {
+    ) -> PendingUnload<Meta, Arch> {
         debug_assert!(order.is_empty());
         order.extend(
             self.lifecycle()
@@ -615,26 +606,44 @@ where
                 .filter(|&slot| !reachable.contains(slot)),
         );
 
-        let mut modules = Vec::with_capacity(order.len());
-        for &slot in &order {
-            modules.push(self.remove(slot));
+        if order.is_empty() {
+            return PendingUnload(Vec::new());
         }
-        if !modules.is_empty() {
-            // Reuse the unload order if the empty free list would otherwise grow.
-            // Its traversal capacity stays available for later slot reuse.
-            if self.free_slots.is_empty() && self.free_slots.capacity() < order.len() {
-                self.free_slots = order;
-            } else {
-                self.free_slots.extend(order);
-            }
-            self.prune_removed(reachable);
+        let modules = order.iter().map(|&slot| self.remove(slot)).collect();
+        self.lifecycle.retain(|slot| {
+            let Some(entry) = self.entries[*slot].entry.as_mut() else {
+                return false;
+            };
+            // A surviving dependency can outlive its loader and its slot can be reused.
+            entry.loader = entry.loader.filter(|&loader| reachable.contains(loader));
+            true
+        });
+        Arc::make_mut(&mut self.addresses).retain(|id| reachable.contains(id.slot));
+
+        // Reuse the unload order if the empty free list would otherwise grow.
+        // Its traversal capacity stays available for later slot reuse.
+        if self.free_slots.is_empty() && self.free_slots.capacity() < order.len() {
+            self.free_slots = order;
+        } else {
+            self.free_slots.extend(order);
         }
-        UnloadGroup::new(modules)
+        PendingUnload(modules)
+    }
+
+    pub(super) fn extend_dependencies(&self, slot: ModuleSlot, pending: &mut Vec<ModuleSlot>) {
+        let entry = self.module(slot).expect("dependency must be committed");
+        pending.extend(entry.lifetime_deps());
+        entry.module.state().with_effects(|bindings, _| {
+            pending.extend(
+                bindings
+                    .iter()
+                    .filter_map(|id| self.module_for_binding(*id)),
+            );
+        });
     }
 
     #[inline]
-    fn remove(&mut self, slot: ModuleSlot) -> UnloadedModule<Meta, Arch> {
-        let id = self.make_module_id(slot);
+    fn remove(&mut self, slot: ModuleSlot) -> DetachedModule<Meta, Arch> {
         let entry = {
             let cell = &mut self.entries[slot];
             let entry = cell
@@ -658,40 +667,16 @@ where
             .remove(&entry.module.source_id())
             .expect("committed module must have a source entry");
         assert_eq!(indexed, slot, "module source must refer to its slot");
-        UnloadedModule::new(
-            id,
-            entry.module,
-            entry.managed,
-            entry.load_group,
-            entry.meta,
-        )
-    }
-
-    fn prune_removed(&mut self, reachable: &EntitySet<ModuleSlot>) {
-        self.lifecycle.retain(|slot| {
-            let Some(entry) = self.entries[*slot].entry.as_mut() else {
-                return false;
-            };
-            // A surviving dependency can outlive its loader and its slot can be reused.
-            if entry
-                .loader
-                .is_some_and(|loader| !reachable.contains(loader))
-            {
-                entry.loader = None;
-            }
-            true
-        });
-        let entries = &self.entries;
-        // One pass for the whole unload group, preserving exported snapshots.
-        Arc::make_mut(&mut self.addresses).retain(|id| {
-            entries
-                .get(id.slot)
-                .is_some_and(|cell| cell.entry.is_some() && cell.generation == id.generation)
-        });
+        DetachedModule {
+            module: entry.module,
+            managed: entry.managed,
+            _scope: entry.load_group,
+            _meta: entry.meta,
+        }
     }
 }
 
-pub(in crate::linker) struct Publication<'a, Meta, Arch: RelocationArch> {
+pub(super) struct Publication<'a, Meta, Arch: RelocationArch> {
     storage: &'a mut CommittedStorage<Meta, Arch>,
 }
 
@@ -741,7 +726,7 @@ impl<Meta, Arch: RelocationArch> ModuleCell<Meta, Arch> {
     }
 }
 
-pub(in crate::linker) struct StoredEntry<Meta = (), Arch: RelocationArch = NativeArch> {
+pub(super) struct StoredEntry<Meta = (), Arch: RelocationArch = NativeArch> {
     entry_key: ModuleKey,
     aliases: Vec<ModuleKey>,
     module: ModuleHandle<Arch>,
@@ -764,22 +749,22 @@ where
     Arch: RelocationArch,
 {
     #[inline]
-    pub(in crate::linker) const fn entry_key(&self) -> &ModuleKey {
+    pub(super) const fn entry_key(&self) -> &ModuleKey {
         &self.entry_key
     }
 
     #[inline]
-    pub(in crate::linker) fn handle(&self) -> &ModuleHandle<Arch> {
+    pub(super) fn handle(&self) -> &ModuleHandle<Arch> {
         &self.module
     }
 
     #[inline]
-    pub(in crate::linker) const fn loader(&self) -> Option<ModuleSlot> {
+    pub(super) const fn loader(&self) -> Option<ModuleSlot> {
         self.loader
     }
 
     #[inline]
-    pub(in crate::linker) fn direct_deps(&self) -> &[ModuleSlot] {
+    pub(super) fn direct_deps(&self) -> &[ModuleSlot] {
         &self.direct_deps
     }
 
@@ -789,17 +774,17 @@ where
     }
 
     #[inline]
-    pub(in crate::linker) const fn is_root(&self) -> bool {
+    pub(super) const fn is_root(&self) -> bool {
         self.pins != 0 || self.roots != 0
     }
 
     #[inline]
-    pub(in crate::linker) const fn meta(&self) -> &Meta {
+    pub(super) const fn meta(&self) -> &Meta {
         &self.meta
     }
 
     /// Direct insertion acquires one lease for every external module.
-    pub(super) fn external(
+    pub(super) fn inserted(
         key: ModuleKey,
         module: ExternalModule<Arch>,
         direct_deps: Box<[ModuleSlot]>,
@@ -812,7 +797,7 @@ where
     }
 
     #[inline]
-    pub(in crate::linker) fn new(
+    pub(super) fn new(
         entry_key: ModuleKey,
         module: ModuleHandle<Arch>,
         managed: bool,
@@ -843,9 +828,11 @@ where
     Arch: RelocationArch,
 {
     fn drop(&mut self) {
-        for slot in self.lifecycle.iter().rev().copied() {
-            if let Some(entry) = self.module(slot) {
-                finalize_managed(&entry.module, entry.managed);
+        for slot in self.lifecycle().rev() {
+            if let Some(entry) = self.module(slot)
+                && entry.managed
+            {
+                finalize(&entry.module);
             }
         }
         // Release externally owned handles in reverse lifecycle order too.

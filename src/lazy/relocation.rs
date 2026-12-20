@@ -12,7 +12,7 @@ use crate::{
 use core::mem::size_of;
 
 pub(crate) fn install_plt<Arch, D, R, Tls>(
-    setup: LazySetup,
+    setup: &LazySetup,
     image: &RawDynamic<D, Arch, R, Tls>,
 ) -> Result<()>
 where
@@ -39,7 +39,6 @@ where
             runtime.memory().write_value(resolver_slot, resolver)?;
         }
     }
-    runtime.core().set_lazy(setup);
     Ok(())
 }
 

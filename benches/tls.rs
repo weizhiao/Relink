@@ -128,7 +128,7 @@ fn run_worker(backend: &str, path: &Path) {
         bench(backend, &increments);
         // Every child thread has exited before the library is released.
         for loaded in loaded.into_iter().rev() {
-            drop(loaded.release(&mut context).unwrap());
+            loaded.release(&mut context).unwrap();
         }
     }
 }

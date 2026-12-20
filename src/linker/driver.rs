@@ -2,7 +2,7 @@ use super::{
     context::LinkContext,
     run::LinkerRun,
     storage::{LeaseError, ModuleId, ModuleLease},
-    unload::UnloadGroup,
+    unload::PendingUnload,
 };
 use crate::{
     Loader, Relocator,
@@ -59,20 +59,46 @@ impl LoadResult {
         (self.lease, self.modules)
     }
 
-    /// Releases the root acquisition, returning the full load result if the context rejects it.
+    /// Releases the root and runs finalizers as in [`LinkContext::release`].
+    /// A rejecting context returns the full load result for retry.
     #[inline]
     pub fn release<Meta, Arch, Tls>(
         self,
         context: &mut LinkContext<Meta, Arch, Tls>,
-    ) -> core::result::Result<UnloadGroup<Meta, Arch>, LeaseError<Self>>
+    ) -> core::result::Result<(), LeaseError<Self>>
     where
         Arch: RelocationArch,
         Tls: TlsResolver<Arch>,
     {
-        context.release(self.lease).map_err(|rejected| LeaseError {
-            error: rejected.error,
-            acquisition: Self::new(rejected.acquisition, self.modules),
-        })
+        self.detach(context).map(drop)
+    }
+
+    /// Releases the root and defers finalization until the returned batch is dropped.
+    ///
+    /// # Safety
+    /// Follow the lifetime and ordering requirements of [`LinkContext::release_deferred`].
+    #[inline]
+    pub unsafe fn release_deferred<Meta, Arch, Tls>(
+        self,
+        context: &mut LinkContext<Meta, Arch, Tls>,
+    ) -> core::result::Result<PendingUnload<Meta, Arch>, LeaseError<Self>>
+    where
+        Arch: RelocationArch,
+        Tls: TlsResolver<Arch>,
+    {
+        self.detach(context)
+    }
+
+    fn detach<Meta, Arch: RelocationArch, Tls: TlsResolver<Arch>>(
+        self,
+        context: &mut LinkContext<Meta, Arch, Tls>,
+    ) -> core::result::Result<PendingUnload<Meta, Arch>, LeaseError<Self>> {
+        context
+            .detach(self.lease, &[])
+            .map_err(|rejected| LeaseError {
+                error: rejected.error,
+                acquisition: Self::new(rejected.acquisition, self.modules),
+            })
     }
 }
 
@@ -117,7 +143,7 @@ impl LoadResult {
 ///             .expect("symbol `plugin_entry` not found")
 ///     };
 ///     entry();
-///     drop(loaded.release(&mut context)?);
+///     loaded.release(&mut context)?;
 ///     Ok(())
 /// }
 /// ```

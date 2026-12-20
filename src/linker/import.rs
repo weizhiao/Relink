@@ -1,26 +1,14 @@
 use super::{
     ExternalModule,
     context::LinkContext,
-    storage::{ModuleKey, ModuleLease, ModuleSlot, StoredEntry},
+    session::PendingSources,
+    storage::{ModuleKey, ModuleLease, StoredEntry},
 };
 use crate::{
     LinkContextError, LinkerError, Result, arch::NativeArch, image::ModuleInstanceId,
-    input::ModuleSourceId, relocation::RelocationArch, tls::TlsResolver,
+    relocation::RelocationArch, tls::TlsResolver,
 };
-use alloc::{
-    boxed::Box,
-    collections::{BTreeMap, BTreeSet},
-    vec::Vec,
-};
-
-struct PreparedModule<Meta, Arch: RelocationArch> {
-    key: ModuleKey,
-    instance: ModuleInstanceId,
-    module: ExternalModule<Arch>,
-    deps: Box<[ModuleInstanceId]>,
-    direct_deps: Box<[ModuleSlot]>,
-    meta: Meta,
-}
+use alloc::{boxed::Box, vec::Vec};
 
 /// An external module and its direct dependencies in a [`LinkContext`].
 ///
@@ -106,94 +94,50 @@ where
         &mut self,
         modules: impl IntoIterator<Item = ModuleSpec<Meta, Arch>>,
     ) -> Result<Box<[ModuleLease]>> {
-        let mut sources = BTreeSet::<ModuleSourceId>::new();
-        let mut instances = BTreeSet::new();
+        let mut sources = PendingSources::new(self.committed.reservation_returns());
         let modules = modules.into_iter();
         let mut planned = Vec::with_capacity(modules.size_hint().0);
 
-        // Collect and admit the complete batch before following forward edges.
-        for ModuleSpec {
-            key,
-            module,
-            deps,
-            meta,
-        } in modules
-        {
-            self.committed.ensure_domain(module.domain_id())?;
-            let instance = module.state().instance_id();
-            let source = instance.source_id();
-            if !sources.insert(source) || self.committed.module_for_source(source).is_some() {
+        // Reserve the whole batch before following forward edges or cycles.
+        // PendingSources returns every slot if validation fails.
+        for spec in modules {
+            self.committed.ensure_domain(spec.module.domain_id())?;
+            let id = spec.module.state().instance_id();
+            let source = id.source_id();
+            if sources.contains(source) || self.committed.module_for_source(source).is_some() {
                 return Err(
                     LinkerError::context(LinkContextError::SourceOccupied { source }).into(),
                 );
             }
-            module.ensure_live()?;
-            instances.insert(instance);
-            planned.push(PreparedModule {
-                key,
-                instance,
-                module,
-                deps,
-                meta,
-                direct_deps: Box::new([]),
-            });
+            ExternalModule::ensure_initialized(&spec.module)?;
+            let slot = sources.reserve(&mut self.committed, id, None);
+            planned.push((slot, spec));
         }
 
-        // Each new node is checked once, including cycles and forward edges.
-        // Previously committed nodes already passed the same admission checks.
-        let mut requested_pins = BTreeSet::new();
-        for node in &planned {
-            node.module.state().with_effects(|bindings, pins| {
-                for &id in node.deps.iter().chain(bindings).chain(pins) {
-                    if !instances.contains(&id) && self.committed.module_for_binding(id).is_none() {
-                        return Err(LinkerError::context(LinkContextError::DependencyMissing {
-                            id,
-                        }));
-                    }
-                }
-                requested_pins.extend(pins.iter().copied());
-                Ok(())
-            })?;
+        let mut pins = Vec::new();
+        let mut entries = Vec::with_capacity(planned.len());
+        for (slot, spec) in planned {
+            let deps = spec
+                .deps
+                .iter()
+                .map(|&id| sources.resolve(&self.committed, id))
+                .collect::<Result<_>>()?;
+            sources.validate_bindings(&self.committed, &spec.module, &mut pins)?;
+            entries.push((slot, spec.key, spec.module, deps, spec.meta));
         }
-
-        // All fallible admission is complete. Assign slots, resolve edges, then
-        // publish in input order so leases and duplicate-key ordering stay stable.
-        self.committed.reclaim_returned_slots();
-        let mut slots = BTreeMap::new();
-        for node in &planned {
-            slots.insert(node.instance, self.committed.alloc_module());
-        }
-        let resolve = |id: ModuleInstanceId| {
-            slots
-                .get(&id)
-                .copied()
-                .or_else(|| self.committed.module_for_binding(id))
-                .expect("validated dependency must have a module slot")
-        };
-        for node in &mut planned {
-            node.direct_deps = node.deps.iter().copied().map(&resolve).collect();
-        }
-        let pins = requested_pins.into_iter().map(resolve).collect::<Vec<_>>();
-        let mut leases = Vec::with_capacity(planned.len());
-        self.committed.publish(planned.len(), |publication| {
-            for node in planned {
-                let slot = slots[&node.instance];
-                let id = publication.insert(
-                    slot,
-                    StoredEntry::external(
-                        node.key.clone(),
-                        node.module,
-                        node.direct_deps,
-                        node.meta,
-                    ),
-                );
-                publication.bind_key(node.key, slot);
+        let mut leases = Vec::with_capacity(entries.len());
+        self.committed.publish(entries.len(), |publication| {
+            for (slot, key, module, deps, meta) in entries {
+                let id = publication
+                    .insert(slot, StoredEntry::inserted(key.clone(), module, deps, meta));
+                publication.bind_key(key, slot);
                 leases.push(ModuleLease::new(id));
             }
             for slot in pins {
                 publication.pin(slot);
             }
         });
+        sources.disarm();
         Ok(leases.into_boxed_slice())
     }
 }

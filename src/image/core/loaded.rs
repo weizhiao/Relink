@@ -186,7 +186,12 @@ impl<
 
     #[inline]
     pub(crate) fn into_linker_parts(self) -> (ModuleHandle<Arch>, Option<ModuleScope<Arch>>) {
-        let scope = self.core.lazy_lookup.get().is_some().then_some(self.scope);
+        let scope = self
+            .core
+            .runtime
+            .lazy_values()
+            .is_some()
+            .then_some(self.scope);
         (self.core.into_module_handle(), scope)
     }
 }

@@ -2,7 +2,7 @@ use super::storage::{
     CommittedStorage, ContextId, LeaseError, LoadGroup, ModuleId, ModuleKey, ModuleLease,
     ModuleSlot,
 };
-use super::unload::UnloadGroup;
+use super::unload::PendingUnload;
 use crate::{
     Result,
     arch::NativeArch,
@@ -315,30 +315,42 @@ where
             .extend_global(modules, &mut self.global.write())
     }
 
-    /// Releases one direct acquisition and detaches all modules that become unreachable.
+    /// Releases one acquisition and runs finalizers for unreachable linker-loaded
+    /// modules before returning. A rejected lease is returned in [`LeaseError::acquisition`].
     ///
-    /// This consumes the corresponding [`ModuleLease`]. Dropping a lease without
-    /// calling this method leaves the acquisition active until this context is dropped.
+    /// A reachable lazy dependency retains its original load group even after
+    /// all jump slots have been resolved. External modules keep their own lifecycle.
     ///
-    /// A reachable lazy-bound dependency keeps its original load root and
-    /// that root's dependency group alive, even after all jump slots resolve.
-    /// Releasing the root lease alone may therefore leave the whole group loaded.
-    ///
-    /// The returned collection keeps the entire unload group alive. Drop it
-    /// after releasing any external registry lock to run pending finalizers.
-    /// A rejected lease is returned in [`LeaseError::acquisition`].
-    pub fn release(
-        &mut self,
-        lease: ModuleLease,
-    ) -> core::result::Result<UnloadGroup<Meta, Arch>, LeaseError> {
-        self.release_with_pins(lease, &[])
+    /// Finalizers can call back into the host. If they need a lock held by the
+    /// caller, use [`Self::release_deferred`] to run them outside that lock.
+    pub fn release(&mut self, lease: ModuleLease) -> core::result::Result<(), LeaseError> {
+        self.detach(lease, &[]).map(drop)
     }
 
-    pub(super) fn release_with_pins(
+    /// Releases one acquisition and removes unreachable modules from lookup
+    /// immediately. Drop the returned batch after releasing external locks
+    /// to run the finalizers.
+    ///
+    /// Keep at most one batch pending when possible. Local variables drop in
+    /// reverse declaration order, which can reverse the order of two batches.
+    ///
+    /// # Safety
+    /// Keep the context alive and the batch's dependencies initialized until
+    /// all finalizers finish. Complete batches from this context in release
+    /// order, including during unwinding. Prevent concurrent or reentrant
+    /// calls to release or rollback from finalizing dependencies prematurely.
+    pub unsafe fn release_deferred(
+        &mut self,
+        lease: ModuleLease,
+    ) -> core::result::Result<PendingUnload<Meta, Arch>, LeaseError> {
+        self.detach(lease, &[])
+    }
+
+    pub(super) fn detach(
         &mut self,
         lease: ModuleLease,
         pins: &[ModuleSlot],
-    ) -> core::result::Result<UnloadGroup<Meta, Arch>, LeaseError> {
+    ) -> core::result::Result<PendingUnload<Meta, Arch>, LeaseError> {
         let slot = self.lease_slot(lease)?;
         for &pin in pins {
             self.committed
@@ -352,7 +364,7 @@ where
             .expect("validated module id must refer to committed state")
             .release_root();
         if refs != 0 {
-            return Ok(UnloadGroup::new(Vec::new()));
+            return Ok(PendingUnload(Vec::new()));
         }
 
         let mut global = self.global.write();
@@ -379,18 +391,7 @@ where
             if !reachable.insert(slot) {
                 continue;
             }
-            let module = self
-                .committed
-                .module(slot)
-                .expect("lifecycle must only contain committed modules");
-            pending.extend(module.lifetime_deps());
-            module.handle().state().with_effects(|bindings, _| {
-                pending.extend(
-                    bindings
-                        .iter()
-                        .filter_map(|binding| self.committed.module_for_binding(*binding)),
-                );
-            });
+            self.committed.extend_dependencies(slot, &mut pending);
         }
 
         global.retain(|module| {

@@ -19,7 +19,7 @@ pub(crate) enum ResolvedKind<'cfg, Arch: RelocationArch = NativeArch> {
     ///
     /// The underlying allocation may already be shared elsewhere. A visible
     /// module with the requested key is reused; otherwise this module is
-    /// published and initialized with the transaction.
+    /// published with the transaction. Its owner manages initialization and finalization.
     Module {
         /// Module exposed for symbol lookup.
         module: ExternalModule<Arch>,
@@ -142,17 +142,6 @@ pub trait KeyResolver<Arch: RelocationArch = NativeArch> {
 
     /// Maps a root input to the key used for an existing-module lookup.
     fn root_key<'a>(&self, root: &'a Self::Root) -> &'a [u8];
-
-    /// Normalizes a request key for existing-module lookup.
-    ///
-    /// Policies that replace several paths with one virtual module can return
-    /// its canonical name. The original root or dependency is still passed to
-    /// [`Self::resolve`], so filesystem lookup retains the requested path. The
-    /// resolver result must register this canonical name as an alias.
-    #[inline]
-    fn normalize_key<'a>(&'a self, key: &'a [u8]) -> &'a [u8] {
-        key
-    }
 
     /// Resolves a root input or one `DT_NEEDED` dependency.
     ///

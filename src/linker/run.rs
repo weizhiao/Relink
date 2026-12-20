@@ -3,14 +3,14 @@ use super::{
     driver::{Linker, LoadResult},
     resolve::ResolveContext,
     resolver::KeyResolver,
-    session::{CommitResult, LoadSession, PublishSession, ResolveSession},
+    session::{CommitResult, PendingDynamic, PublishSession, ResolveSession, StagedModule},
     storage::{ContextId, LeaseError, ModuleId, ModuleKey, ModuleLease, ModuleSlot},
 };
 use crate::{
     ByteRepr, Error, LinkContextError, LinkerError, Loader, Result,
     arch::NativeArch,
     elf::ElfRelType,
-    image::{GlobalScope, Module, ModuleHandle, ModuleScope, RawDynamic},
+    image::{GlobalScope, ModuleHandle, ModuleScope, RawDynamic},
     lazy::LazyBinder,
     memory::RegionAccess,
     observer::{LoadObserver, RelocationObserver},
@@ -21,6 +21,11 @@ use crate::{
 };
 use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
+
+enum RootInput<T, Raw> {
+    Resolve(T),
+    Mapped(Raw),
+}
 
 /// Per-run linker state.
 ///
@@ -121,18 +126,12 @@ where
             .caller
             .map(|id| context.committed.module_slot(id))
             .transpose()?;
-        let key = ModuleKey::from(self.linker.resolver.root_key(&root));
-        let existing = context.module_id(&key).or_else(|| {
-            let canonical = self.linker.resolver.normalize_key(&key);
-            (canonical != key.as_ref())
-                .then(|| context.module_id(canonical))
-                .flatten()
-        });
-        if let Some(id) = existing {
-            context.add_alias(id, key)?;
+        let key = self.linker.resolver.root_key(&root);
+        if let Some(id) = context.module_id(key) {
             return Ok(Some(id));
         }
 
+        let key = ModuleKey::from(key);
         let slot = {
             let mut session: ResolveSession<D, Arch, M::Region, Tls> =
                 ResolveSession::new(context.committed.reservation_returns());
@@ -148,19 +147,6 @@ where
         Ok(Some(id))
     }
 
-    fn visible_root<Meta, Tls: TlsResolver<Arch>>(
-        &self,
-        context: &LinkContext<Meta, Arch, Tls>,
-        key: &[u8],
-    ) -> Option<PreparedLoad<D, Arch, M::Region, Tls>> {
-        PreparedLoad::visible(context, key).or_else(|| {
-            let canonical = self.linker.resolver.normalize_key(key);
-            (canonical != key)
-                .then(|| PreparedLoad::visible(context, canonical))
-                .flatten()
-        })
-    }
-
     /// Resolves and maps one module group without executing target code.
     pub fn prepare_load<Meta, Tls: TlsResolver<Arch>>(
         &mut self,
@@ -172,23 +158,15 @@ where
             .map(|id| context.committed.module_slot(id))
             .transpose()?;
         let key = self.linker.resolver.root_key(&root);
-        if let Some(prepared) = self.visible_root(context, key) {
+        if let Some(prepared) = PreparedLoad::visible(context, key) {
             return Ok(prepared);
         }
-        let key = ModuleKey::from(key);
-        let linker = self.linker;
-        let mut session = ResolveSession::new(context.committed.reservation_returns());
-        let tokens = context.search_paths.tokens().clone();
-        let mut loader = linker
-            .loader
-            .run(context.domain.clone())
-            .with_search_path_pool(&mut context.search_paths)
-            .with_observer(&mut self.observer);
-        let mut resolve_context = ResolveContext::new(&mut context.committed, &mut session, tokens);
-        let root =
-            resolve_context.resolve_root(root, key, caller, &mut loader, &linker.resolver)?;
-        let scope = resolve_context.resolve_graph(root, &mut loader, &linker.resolver)?;
-        Ok(PreparedLoad::new(root, session, context, scope))
+        self.prepare_graph(
+            context,
+            caller,
+            ModuleKey::from(key),
+            RootInput::Resolve(root),
+        )
     }
 
     /// Loads, commits, and initializes a pre-mapped root dynamic image.
@@ -223,14 +201,18 @@ where
             return Ok(prepared);
         }
 
+        self.prepare_graph(context, caller, key, RootInput::Mapped(raw))
+    }
+
+    fn prepare_graph<Meta, Tls: TlsResolver<Arch>>(
+        &mut self,
+        context: &mut LinkContext<Meta, Arch, Tls>,
+        caller: Option<ModuleSlot>,
+        key: ModuleKey,
+        input: RootInput<Resolver::Root, RawDynamic<D, Arch, M::Region, Tls>>,
+    ) -> Result<PreparedLoad<D, Arch, M::Region, Tls>> {
         let linker = self.linker;
         let mut session = ResolveSession::new(context.committed.reservation_returns());
-        let source = raw.state().instance_id().source_id();
-        if let Some(root) = context.committed.module_for_source(source) {
-            session.track_committed(context.committed.make_module_id(root));
-            session.bind_key(key, root);
-            return Ok(PreparedLoad::new(root, session, context, None));
-        }
         let tokens = context.search_paths.tokens().clone();
         let mut loader = linker
             .loader
@@ -238,7 +220,12 @@ where
             .with_search_path_pool(&mut context.search_paths)
             .with_observer(&mut self.observer);
         let mut resolve_context = ResolveContext::new(&mut context.committed, &mut session, tokens);
-        let root = resolve_context.stage_dynamic(key, raw, caller);
+        let root = match input {
+            RootInput::Resolve(root) => {
+                resolve_context.resolve_root(root, key, caller, &mut loader, &linker.resolver)?
+            }
+            RootInput::Mapped(raw) => resolve_context.stage_mapped(key, raw, caller),
+        };
         let scope = resolve_context.resolve_graph(root, &mut loader, &linker.resolver)?;
         Ok(PreparedLoad::new(root, session, context, scope))
     }
@@ -251,10 +238,11 @@ where
         let PreparedLoad {
             context,
             root,
-            session,
+            mut session,
             relocation,
         } = prepared;
-        let mut session = LoadSession::from_resolve(session);
+        let mut ready = Vec::new();
+        let mut lazy_scope = None;
 
         if let Some(PreparedRelocation {
             local,
@@ -264,15 +252,19 @@ where
         {
             let order = &mut self.scratch_order;
             session.build_lifecycle_order(root, order);
+            ready.reserve(order.len());
             for id in order.drain(..) {
-                let Some(entry) = session.take_pending_dynamic(id) else {
-                    session.mark_module_ready(id);
+                let Some(PendingDynamic {
+                    entry_key,
+                    raw,
+                    direct_deps,
+                }) = session.dynamics.remove(&id)
+                else {
+                    let entry = session.modules.remove(&id).expect("missing staged module");
+                    ready.push((id, entry));
                     continue;
                 };
-
-                let (key, raw, direct_deps) = entry.into_parts();
-                let direct_deps =
-                    direct_deps.expect("missing resolved dependencies while relocating");
+                let direct_deps = direct_deps.expect("missing resolved dependencies");
                 let loaded = self
                     .linker
                     .relocator
@@ -283,14 +275,26 @@ where
                     .symbol_registry(Arc::clone(&symbols))
                     .with_observer(&mut self.observer)
                     .relocate()?;
-                session.push_ready(id, key, loaded, direct_deps);
+                let (module, scope) = loaded.into_linker_parts();
+                let lazy = scope.is_some();
+                lazy_scope = lazy_scope.or(scope);
+                ready.push((
+                    id,
+                    StagedModule {
+                        entry_key,
+                        module,
+                        managed: true,
+                        direct_deps,
+                        lazy,
+                    },
+                ));
             }
         }
 
         Ok(RelocatedLoad {
             context,
             root,
-            session: session.into_publish(),
+            session: session.into_publish(ready, lazy_scope),
         })
     }
 }
@@ -447,16 +451,16 @@ impl<Arch: RelocationArch> PublishedLoad<Arch> {
         self,
         context: &mut LinkContext<Meta, Arch, Tls>,
     ) -> core::result::Result<(), LeaseError<Self>> {
-        match context.release_with_pins(self.lease, &self.pins) {
-            Ok(_) => Ok(()),
-            Err(rejected) => Err(LeaseError {
+        context
+            .detach(self.lease, &self.pins)
+            .map(drop)
+            .map_err(|rejected| LeaseError {
                 error: rejected.error,
                 acquisition: Self {
                     lease: rejected.acquisition,
                     ..self
                 },
-            }),
-        }
+            })
     }
 }
 

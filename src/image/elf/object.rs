@@ -90,7 +90,6 @@ where
             exports: ExportTable::pending_object(),
             user_data,
             dynamic_info: None,
-            lazy_lookup: OnceCell::new(),
             tls: ImageTlsState::empty(),
             domain,
             segments,

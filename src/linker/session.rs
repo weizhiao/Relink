@@ -5,7 +5,7 @@ use super::storage::{
 use crate::{
     LinkContextError, LinkerError, Result,
     entity::EntitySet,
-    image::{LoadedCore, Module, ModuleHandle, ModuleInstanceId, ModuleScope, RawDynamic},
+    image::{Module, ModuleHandle, ModuleInstanceId, ModuleScope, RawDynamic},
     input::ModuleSourceId,
     memory::RegionAccess,
     relocation::RelocationArch,
@@ -18,76 +18,98 @@ use alloc::{
 };
 use core::num::NonZeroUsize;
 
-pub(crate) struct GraphEntry<P> {
-    entry_key: ModuleKey,
-    payload: P,
-    direct_deps: Option<Box<[ModuleSlot]>>,
+pub(super) struct PendingDynamic<P> {
+    pub(super) entry_key: ModuleKey,
+    pub(super) raw: P,
+    pub(super) direct_deps: Option<Box<[ModuleSlot]>>,
 }
 
-impl<P> GraphEntry<P> {
-    #[inline]
-    pub(crate) fn payload(&self) -> &P {
-        &self.payload
-    }
-
-    #[inline]
-    pub(crate) fn direct_deps(&self) -> Option<&[ModuleSlot]> {
-        self.direct_deps.as_deref()
-    }
-
-    #[inline]
-    pub(crate) fn set_direct_deps(&mut self, direct_deps: Vec<ModuleSlot>) {
-        self.direct_deps = Some(direct_deps.into_boxed_slice());
-    }
-
-    #[inline]
-    pub(crate) fn into_parts(self) -> (ModuleKey, P, Option<Box<[ModuleSlot]>>) {
-        (self.entry_key, self.payload, self.direct_deps)
-    }
-}
-
-struct StagedModule<Arch: RelocationArch> {
-    entry_key: ModuleKey,
-    module: ModuleHandle<Arch>,
-    managed: bool,
-    direct_deps: Box<[ModuleSlot]>,
-    lazy: bool,
+pub(super) struct StagedModule<Arch: RelocationArch> {
+    pub(super) entry_key: ModuleKey,
+    pub(super) module: ModuleHandle<Arch>,
+    pub(super) managed: bool,
+    pub(super) direct_deps: Box<[ModuleSlot]>,
+    pub(super) lazy: bool,
 }
 
 struct StagedSource {
     slot: ModuleSlot,
     loader: Option<ModuleSlot>,
-    instance: Option<NonZeroUsize>,
+    instance: NonZeroUsize,
 }
 
-struct PendingSources {
+pub(super) struct PendingSources {
     entries: BTreeMap<ModuleSourceId, StagedSource>,
     returns: ReservationReturns,
 }
 
 impl PendingSources {
-    fn reserve<Meta, Arch: RelocationArch>(
+    pub(super) fn new(returns: ReservationReturns) -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            returns,
+        }
+    }
+
+    pub(super) fn reserve<Meta, Arch: RelocationArch>(
         &mut self,
         committed: &mut CommittedStorage<Meta, Arch>,
-        source: ModuleSourceId,
+        id: ModuleInstanceId,
         loader: Option<ModuleSlot>,
     ) -> ModuleSlot {
         if self.entries.is_empty() {
             committed.reclaim_returned_slots();
         }
-        let Entry::Vacant(entry) = self.entries.entry(source) else {
+        let Entry::Vacant(entry) = self.entries.entry(id.source_id()) else {
             panic!("pending module sources must be unique");
         };
         let slot = committed.alloc_module();
         entry.insert(StagedSource {
             slot,
             loader,
-            instance: None,
+            instance: id.serial(),
         });
         slot
     }
 
-    fn disarm(&mut self) {
+    pub(super) fn contains(&self, source: ModuleSourceId) -> bool {
+        self.entries.contains_key(&source)
+    }
+
+    pub(super) fn resolve<Meta, Arch: RelocationArch>(
+        &self,
+        committed: &CommittedStorage<Meta, Arch>,
+        id: ModuleInstanceId,
+    ) -> Result<ModuleSlot> {
+        self.entries
+            .get(&id.source_id())
+            .filter(|source| source.instance == id.serial())
+            .map(|source| source.slot)
+            .or_else(|| committed.module_for_binding(id))
+            .ok_or_else(|| LinkerError::context(LinkContextError::DependencyMissing { id }).into())
+    }
+
+    pub(super) fn validate_bindings<Meta, Arch: RelocationArch>(
+        &self,
+        committed: &CommittedStorage<Meta, Arch>,
+        module: &ModuleHandle<Arch>,
+        pins: &mut Vec<ModuleSlot>,
+    ) -> Result<()> {
+        module.state().with_effects(|bindings, requested| {
+            for &id in bindings {
+                self.resolve(committed, id)?;
+            }
+            for &id in requested {
+                let slot = self.resolve(committed, id)?;
+                if !pins.contains(&slot) {
+                    pins.push(slot);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn disarm(&mut self) {
         self.entries.clear();
     }
 }
@@ -109,12 +131,12 @@ pub(crate) struct ResolveSession<
     R: RegionAccess,
     Tls: TlsResolver<Arch>,
 > {
-    dynamics: BTreeMap<ModuleSlot, GraphEntry<RawDynamic<D, Arch, R, Tls>>>,
-    modules: BTreeMap<ModuleSlot, StagedModule<Arch>>,
+    pub(super) dynamics: BTreeMap<ModuleSlot, PendingDynamic<RawDynamic<D, Arch, R, Tls>>>,
+    pub(super) modules: BTreeMap<ModuleSlot, StagedModule<Arch>>,
     // Only modules already committed at resolution can change before publication.
     guards: Vec<ModuleId>,
     bindings: BTreeMap<ModuleKey, Vec<ModuleSlot>>,
-    sources: PendingSources,
+    pub(super) sources: PendingSources,
     pins: Vec<ModuleSlot>,
 }
 
@@ -131,10 +153,7 @@ where
             modules: BTreeMap::new(),
             guards: Vec::new(),
             bindings: BTreeMap::new(),
-            sources: PendingSources {
-                entries: BTreeMap::new(),
-                returns,
-            },
+            sources: PendingSources::new(returns),
             pins: Vec::new(),
         }
     }
@@ -160,16 +179,6 @@ where
     }
 
     #[inline]
-    pub(crate) fn reserve_source<Meta>(
-        &mut self,
-        committed: &mut CommittedStorage<Meta, Arch>,
-        source: ModuleSourceId,
-        loader: Option<ModuleSlot>,
-    ) -> ModuleSlot {
-        self.sources.reserve(committed, source, loader)
-    }
-
-    #[inline]
     pub(crate) fn pin(&mut self, slot: ModuleSlot) {
         if !self.pins.contains(&slot) {
             self.pins.push(slot);
@@ -180,7 +189,7 @@ where
     pub(crate) fn direct_deps(&self, slot: ModuleSlot) -> Option<&[ModuleSlot]> {
         self.dynamics
             .get(&slot)
-            .and_then(GraphEntry::direct_deps)
+            .and_then(|entry| entry.direct_deps.as_deref())
             .or_else(|| {
                 self.modules
                     .get(&slot)
@@ -190,7 +199,7 @@ where
 
     #[inline]
     pub(crate) fn dynamic_payload(&self, slot: ModuleSlot) -> Option<&RawDynamic<D, Arch, R, Tls>> {
-        self.dynamics.get(&slot).map(GraphEntry::payload)
+        self.dynamics.get(&slot).map(|entry| &entry.raw)
     }
 
     #[inline]
@@ -210,7 +219,7 @@ where
         self.dynamics
             .get_mut(&slot)
             .expect("session entry must exist for staged key")
-            .set_direct_deps(direct_deps);
+            .direct_deps = Some(direct_deps.into_boxed_slice());
     }
 
     pub(crate) fn set_module_deps(&mut self, slot: ModuleSlot, direct_deps: Box<[ModuleSlot]>) {
@@ -220,154 +229,14 @@ where
             .direct_deps = direct_deps;
     }
 
-    pub(crate) fn stage_dynamic(
-        &mut self,
-        slot: ModuleSlot,
-        entry_key: ModuleKey,
-        payload: RawDynamic<D, Arch, R, Tls>,
-    ) {
-        let previous = self.dynamics.insert(
-            slot,
-            GraphEntry {
-                entry_key,
-                payload,
-                direct_deps: None,
-            },
-        );
-        debug_assert!(previous.is_none(), "pending dynamic modules must be unique");
-    }
-
-    pub(crate) fn stage_module(
-        &mut self,
-        slot: ModuleSlot,
-        entry_key: ModuleKey,
-        module: ExternalModule<Arch>,
-    ) {
-        let previous = self.modules.insert(
-            slot,
-            StagedModule {
-                entry_key,
-                module: module.into(),
-                managed: false,
-                direct_deps: Box::default(),
-                lazy: false,
-            },
-        );
-        debug_assert!(previous.is_none(), "pending modules must be unique");
-    }
-
     #[inline]
     pub(crate) fn track_committed(&mut self, id: ModuleId) {
         self.guards.push(id);
     }
-}
-
-pub(crate) struct LoadSession<
-    D: Send + Sync + 'static,
-    Arch: RelocationArch,
-    R: RegionAccess,
-    Tls: TlsResolver<Arch> = (),
-> {
-    resolve: ResolveSession<D, Arch, R, Tls>,
-    // Relocation appends modules in lifecycle order, which is also the order
-    // used for initialization and publication.
-    ready_to_commit: Vec<(ModuleSlot, StagedModule<Arch>)>,
-    // All images relocated by this transaction share one local lookup order.
-    lazy_scope: Option<ModuleScope<Arch>>,
-}
-
-pub(crate) struct PublishSession<Arch: RelocationArch> {
-    guards: Vec<ModuleId>,
-    modules: Vec<(ModuleSlot, StagedModule<Arch>)>,
-    lazy_scope: Option<ModuleScope<Arch>>,
-    bindings: BTreeMap<ModuleKey, Vec<ModuleSlot>>,
-    pending_sources: PendingSources,
-    pins: Vec<ModuleSlot>,
-}
-
-pub(crate) struct CommitResult {
-    pub(crate) modules: Box<[ModuleId]>,
-    pub(crate) pins: Box<[ModuleSlot]>,
-}
-
-impl<D: Send + Sync + 'static, Arch, R, Tls> LoadSession<D, Arch, R, Tls>
-where
-    Arch: RelocationArch,
-    R: RegionAccess,
-    Tls: TlsResolver<Arch>,
-{
-    #[inline]
-    pub(crate) fn from_resolve(resolve: ResolveSession<D, Arch, R, Tls>) -> Self {
-        let pending_len = resolve.dynamics.len() + resolve.modules.len();
-        Self {
-            resolve,
-            ready_to_commit: Vec::with_capacity(pending_len),
-            lazy_scope: None,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn take_pending_dynamic(
-        &mut self,
-        slot: ModuleSlot,
-    ) -> Option<GraphEntry<RawDynamic<D, Arch, R, Tls>>> {
-        self.resolve.dynamics.remove(&slot)
-    }
-
-    #[inline]
-    pub(crate) fn push_ready(
-        &mut self,
-        slot: ModuleSlot,
-        entry_key: ModuleKey,
-        loaded: LoadedCore<D, Arch, R, Tls>,
-        direct_deps: Box<[ModuleSlot]>,
-    ) {
-        let (module, scope) = loaded.into_linker_parts();
-        let lazy = scope.is_some();
-        if self.lazy_scope.is_none() {
-            self.lazy_scope = scope;
-        }
-        self.stage_ready(
-            slot,
-            StagedModule {
-                entry_key,
-                module,
-                managed: true,
-                direct_deps,
-                lazy,
-            },
-        );
-    }
-
-    fn stage_ready(&mut self, slot: ModuleSlot, entry: StagedModule<Arch>) {
-        let id = entry.module.state().instance_id();
-        let source = self
-            .resolve
-            .sources
-            .entries
-            .get_mut(&id.source_id())
-            .expect("ready module source must be staged");
-        debug_assert_eq!(source.slot, slot);
-        debug_assert!(
-            source.instance.is_none(),
-            "ready commit entries must be unique"
-        );
-        source.instance = Some(id.serial());
-        self.ready_to_commit.push((slot, entry));
-    }
-
-    pub(crate) fn mark_module_ready(&mut self, slot: ModuleSlot) {
-        let module = self
-            .resolve
-            .modules
-            .remove(&slot)
-            .expect("missing pending module handle while preparing lifecycle");
-        self.stage_ready(slot, module);
-    }
 
     pub(crate) fn build_lifecycle_order(&self, root: ModuleSlot, order: &mut Vec<ModuleSlot>) {
         order.clear();
-        let pending_len = self.resolve.dynamics.len() + self.resolve.modules.len();
+        let pending_len = self.dynamics.len() + self.modules.len();
         if pending_len == 1 {
             order.push(root);
             return;
@@ -386,7 +255,7 @@ where
             if !visited.insert(id) {
                 continue;
             }
-            let Some(direct_deps) = self.resolve.direct_deps(id) else {
+            let Some(direct_deps) = self.direct_deps(id) else {
                 continue;
             };
 
@@ -397,33 +266,38 @@ where
         }
     }
 
-    pub(crate) fn into_publish(self) -> PublishSession<Arch> {
-        let Self {
-            resolve,
-            ready_to_commit,
-            lazy_scope,
-        } = self;
-        let ResolveSession {
-            dynamics,
-            modules,
-            guards,
-            bindings,
-            sources,
-            pins,
-        } = resolve;
+    pub(super) fn into_publish(
+        self,
+        modules: Vec<(ModuleSlot, StagedModule<Arch>)>,
+        lazy_scope: Option<ModuleScope<Arch>>,
+    ) -> PublishSession<Arch> {
         assert!(
-            dynamics.is_empty() && modules.is_empty(),
+            self.dynamics.is_empty() && self.modules.is_empty(),
             "all pending modules must be relocated before publication"
         );
         PublishSession {
-            guards,
-            modules: ready_to_commit,
+            guards: self.guards,
+            modules,
             lazy_scope,
-            bindings,
-            pending_sources: sources,
-            pins,
+            bindings: self.bindings,
+            pending_sources: self.sources,
+            pins: self.pins,
         }
     }
+}
+
+pub(crate) struct PublishSession<Arch: RelocationArch> {
+    guards: Vec<ModuleId>,
+    modules: Vec<(ModuleSlot, StagedModule<Arch>)>,
+    lazy_scope: Option<ModuleScope<Arch>>,
+    bindings: BTreeMap<ModuleKey, Vec<ModuleSlot>>,
+    pending_sources: PendingSources,
+    pins: Vec<ModuleSlot>,
+}
+
+pub(crate) struct CommitResult {
+    pub(crate) modules: Box<[ModuleId]>,
+    pub(crate) pins: Box<[ModuleSlot]>,
 }
 
 impl<Arch> PublishSession<Arch>
@@ -433,9 +307,9 @@ where
     pub(crate) fn initializers(&self) -> Box<[ModuleHandle<Arch>]> {
         self.modules
             .iter()
+            .filter(|(_, entry)| entry.managed)
             .map(|(_, entry)| entry.module.clone())
-            .collect::<Vec<_>>()
-            .into_boxed_slice()
+            .collect()
     }
 
     pub(crate) fn commit_into<Meta>(
@@ -470,6 +344,9 @@ where
         // still exist, not merely another load of the same source.
         for (slot, entry) in &modules {
             let module = &entry.module;
+            if !entry.managed {
+                ExternalModule::ensure_initialized(module)?;
+            }
             debug_assert_eq!(
                 pending_sources
                     .entries
@@ -477,34 +354,7 @@ where
                     .map(|source| source.slot),
                 Some(*slot)
             );
-            let find_provider = |provider: ModuleInstanceId| {
-                pending_sources
-                    .entries
-                    .get(&provider.source_id())
-                    .filter(|source| source.instance == Some(provider.serial()))
-                    .map(|source| source.slot)
-                    .or_else(|| committed.module_for_binding(provider))
-            };
-            let missing_provider = module.state().with_effects(|bindings, requested_pins| {
-                let providers = bindings
-                    .iter()
-                    .map(|id| (*id, false))
-                    .chain(requested_pins.iter().map(|id| (*id, true)));
-                for (provider, pin) in providers {
-                    let Some(slot) = find_provider(provider) else {
-                        return Some(provider);
-                    };
-                    if pin && !pins.contains(&slot) {
-                        pins.push(slot);
-                    }
-                }
-                None
-            });
-            if let Some(id) = missing_provider {
-                return Err(
-                    LinkerError::context(LinkContextError::DependencyMissing { id }).into(),
-                );
-            }
+            pending_sources.validate_bindings(committed, module, &mut pins)?;
         }
         let committed_ids = committed.publish(modules.len(), |publication| {
             let mut committed_ids = Vec::with_capacity(modules.len());

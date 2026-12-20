@@ -346,7 +346,6 @@ where
                 needed_libs: needed_libs.into_boxed_slice(),
                 symbolic: dynamic.symbolic,
             })),
-            lazy_lookup: OnceCell::new(),
             tls,
             domain: self.domain,
             segments: self.segments,

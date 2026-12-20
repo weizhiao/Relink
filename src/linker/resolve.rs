@@ -3,12 +3,12 @@ use super::{
     resolver::{
         KeyResolver, LoaderVisitor, ResolveRequest, ResolvedDependency, ResolvedKey, ResolvedKind,
     },
-    session::ResolveSession,
+    session::{PendingDynamic, ResolveSession, StagedModule},
     storage::{CommittedStorage, LoadGroup, ModuleKey, ModuleSlot},
 };
 use crate::{
     Result,
-    image::{Module, ModuleScope, ModuleSearch, PathTokens, RawDynamic},
+    image::{Module, ModuleInstanceId, ModuleScope, ModuleSearch, PathTokens, RawDynamic},
     input::ModuleSourceId,
     loader::LoaderRun,
     memory::RegionAccess,
@@ -73,12 +73,12 @@ where
 
     fn reserve_named(
         &mut self,
-        source: ModuleSourceId,
+        id: ModuleInstanceId,
         loader: Option<ModuleSlot>,
         key: &ModuleKey,
         search: &ModuleSearch,
     ) -> ModuleSlot {
-        let slot = self.session.reserve_source(self.committed, source, loader);
+        let slot = self.session.sources.reserve(self.committed, id, loader);
         self.session.bind_key(key.clone(), slot);
         let path = search.path().as_bytes();
         if !path.is_empty() && path != key.as_bytes() {
@@ -93,15 +93,42 @@ where
         slot
     }
 
-    pub(super) fn stage_dynamic(
+    pub(super) fn stage_mapped(
+        &mut self,
+        key: ModuleKey,
+        raw: RawDynamic<D, Arch, R, Tls>,
+        caller: Option<ModuleSlot>,
+    ) -> ModuleSlot {
+        if let Some(slot) = self
+            .committed
+            .module_for_source(raw.state().instance_id().source_id())
+        {
+            self.session.bind_key(key, slot);
+            return slot;
+        }
+        self.stage_dynamic(key, raw, caller)
+    }
+
+    fn stage_dynamic(
         &mut self,
         entry_key: ModuleKey,
         payload: RawDynamic<D, Arch, R, Tls>,
         loader: Option<ModuleSlot>,
     ) -> ModuleSlot {
-        let source = payload.state().instance_id().source_id();
-        let slot = self.reserve_named(source, loader, &entry_key, &payload.search);
-        self.session.stage_dynamic(slot, entry_key, payload);
+        let slot = self.reserve_named(
+            payload.state().instance_id(),
+            loader,
+            &entry_key,
+            &payload.search,
+        );
+        self.session.dynamics.insert(
+            slot,
+            PendingDynamic {
+                entry_key,
+                raw: payload,
+                direct_deps: None,
+            },
+        );
         slot
     }
 
@@ -111,8 +138,22 @@ where
         module: ExternalModule<Arch>,
         parent: Option<ModuleSlot>,
     ) -> ModuleSlot {
-        let slot = self.reserve_named(module.source_id(), parent, &entry_key, module.search());
-        self.session.stage_module(slot, entry_key, module);
+        let slot = self.reserve_named(
+            module.state().instance_id(),
+            parent,
+            &entry_key,
+            module.search(),
+        );
+        self.session.modules.insert(
+            slot,
+            StagedModule {
+                entry_key,
+                module: module.into(),
+                managed: false,
+                lazy: false,
+                direct_deps: Default::default(),
+            },
+        );
         slot
     }
 
@@ -148,7 +189,7 @@ where
                         self.session.bind_key(entry_key, slot);
                         slot
                     } else {
-                        module.ensure_live()?;
+                        ExternalModule::ensure_initialized(&module)?;
                         module_deps = Some(deps);
                         self.stage_module(entry_key, module, parent)
                     }
@@ -266,13 +307,7 @@ where
                     let source = self.source(slot);
                     let search = &source.search;
                     let needed = source.needed_libs()[idx];
-                    let existing = self.known_module(needed).or_else(|| {
-                        let canonical = resolver.normalize_key(needed);
-                        (canonical != needed)
-                            .then(|| self.known_module(canonical))
-                            .flatten()
-                    });
-                    if let Some(dep) = existing {
+                    if let Some(dep) = self.known_module(needed) {
                         push_dep(&mut direct_deps, dep);
                         continue;
                     }

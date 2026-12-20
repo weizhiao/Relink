@@ -28,7 +28,7 @@ fn with_libraries(soname: &str, run: impl FnOnce(&dyn Module, &Library)) {
     // Both loaders open this exact system library. Keep both handles alive during the calls.
     let native = unsafe { Library::open(Some(&path), RTLD_NOW | RTLD_LOCAL) }.unwrap();
     run(context.module(loaded.root()).unwrap(), &native);
-    drop(loaded.release(&mut context).unwrap());
+    loaded.release(&mut context).unwrap();
 }
 
 // CRC-32 check vector (ISO-HDLC).
@@ -97,8 +97,8 @@ fn host_zlib() -> elf_loader::Result<()> {
     assert!(zlib.needed_libs().any(|name| name == b"libc.so.6"));
     assert!(!zlib.phdrs().is_empty());
     let mut context = LinkContext::new(domain);
-    let leases = context.insert_batch([ModuleSpec::new("zlib", zlib)])?;
-    let id = leases[0].id();
+    let lease = context.insert(ModuleSpec::new("zlib", zlib))?;
+    let id = lease.id();
     let module = context.module(id)?;
     assert_eq!(module.search().soname(), Some(&b"libz.so.1"[..]));
     let version =
@@ -121,6 +121,7 @@ fn host_zlib() -> elf_loader::Result<()> {
     let mut bytes = vec![0; string.to_bytes_with_nul().len()];
     unsafe { module.memory().read_bytes(addr, &mut bytes)? };
     assert_eq!(bytes, string.to_bytes_with_nul());
+    context.release(lease)?;
     Ok(())
 }
 

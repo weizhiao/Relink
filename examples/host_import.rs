@@ -40,7 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // SAFETY: the cache candidate matches the native target and is the installed libc.
     let libc = unsafe { api.open(&domain, libc_path) }?;
     let mut context = LinkContext::new(domain);
-    context.insert_batch([ModuleSpec::new("libc.so.6", libc)])?;
+    let libc = context.insert(ModuleSpec::new("libc.so.6", libc))?;
 
     // Relink loads zlib and uses the imported host libc to satisfy its dependency.
     let resolver = SearchPathResolver::with_config(main.search(), SearchConfig::new().cache(cache));
@@ -61,7 +61,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         module.search().name().escape_ascii(),
         version.to_string_lossy()
     );
-    drop(loaded.release(&mut context)?);
+    loaded.release(&mut context)?;
+    context.release(libc)?;
     Ok(())
 }
 

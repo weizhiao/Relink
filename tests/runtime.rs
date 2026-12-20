@@ -36,10 +36,25 @@ fn load_plugin() -> Result<()> {
     let points = linker.run().load(&mut context, points)?;
     assert_eq!(context.module_loader(points.root())?, Some(caller.owner));
     let plugin = plugin.release(&mut target).unwrap_err().acquisition;
-    drop(plugin.release(&mut context)?);
+    let snapshot = context.load_group(plugin.root())?;
+    let provider = context.module(points.root())?;
+    let symbol = unsafe { provider.get::<extern "C" fn() -> i32>("points") }?.unwrap();
+    let points_addr = VmAddr::from_ptr(symbol.into_raw());
+    let addresses = context.address_index();
+    plugin.release(&mut context)?;
+    assert!(context.address_at(addr).is_none());
+    assert_eq!(
+        context.address_at(points_addr).unwrap().owner,
+        points.root()
+    );
+    assert_eq!(addresses.find(addr), Some(caller));
+    assert!(!snapshot[0].state().is_initialized());
     assert_eq!(context.module_loader(points.root())?, None);
-    drop(points.release(&mut context)?);
+    assert!(snapshot[1].state().is_initialized());
+    points.release(&mut context)?;
+    assert!(context.address_at(points_addr).is_none());
     assert!(context.is_empty());
+    assert!(!snapshot[1].state().is_initialized());
 
     let dependency = target.direct_deps(independent.root())?.next().unwrap();
     assert_eq!(target.module_loader(dependency)?, Some(independent.root()));
@@ -48,8 +63,21 @@ fn load_plugin() -> Result<()> {
     assert_eq!(score(), 42);
     let (lease, _) = independent.into_parts();
     let lease = context.pin(lease).unwrap_err().acquisition;
-    drop(target.release(lease)?);
+    let snapshot = target.load_group(lease.id())?;
+    let points = target.acquire(dependency)?;
+    // SAFETY: the context outlives both batches. Declare the provider first
+    // so unwinding also drops the plugin before its provider.
+    let provider;
+    let plugin = unsafe { target.release_deferred(lease)? };
+    provider = unsafe { target.release_deferred(points)? };
     assert!(target.is_empty());
+    assert!(snapshot[0].state().is_initialized());
+    assert!(snapshot[1].state().is_initialized());
+    drop(plugin);
+    assert!(!snapshot[0].state().is_initialized());
+    assert!(snapshot[1].state().is_initialized());
+    drop(provider);
+    assert!(!snapshot[1].state().is_initialized());
     Ok(())
 }
 
@@ -57,7 +85,7 @@ fn load_plugin() -> Result<()> {
 fn external_image_sharing() -> Result<()> {
     use elf_loader::{
         Loader, Relocator,
-        image::ModuleHandle,
+        image::{Module, ModuleHandle},
         linker::{ExternalModule, ModuleSpec},
     };
 
@@ -83,13 +111,16 @@ fn external_image_sharing() -> Result<()> {
     let mut a = LinkContext::for_process();
     let mut b = LinkContext::for_process();
     let loaded = Relocator::new()
+        .defer_init()
         .run(loader.load_dynamic(path)?)
         .relocate()?;
+    assert!(ExternalModule::try_from(loaded.clone()).is_err());
+    loaded.initialize()?;
     let external = ExternalModule::try_from(loaded)?;
     let first = a.insert(ModuleSpec::new("points", external.clone()))?;
     let second = b.insert(ModuleSpec::new("points", external.clone()))?;
     assert!(a.module(first.id())?.ptr_eq(b.module(second.id())?));
-    drop(a.release(first)?);
+    a.release(first)?;
     let module = b.module(second.id())?;
     assert!(module.state().is_initialized());
     let points = unsafe { module.get::<extern "C" fn() -> i32>("points") }?.unwrap();
@@ -108,7 +139,7 @@ fn interpreter_path() -> Result<()> {
     let path = compile(
         "tests/fixtures/interpreter.c",
         "interpreter.so",
-        &["-fPIC", "-shared"],
+        &["-fPIC", "-shared", "-Wl,-e,0"],
     );
     let loader = Loader::new();
     let mut run = loader.run(Domain::native(AddressSpaceId::PROCESS));
@@ -321,9 +352,15 @@ fn native_constructor_args() -> Result<()> {
     assert_eq!(unsafe { observe(&mut finalized) }, 3);
     // An outstanding snapshot keeps the allocation alive, but not the finalizer.
     let snapshot = context.load_group(loaded.root())?;
-    let unloaded = loaded.release(&mut context)?;
+    // SAFETY: the context outlives the only batch and no other unload can run.
+    let context = std::sync::Mutex::new(context);
+    let pending = {
+        let mut guard = context.lock().unwrap();
+        unsafe { loaded.release_deferred(&mut guard)? }
+    };
+    assert!(context.try_lock().unwrap().is_empty());
     assert_eq!(finalized, 0);
-    drop(unloaded);
+    drop(pending);
     assert_eq!(finalized, 213);
     snapshot[0].finalize()?;
     drop(snapshot);
