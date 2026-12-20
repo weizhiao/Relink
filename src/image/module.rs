@@ -7,7 +7,7 @@ use crate::{
     input::ModuleSourceId,
     memory::VmAddr,
     relocation::{BindingDeps, RelocationArch},
-    runtime::{AddressSpaceId, Domain, DomainId},
+    runtime::DomainId,
     sync::{Arc, AtomicU8, AtomicUsize, Ordering, Weak, arc_unsize},
 };
 use alloc::vec::Vec;
@@ -125,7 +125,7 @@ impl ModuleInstanceId {
 impl ModuleState {
     /// Creates state for a module whose initializer has not run.
     #[inline]
-    pub fn new(source: ModuleSourceId, domain: DomainId) -> Self {
+    pub(crate) fn new(source: ModuleSourceId, domain: DomainId) -> Self {
         Self::with_phase(source, domain, UNINITIALIZED)
     }
 
@@ -192,7 +192,7 @@ impl ModuleState {
     /// Recursive callers observe an initialization in progress as already
     /// claimed and do not run the initializer again. If the callback returns
     /// an error or unwinds, the state becomes permanently failed.
-    pub fn initialize(&self, initialize: impl FnOnce() -> Result<()>) -> Result<()> {
+    pub(crate) fn initialize(&self, initialize: impl FnOnce() -> Result<()>) -> Result<()> {
         let mut phase = self.phase.load(Ordering::Acquire);
         loop {
             match phase {
@@ -226,9 +226,8 @@ impl ModuleState {
 
     /// Runs the finalizer at most once after initialization was attempted.
     ///
-    /// Use this in [`Module::finalize`]. Calls before initialization completes
-    /// or after finalization is claimed do nothing.
-    pub fn finalize(&self, finalize: impl FnOnce() -> Result<()>) -> Result<()> {
+    /// Calls before initialization completes or after finalization do nothing.
+    pub(crate) fn finalize(&self, finalize: impl FnOnce() -> Result<()>) -> Result<()> {
         let mut phase = self.phase.load(Ordering::Acquire);
         loop {
             match phase {
@@ -245,16 +244,6 @@ impl ModuleState {
                 Err(current) => phase = current,
             }
         }
-    }
-}
-
-impl Default for ModuleState {
-    #[inline]
-    fn default() -> Self {
-        Self::new(
-            ModuleSourceId::fresh(),
-            Domain::<NativeArch>::native(AddressSpaceId::PROCESS).id(),
-        )
     }
 }
 

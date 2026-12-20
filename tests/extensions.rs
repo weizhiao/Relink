@@ -5,7 +5,6 @@ mod fixtures;
 use elf_loader::{
     AddressSpaceId, Domain, Loader, Relocator, Result,
     arch::NativeArch,
-    image::Module,
     input::ElfBinary,
     memory::{RegionAccess, VmAddr},
     observer::{RelocationObserver, SymbolBindingEvent},
@@ -92,7 +91,7 @@ fn override_constructor_call() -> Result<()> {
         .relocate()?;
 
     // The constructor stores example_add(3, 4). The override multiplies them.
-    let value = unsafe { library.get::<extern "C" fn() -> i32>("example_value") }?.unwrap();
+    let value = unsafe { library.require::<extern "C" fn() -> i32>("example_value") }?;
     assert_eq!(value(), 0);
     library.initialize()?;
     assert_eq!(value(), 12);
@@ -104,7 +103,6 @@ fn retry_failed_load_rollback() -> Result<()> {
     use elf_loader::{
         Error, LinkContext, Linker,
         error::CustomError,
-        linker::SearchPathResolver,
         observer::{DynamicRelocatedEvent, LoadObserver},
     };
 
@@ -131,12 +129,14 @@ fn retry_failed_load_rollback() -> Result<()> {
         "rollback.so",
         &["-shared", "-fPIC"],
     );
-    let linker = Linker::new().with_resolver(SearchPathResolver::new());
+    let linker = Linker::new();
     let mut run = linker.run().with_observer(RejectInit);
     let mut owner = LinkContext::for_process();
     let mut other = LinkContext::for_process();
     let prepared = run.prepare_load(&mut owner, path)?;
     let published = run.relocate(prepared)?.publish(&mut owner)?;
+    assert_eq!(published.modules(), &[published.id()]);
+    assert!(!owner.module(published.id())?.state().is_initialized());
     let published = published.rollback(&mut other).unwrap_err().acquisition;
     let failed = published.initialize().unwrap_err();
     let failed = failed.rollback(&mut other).unwrap_err().acquisition;
@@ -186,7 +186,7 @@ fn late_host_symbol() -> Result<()> {
     );
     let lease = context.insert(ModuleSpec::new("host", host))?;
     context.promote_global(lease.id())?;
-    let score = unsafe { plugin.get::<extern "C" fn() -> i32>("score") }?.unwrap();
+    let score = unsafe { plugin.require::<extern "C" fn() -> i32>("score") }?;
     assert_eq!(score(), 102);
     // Resolving all slots does not make an external lazy image shareable.
     assert!(matches!(
@@ -216,7 +216,7 @@ fn lazy_constructor_calls_plt() -> Result<()> {
         .run(raw)
         .with_binding(BindingMode::Lazy)
         .relocate()?;
-    let value = unsafe { library.get::<extern "C" fn() -> i32>("example_value") }?.unwrap();
+    let value = unsafe { library.require::<extern "C" fn() -> i32>("example_value") }?;
     assert_eq!(value(), 7);
     Ok(())
 }
@@ -263,17 +263,17 @@ fn lazy_lookup_retains_original_group() -> Result<()> {
     });
     let mut context = LinkContext::for_process();
     let load = linker.run().load(&mut context, root)?;
-    let root = load.root();
-    let plugin = context.direct_deps(root)?.next().unwrap();
+    let root = load.id();
+    let plugin = context.module(root)?.direct_deps().next().unwrap();
     let lease = context.acquire(plugin)?;
-    load.release(&mut context)?;
+    context.release(load)?;
     assert!(context.contains_module(root)?);
 
     // Both the root and the dependency export points. The root still comes first.
     let module = context.module(plugin)?;
-    let score = unsafe { module.get::<extern "C" fn() -> i32>("score") }?.unwrap();
+    let score = unsafe { module.require::<extern "C" fn() -> i32>("score") }?;
     assert_eq!(score(), 42);
-    assert!(context.reloc_deps(plugin)?.any(|id| id == root));
+    assert!(context.module(plugin)?.reloc_deps().any(|id| id == root));
 
     context.release(lease)?;
     assert!(context.is_empty());
@@ -283,7 +283,7 @@ fn lazy_lookup_retains_original_group() -> Result<()> {
 #[cfg(all(feature = "lazy-binding", target_arch = "x86_64"))]
 #[test]
 fn relro_is_read_only_without_jump_slots() -> Result<()> {
-    use elf_loader::{elf::ElfProgramType, lazy::NativeLazyBinder};
+    use elf_loader::{elf::ElfProgramType, image::Module, lazy::NativeLazyBinder};
 
     let path = compile(
         "tests/fixtures/points.c",

@@ -16,8 +16,8 @@ mod storage;
 mod unload;
 
 pub use address::{AddressIndex, AddressMatch};
-pub use context::LinkContext;
-pub use driver::{Linker, LoadResult};
+pub use context::{LinkContext, ModuleRef};
+pub use driver::Linker;
 pub use external::ExternalModule;
 pub use import::ModuleSpec;
 pub use resolver::{
@@ -25,5 +25,5 @@ pub use resolver::{
     ResolvedKey, SearchConfig, SearchPathResolver,
 };
 pub use run::{FailedLoad, LinkerRun, PreparedLoad, PublishedLoad, RelocatedLoad};
-pub use storage::{ContextId, LeaseError, ModuleId, ModuleKey, ModuleLease};
+pub use storage::{ContextId, LeaseError, LoadResult, ModuleId, ModuleKey, ModuleLease};
 pub use unload::PendingUnload;

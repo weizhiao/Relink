@@ -66,22 +66,16 @@ impl<'a> CandidateRequest<'a> {
         self.requested
     }
 
-    /// Returns the owner name for caller-aware roots and dependencies.
+    /// Returns search metadata for the caller or requesting module.
     #[inline]
-    pub fn owner_name(&self) -> &'a [u8] {
-        self.owner.name()
-    }
-
-    /// Returns the owner path for caller-aware roots and dependencies.
-    #[inline]
-    pub fn owner_path(&self) -> &'a Path {
-        self.owner.path()
+    pub const fn owner(&self) -> &'a ModuleSearch {
+        self.owner
     }
 
     /// Returns the owner directory used for `$ORIGIN` expansion.
     #[inline]
     pub fn origin(&self) -> &'a Path {
-        self.owner_path().parent()
+        self.owner.path().parent()
     }
 }
 

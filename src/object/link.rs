@@ -5,8 +5,8 @@ use crate::{
         ElfSymbol, ElfSymbolType, ElfWord, Lifecycle,
     },
     image::{
-        ElfCore, GlobalScope, LoadedCore, Module, ModuleScope, RawObject, SymbolLookup, SymbolMap,
-        SymbolName, SyntheticSymbol,
+        CoreRuntimeModule, ElfCore, GlobalScope, LoadedCore, Module, ModuleScope, RawObject,
+        SymbolLookup, SymbolMap, SymbolName, SyntheticSymbol,
     },
     lazy::LazyBinder,
     logging,
@@ -154,7 +154,7 @@ where
 
         if run_init {
             logging::trace!("[{}] Executing init functions", core.name().escape_ascii());
-            source.initialize()?;
+            core.initialize()?;
         }
 
         logging::info!("Relocation completed for {}", core.name().escape_ascii());

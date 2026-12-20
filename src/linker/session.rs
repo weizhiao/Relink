@@ -1,14 +1,15 @@
 use super::ExternalModule;
 use super::storage::{
-    CommittedStorage, ModuleId, ModuleKey, ModuleSlot, ReservationReturns, StoredEntry,
+    CommittedStorage, EntryModule, ModuleId, ModuleKey, ModuleSlot, ReservationReturns, StoredEntry,
 };
 use crate::{
     LinkContextError, LinkerError, Result,
     entity::{EntitySet, push_unique},
-    image::{Module, ModuleHandle, ModuleInstanceId, ModuleScope, RawDynamic},
+    image::{CoreRuntimeModule, Module, ModuleInstanceId, ModuleScope, ModuleSearch, RawDynamic},
     input::ModuleSourceId,
     memory::RegionAccess,
     relocation::RelocationArch,
+    sync::Arc,
     tls::TlsResolver,
 };
 use alloc::{
@@ -26,8 +27,7 @@ pub(super) struct PendingDynamic<P> {
 
 pub(super) struct StagedModule<Arch: RelocationArch> {
     pub(super) entry_key: ModuleKey,
-    pub(super) module: ModuleHandle<Arch>,
-    pub(super) managed: bool,
+    pub(super) module: EntryModule<Arch>,
     pub(super) direct_deps: Box<[ModuleSlot]>,
     pub(super) lazy: bool,
 }
@@ -92,7 +92,7 @@ impl PendingSources {
     pub(super) fn validate_bindings<Meta, Arch: RelocationArch>(
         &self,
         committed: &CommittedStorage<Meta, Arch>,
-        module: &ModuleHandle<Arch>,
+        module: &dyn Module<Arch>,
         pins: &mut Vec<ModuleSlot>,
     ) -> Result<()> {
         module.state().with_effects(|bindings, requested| {
@@ -192,17 +192,17 @@ where
         self.dynamics.get(&slot).map(|entry| &entry.raw)
     }
 
-    #[inline]
-    pub(crate) fn staged_module(&self, slot: ModuleSlot) -> Option<&ModuleHandle<Arch>> {
-        self.modules.get(&slot).map(|entry| &entry.module)
-    }
-
-    pub(crate) fn loader(&self, slot: ModuleSlot) -> Option<ModuleSlot> {
-        let source = self
-            .dynamic_payload(slot)
-            .map(|raw| raw.state().instance_id().source_id())
-            .or_else(|| self.staged_module(slot).map(|module| module.source_id()))?;
-        self.sources.entries[&source].loader
+    pub(super) fn loader_search(
+        &self,
+        slot: ModuleSlot,
+    ) -> Option<(&ModuleSearch, Option<ModuleSlot>)> {
+        let (search, source) = if let Some(raw) = self.dynamic_payload(slot) {
+            (&raw.search, raw.state().instance_id().source_id())
+        } else {
+            let module = &self.modules.get(&slot)?.module;
+            (module.search(), module.source_id())
+        };
+        Some((search, self.sources.entries[&source].loader))
     }
 
     pub(crate) fn set_module_deps(&mut self, slot: ModuleSlot, direct_deps: Box<[ModuleSlot]>) {
@@ -287,11 +287,13 @@ impl<Arch> PublishSession<Arch>
 where
     Arch: RelocationArch,
 {
-    pub(crate) fn initializers(&self) -> Box<[ModuleHandle<Arch>]> {
+    pub(crate) fn initializers(&self) -> Box<[Arc<dyn CoreRuntimeModule<Arch>>]> {
         self.modules
             .iter()
-            .filter(|(_, entry)| entry.managed)
-            .map(|(_, entry)| entry.module.clone())
+            .filter_map(|(_, entry)| match &entry.module {
+                EntryModule::Managed(core) => Some(Arc::clone(core)),
+                EntryModule::External(_) => None,
+            })
             .collect()
     }
 
@@ -327,8 +329,8 @@ where
         // still exist, not merely another load of the same source.
         for (slot, entry) in &modules {
             let module = &entry.module;
-            if !entry.managed {
-                ExternalModule::ensure_initialized(module)?;
+            if let EntryModule::External(external) = module {
+                ExternalModule::ensure_initialized(external)?;
             }
             debug_assert_eq!(
                 pending_sources
@@ -337,7 +339,7 @@ where
                     .map(|source| source.slot),
                 Some(*slot)
             );
-            pending_sources.validate_bindings(committed, module, &mut pins)?;
+            pending_sources.validate_bindings(committed, &**module, &mut pins)?;
         }
         let committed_ids = committed.publish(modules.len(), |publication| {
             let mut committed_ids = Vec::with_capacity(modules.len());
@@ -345,7 +347,6 @@ where
                 let StagedModule {
                     entry_key,
                     module,
-                    managed,
                     direct_deps,
                     lazy,
                 } = entry;
@@ -359,7 +360,6 @@ where
                 let mut stored = StoredEntry::new(
                     entry_key,
                     module,
-                    managed,
                     loader,
                     direct_deps,
                     (lazy && slot != root).then_some(root),

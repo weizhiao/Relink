@@ -4,7 +4,7 @@ use super::{
         KeyResolver, LoaderVisitor, ResolveRequest, ResolvedDependency, ResolvedKey, ResolvedKind,
     },
     session::{PendingDynamic, ResolveSession, StagedModule},
-    storage::{CommittedStorage, LoadGroup, ModuleKey, ModuleSlot},
+    storage::{CommittedStorage, EntryModule, LoadGroup, ModuleKey, ModuleSlot},
 };
 use crate::{
     Result,
@@ -142,8 +142,7 @@ where
             slot,
             StagedModule {
                 entry_key,
-                module: module.into(),
-                managed: false,
+                module: EntryModule::External(module),
                 lazy: false,
                 direct_deps: Default::default(),
             },
@@ -151,7 +150,7 @@ where
         slot
     }
 
-    fn stage<Obs, M>(
+    pub(super) fn stage<Obs, M>(
         &mut self,
         entry_key: ModuleKey,
         resolved: ResolvedKey<'_, Arch>,
@@ -213,66 +212,19 @@ where
             .expect("dependency source must be present for a staged dynamic module")
     }
 
-    fn search(&self, slot: ModuleSlot) -> Option<&ModuleSearch> {
-        if let Some(raw) = self.session.dynamic_payload(slot) {
-            return Some(&raw.search);
-        }
-        self.session
-            .staged_module(slot)
-            .or_else(|| self.committed.module(slot).map(|module| module.handle()))
-            .map(|module| module.search())
-    }
-
     fn visit_loaders(&self, mut slot: ModuleSlot, visitor: &mut LoaderVisitor<'_>) -> Result<()> {
         loop {
-            if let Some(search) = self.search(slot)
-                && !visitor(search)?
-            {
+            let Some((search, loader)) = self.session.loader_search(slot) else {
+                return self.committed.visit_loaders(Some(slot), visitor);
+            };
+            if !visitor(search)? {
                 return Ok(());
             }
-            let Some(loader) = self
-                .session
-                .loader(slot)
-                .or_else(|| self.committed.module(slot)?.loader())
-            else {
+            let Some(loader) = loader else {
                 return Ok(());
             };
             slot = loader;
         }
-    }
-
-    fn resolve_root_input<'cfg, Resolver>(
-        &self,
-        root: Resolver::Root,
-        caller: Option<ModuleSlot>,
-        resolver: &'cfg Resolver,
-    ) -> Result<ResolvedKey<'cfg, Arch>>
-    where
-        Resolver: KeyResolver<Arch>,
-    {
-        let search = caller
-            .and_then(|slot| self.search(slot))
-            .unwrap_or_else(|| ModuleSearch::empty());
-        let loaders = |visitor: &mut LoaderVisitor<'_>| match caller {
-            Some(slot) => self.visit_loaders(slot, visitor),
-            None => Ok(()),
-        };
-        let req = ResolveRequest::root(root, search, &self.tokens, &loaders);
-        resolver.resolve(req)
-    }
-
-    pub(super) fn resolve_committed_root<Resolver>(
-        &self,
-        root: Resolver::Root,
-        caller: Option<ModuleSlot>,
-        resolver: &Resolver,
-    ) -> Result<Option<ModuleSlot>>
-    where
-        Resolver: KeyResolver<Arch>,
-    {
-        let resolved = self.resolve_root_input(root, caller, resolver)?;
-        let (resolved, _, _) = resolved.into_parts();
-        Ok(self.module_for_source(resolved.source_id()))
     }
 
     fn resolve_dynamic_deps<Obs, M, Resolver>(
@@ -330,12 +282,12 @@ where
                 self.session
                     .track_committed(self.committed.make_module_id(slot));
                 group.extend(entry.direct_deps());
-                members.push(entry.handle().clone());
+                members.push(entry.module.handle());
                 continue;
             }
             if let Some(entry) = self.session.modules.get(&slot) {
                 group.extend(&entry.direct_deps);
-                members.push(entry.module.clone());
+                members.push(entry.module.handle());
                 continue;
             }
             let deps = self.resolve_dynamic_deps(slot, loader, resolver)?;
@@ -353,21 +305,35 @@ where
             members,
         )))
     }
+}
 
-    pub(super) fn resolve_root<Obs, M, Resolver>(
-        &mut self,
+impl<Meta, Arch: RelocationArch> CommittedStorage<Meta, Arch> {
+    fn visit_loaders(
+        &self,
+        mut slot: Option<ModuleSlot>,
+        visitor: &mut LoaderVisitor<'_>,
+    ) -> Result<()> {
+        while let Some(entry) = slot.and_then(|slot| self.module(slot)) {
+            if !visitor(entry.module.search())? {
+                break;
+            }
+            slot = entry.loader();
+        }
+        Ok(())
+    }
+
+    pub(super) fn resolve_root<'cfg, Resolver: KeyResolver<Arch>>(
+        &self,
         root: Resolver::Root,
-        request_key: ModuleKey,
         caller: Option<ModuleSlot>,
-        loader: &mut LoaderRun<'_, Obs, D, Tls, Arch, M>,
-        resolver: &Resolver,
-    ) -> Result<ModuleSlot>
-    where
-        Resolver: KeyResolver<Arch>,
-        Obs: LoadObserver<D, Arch>,
-        M: Mmap<Region = R>,
-    {
-        let resolved = self.resolve_root_input(root, caller, resolver)?;
-        self.stage(request_key, resolved, caller, loader)
+        tokens: &PathTokens,
+        resolver: &'cfg Resolver,
+    ) -> Result<ResolvedKey<'cfg, Arch>> {
+        let search = caller
+            .and_then(|slot| self.module(slot))
+            .map(|entry| entry.module.search())
+            .unwrap_or_else(|| ModuleSearch::empty());
+        let loaders = |visitor: &mut LoaderVisitor<'_>| self.visit_loaders(caller, visitor);
+        resolver.resolve(ResolveRequest::root(root, search, tokens, &loaders))
     }
 }

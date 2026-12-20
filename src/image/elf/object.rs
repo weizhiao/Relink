@@ -121,7 +121,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
     }
 }
 
-impl<D: Send + Sync + 'static, Arch, R, Tls> Relocatable<D> for RawObject<D, Arch, R, Tls>
+impl<D: Send + Sync + 'static, Arch, R, Tls> Relocatable for RawObject<D, Arch, R, Tls>
 where
     Arch: RelocationArch,
     R: RegionAccess,

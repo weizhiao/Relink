@@ -91,21 +91,13 @@ impl<Arch: RelocationArch> DsoBuilder<Arch> {
     /// Appends a function body and exports it.
     pub fn add_function(&mut self, name: impl Into<String>, code: &[u8]) -> usize {
         let offset = self.append_text(code, DEFAULT_TEXT_ALIGN);
-        self.exports
-            .push(DsoExport::function(name, offset, code.len()));
+        self.add_export(DsoExport::function(name, offset, code.len()));
         offset
     }
 
     /// Adds an already-laid-out export.
     #[inline]
-    pub fn export(mut self, export: DsoExport) -> Self {
-        self.exports.push(export);
-        self
-    }
-
-    /// Adds an already-laid-out export by mutable reference.
-    #[inline]
-    pub fn push_export(&mut self, export: DsoExport) {
+    pub fn add_export(&mut self, export: DsoExport) {
         self.exports.push(export);
     }
 

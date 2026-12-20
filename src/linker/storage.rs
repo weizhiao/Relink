@@ -1,17 +1,17 @@
 use super::{
     ExternalModule,
-    unload::{DetachedModule, PendingUnload, finalize},
+    unload::{DetachedModule, PendingUnload},
 };
 use crate::{
     LinkContextError, LinkerError, Result,
     arch::NativeArch,
     entity::{EntityRef, EntitySet, PrimaryMap},
-    image::{ModuleHandle, ModuleInstanceId, ModuleScope},
+    image::{CoreRuntimeModule, Module, ModuleHandle, ModuleInstanceId, ModuleScope},
     input::{ModuleSourceId, Path, PathBuf},
     linker::AddressIndex,
     relocation::RelocationArch,
     runtime::DomainId,
-    sync::{Arc, AtomicUsize, Ordering},
+    sync::{Arc, AtomicUsize, Ordering, arc_unsize},
 };
 use alloc::{
     boxed::Box,
@@ -216,12 +216,41 @@ impl Display for ModuleId {
 /// A module acquisition returned by loading, insertion, or explicit acquisition.
 ///
 /// Pass it to [`LinkContext::release`](super::LinkContext::release) when finished.
-/// Dropping a lease does not release it: the module remains a root until the
-/// context is dropped. Leases cannot be cloned or copied.
+/// Dropping a lease leaves the module acquired until the context is dropped.
+/// [`LoadResult`](super::LoadResult) carries the IDs of newly loaded modules
+/// in `T`. Insertion and explicit acquisition use `()`.
 #[derive(Debug, PartialEq, Eq)]
 #[must_use = "a module lease must eventually be released"]
-pub struct ModuleLease {
+pub struct ModuleLease<T = ()> {
     id: ModuleId,
+    data: T,
+}
+
+/// A root lease with the IDs of modules newly published by this load.
+///
+/// [`ModuleLease::id`] identifies the root even if it was already loaded.
+///
+/// Pass the result directly to [`LinkContext::release`](crate::LinkContext::release)
+/// or [`LinkContext::pin`](crate::LinkContext::pin). Dropping it leaves the root acquired.
+pub type LoadResult = ModuleLease<Box<[ModuleId]>>;
+
+impl LoadResult {
+    pub(super) fn from_load(lease: ModuleLease, modules: Box<[ModuleId]>) -> Self {
+        Self {
+            id: lease.id(),
+            data: modules,
+        }
+    }
+
+    /// Returns new module IDs in load order. Reusing a root returns an empty slice.
+    pub fn modules(&self) -> &[ModuleId] {
+        &self.data
+    }
+
+    /// Separates the root lease from the list of newly loaded modules.
+    pub fn into_parts(self) -> (ModuleLease, Box<[ModuleId]>) {
+        (ModuleLease::new(self.id), self.data)
+    }
 }
 
 /// A context rejected a lease-consuming operation. Retry with the original acquisition.
@@ -255,9 +284,11 @@ impl<T> From<LeaseError<T>> for crate::Error {
 impl ModuleLease {
     #[inline]
     pub(super) const fn new(id: ModuleId) -> Self {
-        Self { id }
+        Self { id, data: () }
     }
+}
 
+impl<T> ModuleLease<T> {
     /// Returns the identity of the acquired module.
     #[inline]
     pub const fn id(&self) -> ModuleId {
@@ -386,7 +417,7 @@ where
     #[inline]
     pub(super) fn module_for_binding(&self, binding: ModuleInstanceId) -> Option<ModuleSlot> {
         let slot = self.module_for_source(binding.source_id())?;
-        (binding == self.module(slot)?.handle().state().instance_id()).then_some(slot)
+        (binding == self.module(slot)?.module.state().instance_id()).then_some(slot)
     }
 
     #[inline]
@@ -460,7 +491,7 @@ where
             .as_mut()
             .expect("global module must be committed");
         if !entry.global {
-            global.push_admitted(entry.module.clone());
+            global.push_admitted(entry.module.handle());
             entry.global = true;
         }
         &entry.direct_deps
@@ -520,7 +551,7 @@ where
             let module = self
                 .module(slot)
                 .expect("load group members must be committed");
-            members.push(module.handle().clone());
+            members.push(module.module.handle());
             group.extend(module.direct_deps());
         }
         let scope = ModuleScope::from_admitted(self.domain, members);
@@ -602,7 +633,6 @@ where
         assert_eq!(indexed, slot, "module source must refer to its slot");
         DetachedModule {
             module: entry.module,
-            managed: entry.managed,
             _scope: entry.load_group,
             _meta: entry.meta,
         }
@@ -659,12 +689,54 @@ impl<Meta, Arch: RelocationArch> ModuleCell<Meta, Arch> {
     }
 }
 
+// Only the linker keeps the ability to initialize and finalize its images.
+// Scope snapshots receive a plain ModuleHandle for either kind of entry.
+pub(super) enum EntryModule<Arch: RelocationArch> {
+    Managed(Arc<dyn CoreRuntimeModule<Arch>>),
+    External(ExternalModule<Arch>),
+}
+
+impl<Arch: RelocationArch> EntryModule<Arch> {
+    pub(super) fn handle(&self) -> ModuleHandle<Arch> {
+        match self {
+            Self::Managed(core) => {
+                ModuleHandle::from_shared(arc_unsize!(Arc::clone(core) => dyn Module<Arch>))
+            }
+            Self::External(module) => module.clone().into(),
+        }
+    }
+
+    pub(super) fn source_id(&self) -> ModuleSourceId {
+        self.state().instance_id().source_id()
+    }
+
+    pub(super) fn finalize(&self) {
+        if let Self::Managed(core) = self
+            && let Err(err) = core.finalize()
+        {
+            crate::logging::error!(
+                "finalization failed for {}: {err}",
+                core.search().name().escape_ascii()
+            );
+        }
+    }
+}
+
+impl<Arch: RelocationArch> Deref for EntryModule<Arch> {
+    type Target = dyn Module<Arch>;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Managed(core) => core.as_ref(),
+            Self::External(module) => module.as_ref(),
+        }
+    }
+}
+
 pub(super) struct StoredEntry<Meta = (), Arch: RelocationArch = NativeArch> {
     entry_key: ModuleKey,
     aliases: Vec<ModuleKey>,
-    module: ModuleHandle<Arch>,
-    // Only images relocated by this linker are finalized on unload.
-    managed: bool,
+    pub(super) module: EntryModule<Arch>,
     loader: Option<ModuleSlot>,
     direct_deps: Box<[ModuleSlot]>,
     // A lifetime edge only. It must not change DT_NEEDED or symbol lookup order.
@@ -684,11 +756,6 @@ where
     #[inline]
     pub(super) const fn entry_key(&self) -> &ModuleKey {
         &self.entry_key
-    }
-
-    #[inline]
-    pub(super) fn handle(&self) -> &ModuleHandle<Arch> {
-        &self.module
     }
 
     #[inline]
@@ -760,15 +827,21 @@ where
     ) -> Self {
         Self {
             roots: 1,
-            ..Self::new(key, module.into(), false, None, direct_deps, None, meta)
+            ..Self::new(
+                key,
+                EntryModule::External(module),
+                None,
+                direct_deps,
+                None,
+                meta,
+            )
         }
     }
 
     #[inline]
     pub(super) fn new(
         entry_key: ModuleKey,
-        module: ModuleHandle<Arch>,
-        managed: bool,
+        module: EntryModule<Arch>,
         loader: Option<ModuleSlot>,
         direct_deps: Box<[ModuleSlot]>,
         lazy_root: Option<ModuleSlot>,
@@ -778,7 +851,6 @@ where
             entry_key,
             aliases: Vec::new(),
             module,
-            managed,
             loader,
             direct_deps,
             lazy_root,
@@ -797,10 +869,8 @@ where
 {
     fn drop(&mut self) {
         for slot in self.lifecycle().rev() {
-            if let Some(entry) = self.module(slot)
-                && entry.managed
-            {
-                finalize(&entry.module);
+            if let Some(entry) = self.module(slot) {
+                entry.module.finalize();
             }
         }
         // Release externally owned handles in reverse lifecycle order too.

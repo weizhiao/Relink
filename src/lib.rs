@@ -46,10 +46,7 @@
 //!         .with_modules([host])?
 //!         .relocate()?;
 //!
-//!     let run = unsafe {
-//!         lib.get::<extern "C" fn(i32) -> i32>("run")?
-//!             .expect("symbol `run` not found")
-//!     };
+//!     let run = unsafe { lib.require::<extern "C" fn(i32) -> i32>("run")? };
 //!     assert_eq!(run(21), 42);
 //!     Ok(())
 //! }
@@ -58,10 +55,9 @@
 //! ## Loading Dependencies With [`Linker`]
 //!
 //! Use [`Linker::run`] and [`linker::LinkerRun::load`] when you want a reusable [`LinkContext`]
-//! and resolver-driven `DT_NEEDED` dependency loading. The built-in
-//! [`linker::SearchPathResolver`] covers the common filesystem search-path case;
-//! implement [`linker::KeyResolver`] when dependencies come from memory,
-//! package stores, or another registry.
+//! and automatic `DT_NEEDED` loading. The default [`linker::SearchPathResolver`]
+//! opens explicit paths. Configure search paths for bare library names, or implement
+//! [`linker::KeyResolver`] for in-memory images and other sources.
 //!
 //! ```rust,no_run
 //! use elf_loader::{
@@ -84,12 +80,11 @@
 //!
 //!     let run = unsafe {
 //!         context
-//!             .module(loaded.root())?
-//!             .get::<extern "C" fn() -> i32>("run")?
-//!             .expect("symbol `run` not found")
+//!             .module(loaded.id())?
+//!             .require::<extern "C" fn() -> i32>("run")?
 //!     };
 //!     let _ = run();
-//!     loaded.release(&mut context)?;
+//!     context.release(loaded)?;
 //!
 //!     Ok(())
 //! }

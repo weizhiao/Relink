@@ -122,7 +122,7 @@ where
                 .iter()
                 .map(|&id| sources.resolve(&self.committed, id))
                 .collect::<Result<_>>()?;
-            sources.validate_bindings(&self.committed, &spec.module, &mut pins)?;
+            sources.validate_bindings(&self.committed, spec.module.as_ref(), &mut pins)?;
             entries.push((slot, spec.key, spec.module, deps, spec.meta));
         }
         let mut leases = Vec::with_capacity(entries.len());

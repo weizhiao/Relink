@@ -27,8 +27,8 @@ fn with_libraries(soname: &str, run: impl FnOnce(&dyn Module, &Library)) {
         .unwrap();
     // Both loaders open this exact system library. Keep both handles alive during the calls.
     let native = unsafe { Library::open(Some(&path), RTLD_NOW | RTLD_LOCAL) }.unwrap();
-    run(context.module(loaded.root()).unwrap(), &native);
-    loaded.release(&mut context).unwrap();
+    run(context.module(loaded.id()).unwrap().as_module(), &native);
+    context.release(loaded).unwrap();
 }
 
 // CRC-32 check vector (ISO-HDLC).
@@ -102,7 +102,7 @@ fn host_zlib() -> elf_loader::Result<()> {
     let module = context.module(id)?;
     assert_eq!(module.search().soname(), Some(&b"libz.so.1"[..]));
     let version =
-        unsafe { module.get::<unsafe extern "C" fn() -> *const c_char>("zlibVersion") }?.unwrap();
+        unsafe { module.require::<unsafe extern "C" fn() -> *const c_char>("zlibVersion") }?;
     let string = unsafe { std::ffi::CStr::from_ptr(version()) };
     let entry = VmAddr::from_ptr(version.into_raw());
     let found = context.address_at(entry).unwrap();

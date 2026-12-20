@@ -171,7 +171,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
 }
 
 impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
-    Relocatable<D> for RawElf<D, Arch, R, Tls>
+    Relocatable for RawElf<D, Arch, R, Tls>
 {
     type Output = LoadedElf<D, Arch, R, Tls>;
     type Arch = Arch;

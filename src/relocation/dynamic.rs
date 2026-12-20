@@ -5,7 +5,7 @@ use crate::{
     elf::{ElfDynamicTag, ElfLayout, ElfRelEntry, ElfRelType, ElfRelr, ElfSectionType, ElfWord},
     error::RelocTableError,
     hint::{likely, unlikely},
-    image::{GlobalScope, LoadedCore, Module, ModuleScope, RawDynamic},
+    image::{CoreRuntimeModule, GlobalScope, LoadedCore, Module, ModuleScope, RawDynamic},
     lazy::{LazyBinder, LazyRuntime, install_plt, relocate_jump_slot},
     logging,
     memory::{ImageMemory, ImageMemoryExt, MappedView, RegionAccess, VmOffset},
@@ -141,7 +141,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
             self.name().escape_ascii()
         );
         if run_init {
-            source.initialize()?;
+            self.initialize()?;
         }
 
         // Protect RELRO only after every write path (relocations, ifunc GOT

@@ -24,45 +24,52 @@ fn load_plugin() -> Result<()> {
     let mut target = LinkContext::for_process();
     let independent = linker.run().load(&mut target, plugin.clone())?;
     let plugin = linker.run().load(&mut context, plugin)?;
-    let module = context.module(plugin.root())?;
-    let score = unsafe { module.get::<extern "C" fn() -> i32>("score") }?.unwrap();
+    let module = context.module(plugin.id())?;
+    let score = unsafe { module.require::<extern "C" fn() -> i32>("score") }?;
     let addr = VmAddr::from_ptr(score.into_raw());
     let caller = context.address_at(addr).unwrap();
     let memory = module.memory();
     assert!(memory.host_ptr_range(caller.range.end, 1).is_none());
-    assert!(!module.ptr_eq(target.module(independent.root())?));
+    assert!(!module.ptr_eq(target.module(independent.id())?.as_module()));
 
     // Holding the dependency open lets us inspect it after unloading the plugin.
     let points = linker.run().load(&mut context, points)?;
-    assert_eq!(context.module_loader(points.root())?, Some(caller.owner));
-    let plugin = plugin.release(&mut target).unwrap_err().acquisition;
-    let snapshot = context.load_group(plugin.root())?;
-    let provider = context.module(points.root())?;
-    let symbol = unsafe { provider.get::<extern "C" fn() -> i32>("points") }?.unwrap();
+    assert_eq!(context.module(points.id())?.loader(), Some(caller.owner));
+    let plugin = target.release(plugin).unwrap_err().acquisition;
+    assert_eq!(plugin.modules().len(), 2);
+    let snapshot = context.load_group(plugin.id())?;
+    let symbol = unsafe {
+        context
+            .module(points.id())?
+            .get::<extern "C" fn() -> i32>("points")
+    }?
+    .unwrap();
     let points_addr = VmAddr::from_ptr(symbol.into_raw());
     let addresses = context.address_index();
-    plugin.release(&mut context)?;
+    context.release(plugin)?;
     assert!(context.address_at(addr).is_none());
-    assert_eq!(
-        context.address_at(points_addr).unwrap().owner,
-        points.root()
-    );
+    assert_eq!(context.address_at(points_addr).unwrap().owner, points.id());
     assert_eq!(addresses.find(addr), Some(caller));
     assert!(!snapshot[0].state().is_initialized());
-    assert_eq!(context.module_loader(points.root())?, None);
+    assert_eq!(context.module(points.id())?.loader(), None);
     assert!(snapshot[1].state().is_initialized());
-    points.release(&mut context)?;
+    context.release(points)?;
     assert!(context.address_at(points_addr).is_none());
     assert!(context.is_empty());
     assert!(!snapshot[1].state().is_initialized());
 
-    let dependency = target.direct_deps(independent.root())?.next().unwrap();
-    assert_eq!(target.module_loader(dependency)?, Some(independent.root()));
-    let module = target.module(independent.root())?;
-    let score = unsafe { module.get::<extern "C" fn() -> i32>("score") }?.unwrap();
+    let dependency = target
+        .module(independent.id())?
+        .direct_deps()
+        .next()
+        .unwrap();
+    assert_eq!(target.module(dependency)?.loader(), Some(independent.id()));
+    let module = target.module(independent.id())?;
+    let score = unsafe { module.require::<extern "C" fn() -> i32>("score") }?;
     assert_eq!(score(), 42);
-    let (lease, _) = independent.into_parts();
-    let lease = context.pin(lease).unwrap_err().acquisition;
+    let independent = context.pin(independent).unwrap_err().acquisition;
+    let (lease, modules) = independent.into_parts();
+    assert!(modules.contains(&dependency));
     let snapshot = target.load_group(lease.id())?;
     let points = target.acquire(dependency)?;
     // SAFETY: the context outlives both batches. Declare the provider first
@@ -112,12 +119,12 @@ fn cyclic_dependencies() -> Result<()> {
         .with_resolver(search)
         .run()
         .load(&mut context, path)?;
-    let root = load.root();
+    let root = load.id();
     let dep = context.module_id("libcycle_b.so").unwrap();
     assert_eq!(load.modules(), &[dep, root]);
-    assert!(context.direct_deps(root)?.eq([dep]));
-    assert!(context.direct_deps(dep)?.eq([root]));
-    load.release(&mut context)?;
+    assert!(context.module(root)?.direct_deps().eq([dep]));
+    assert!(context.module(dep)?.direct_deps().eq([root]));
+    context.release(load)?;
     assert!(context.is_empty());
     Ok(())
 }
@@ -126,7 +133,7 @@ fn cyclic_dependencies() -> Result<()> {
 fn external_image_sharing() -> Result<()> {
     use elf_loader::{
         Loader, Relocator,
-        image::{Module, ModuleHandle},
+        image::ModuleHandle,
         linker::{ExternalModule, ModuleSpec},
     };
 
@@ -141,10 +148,9 @@ fn external_image_sharing() -> Result<()> {
     let raw = loader.load_dynamic(path.clone())?;
     let handle = ModuleHandle::from(&*raw);
     let linked = Linker::new()
-        .with_resolver(SearchPathResolver::new())
         .run()
         .load_mapped(&mut a, "points".into(), raw)?;
-    assert_eq!(a.module_id_for(&*handle), Some(linked.root()));
+    assert_eq!(a.module_id_for(&*handle), Some(linked.id()));
     assert!(handle.state().is_initialized());
     drop(a);
     assert!(!handle.state().is_initialized());
@@ -157,18 +163,21 @@ fn external_image_sharing() -> Result<()> {
         .relocate()?;
     assert!(ExternalModule::try_from(loaded.clone()).is_err());
     loaded.initialize()?;
-    let external = ExternalModule::try_from(loaded)?;
+    let external = ExternalModule::try_from(loaded.clone())?;
     let first = a.insert(ModuleSpec::new("points", external.clone()))?;
     let second = b.insert(ModuleSpec::new("points", external.clone()))?;
-    assert!(a.module(first.id())?.ptr_eq(b.module(second.id())?));
+    assert!(
+        a.module(first.id())?
+            .ptr_eq(b.module(second.id())?.as_module())
+    );
     a.release(first)?;
     let module = b.module(second.id())?;
     assert!(module.state().is_initialized());
-    let points = unsafe { module.get::<extern "C" fn() -> i32>("points") }?.unwrap();
+    let points = unsafe { module.require::<extern "C" fn() -> i32>("points") }?;
     assert_eq!(points(), 40);
     drop(b);
     assert!(external.state().is_initialized());
-    external.finalize()?;
+    loaded.finalize()?;
     assert!(a.insert(ModuleSpec::new("finalized", external)).is_err());
     Ok(())
 }
@@ -277,7 +286,7 @@ fn thread_local_counter() -> Result<()> {
     let domain = Domain::native(AddressSpaceId::PROCESS).with_tls(DefaultTlsResolver::new())?;
     let raw = Loader::new().run(domain).load_dynamic(path)?;
     let counter = Relocator::new().run(raw).relocate()?;
-    let increment = unsafe { counter.get::<extern "C" fn() -> u64>("tls_increment") }?.unwrap();
+    let increment = unsafe { counter.require::<extern "C" fn() -> u64>("tls_increment") }?;
 
     assert_eq!(increment(), 8);
     std::thread::scope(|s| {
@@ -323,7 +332,7 @@ fn link_objects() -> Result<()> {
         .with_modules([&points])?
         .relocate()?;
 
-    let score = unsafe { plugin.get::<extern "C" fn() -> i32>("score") }?.unwrap();
+    let score = unsafe { plugin.require::<extern "C" fn() -> i32>("score") }?;
     assert_eq!(score(), 42);
     Ok(())
 }
@@ -342,8 +351,8 @@ fn object_symbols() -> Result<()> {
     let mut run = loader.run(Domain::native(AddressSpaceId::PROCESS));
     let object = Relocator::new().run(run.load_object(path)?).relocate()?;
 
-    let answer = unsafe { object.get::<*const u8>("answer") }?.unwrap();
-    let read_slot = unsafe { object.get::<extern "C" fn() -> i32>("read_slot") }?.unwrap();
+    let answer = unsafe { object.require::<*const u8>("answer") }?;
+    let read_slot = unsafe { object.require::<extern "C" fn() -> i32>("read_slot") }?;
     assert_eq!(answer.into_raw() as usize, 42);
     assert_eq!(read_slot(), 1234);
     Ok(())
@@ -382,28 +391,24 @@ fn native_constructor_args() -> Result<()> {
     let executor = unsafe { NativeCodeExecutor::with_init_args(args) };
     let mut finalized = 0;
     let mut context = LinkContext::<()>::new(Domain::new(AddressSpaceId::PROCESS, executor));
-    let loaded = Linker::new()
-        .with_resolver(SearchPathResolver::new())
-        .run()
-        .load(&mut context, path)?;
-    let module = context.module(loaded.root())?;
-    module.initialize()?;
-    let observe =
-        unsafe { module.get::<unsafe extern "C" fn(*mut i32) -> i32>("observe") }?.unwrap();
+    let loaded = Linker::new().run().load(&mut context, path)?;
+    let module = context.module(loaded.id())?;
+    assert!(module.state().is_initialized());
+    let observe = unsafe { module.require::<unsafe extern "C" fn(*mut i32) -> i32>("observe") }?;
     assert_eq!(unsafe { observe(&mut finalized) }, 3);
     // An outstanding snapshot keeps the allocation alive, but not the finalizer.
-    let snapshot = context.load_group(loaded.root())?;
+    let snapshot = context.load_group(loaded.id())?;
     // SAFETY: the context outlives the only batch and no other unload can run.
     let context = std::sync::Mutex::new(context);
     let pending = {
         let mut guard = context.lock().unwrap();
-        unsafe { loaded.release_deferred(&mut guard)? }
+        unsafe { guard.release_deferred(loaded)? }
     };
     assert!(context.try_lock().unwrap().is_empty());
     assert_eq!(finalized, 0);
     drop(pending);
     assert_eq!(finalized, 213);
-    snapshot[0].finalize()?;
+    assert!(!snapshot[0].state().is_initialized());
     drop(snapshot);
     assert_eq!(finalized, 213);
     assert_eq!(CALLS.load(Ordering::Relaxed), 2);

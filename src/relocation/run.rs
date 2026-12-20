@@ -24,14 +24,7 @@ pub struct RelocatorRun<'cfg, T, Arch: RelocationArch = NativeArch, Obs = (), Bi
 impl<Binder> Relocator<Binder> {
     /// Starts a relocation run using this reusable configuration.
     #[inline]
-    pub fn run<D: Send + Sync + 'static, T, Arch>(
-        &self,
-        object: T,
-    ) -> RelocatorRun<'_, T, Arch, (), Binder>
-    where
-        Arch: RelocationArch,
-        T: Relocatable<D, Arch = Arch>,
-    {
+    pub fn run<T: Relocatable>(&self, object: T) -> RelocatorRun<'_, T, T::Arch, (), Binder> {
         RelocatorRun {
             domain: object.domain().id(),
             object,
@@ -129,10 +122,9 @@ where
     Binder: LazyBinder<Arch>,
 {
     /// Executes relocation with the current run state.
-    pub fn relocate<D>(mut self) -> Result<<T as Relocatable<D>>::Output>
+    pub fn relocate(mut self) -> Result<T::Output>
     where
-        D: Send + Sync + 'static,
-        T: Relocatable<D, Arch = Arch>,
+        T: Relocatable<Arch = Arch>,
     {
         self.object.relocate(self.args, &mut self.observer)
     }

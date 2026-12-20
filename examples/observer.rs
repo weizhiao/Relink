@@ -88,27 +88,24 @@ impl RelocationObserver for Observer {
 }
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    use elf_loader::{LinkContext, Linker, input::PathBuf, linker::SearchPathResolver};
+    use elf_loader::{LinkContext, Linker, input::PathBuf};
     use std::ffi::c_int;
 
     env_logger::init();
     let mut context = LinkContext::for_process();
     let loaded = Linker::new()
         .map_loader(|loader| loader.with_data::<UserData>())
-        .with_resolver(SearchPathResolver::new())
         .run()
         .with_observer(Observer::default())
         .load(&mut context, PathBuf::from(LIBRARY))?;
 
-    let module = context.module(loaded.root())?;
+    let module = context.module(loaded.id())?;
     // SAFETY: examples/library/example.c defines int example_value(void).
     let value = unsafe {
-        let function = module
-            .get::<unsafe extern "C" fn() -> c_int>("example_value")?
-            .ok_or("missing example_value")?;
+        let function = module.require::<unsafe extern "C" fn() -> c_int>("example_value")?;
         function()
     };
     println!("after initialization: example_value() = {value}");
-    loaded.release(&mut context)?;
+    context.release(loaded)?;
     Ok(())
 }

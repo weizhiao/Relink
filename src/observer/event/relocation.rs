@@ -4,7 +4,6 @@ use crate::{
     arch::NativeArch,
     elf::{ElfRelEntry, ElfRelType, ElfSymbol, SymbolEntry, SymbolTableView},
     image::{ElfCore, ModuleInstanceId},
-    input::Path,
     lazy::LazyValues,
     memory::{HostRegion, ImageMemory, RegionAccess, VmAddr},
     relocation::{BindingDeps, BindingEffect, RelocationArch, SymbolCache, SymbolResolver},
@@ -79,7 +78,7 @@ impl<'a, D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: T
 
     /// Access the core component where the relocation appears.
     #[inline]
-    pub fn lib(&self) -> &ElfCore<D, Arch, R, Tls> {
+    pub const fn core(&self) -> &ElfCore<D, Arch, R, Tls> {
         self.core
     }
 
@@ -112,7 +111,7 @@ impl<'a, D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: T
     /// Returns values supplied by the lazy binder, when active.
     #[inline]
     pub fn lazy(&self) -> Option<LazyValues> {
-        self.lib().inner.runtime.lazy_values()
+        self.core.inner.runtime.lazy_values()
     }
 
     /// Returns the symbol referenced by this relocation, if any.
@@ -262,18 +261,6 @@ impl<'a, D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: T
     #[inline]
     pub const fn core(&self) -> &ElfCore<D, Arch, R, Tls> {
         self.core
-    }
-
-    /// Returns the loader source path or caller-provided source identifier.
-    #[inline]
-    pub fn path(&self) -> &Path {
-        self.core.path()
-    }
-
-    /// Returns the module identity used for diagnostics.
-    #[inline]
-    pub fn name(&self) -> &[u8] {
-        self.core.name()
     }
 
     /// Returns the load base used by this image.

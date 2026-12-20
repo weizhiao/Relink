@@ -1,106 +1,12 @@
-use super::{
-    context::LinkContext,
-    run::LinkerRun,
-    storage::{LeaseError, ModuleId, ModuleLease},
-    unload::PendingUnload,
-};
+use super::{resolver::SearchPathResolver, run::LinkerRun};
 use crate::{
     Loader, Relocator,
     arch::NativeArch,
     os::Mmap,
     relocation::{LookupOrder, RelocationArch},
-    tls::TlsResolver,
 };
-use alloc::{boxed::Box, vec::Vec};
-use core::{fmt, marker::PhantomData};
-
-/// Result of a fully initialized linker load operation.
-///
-/// `modules` contains the newly loaded modules' [`ModuleId`](crate::linker::ModuleId)
-/// values in load order. The result owns one lease for the root module; release
-/// the result when that direct use ends. Dropping `LoadResult` alone does not
-/// release that acquisition from its [`LinkContext`].
-#[must_use = "a loaded module lease must eventually be released"]
-pub struct LoadResult {
-    lease: ModuleLease,
-    modules: Box<[ModuleId]>,
-}
-
-impl fmt::Debug for LoadResult {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LoadResult")
-            .field("root_id", &self.lease.id())
-            .field("modules", &self.modules)
-            .finish()
-    }
-}
-
-impl LoadResult {
-    #[inline]
-    pub(crate) fn new(lease: ModuleLease, modules: Box<[ModuleId]>) -> Self {
-        Self { lease, modules }
-    }
-
-    /// Returns the loaded root module id.
-    #[inline]
-    pub const fn root(&self) -> ModuleId {
-        self.lease.id()
-    }
-
-    /// Returns module ids produced by this load operation in load order.
-    #[inline]
-    pub fn modules(&self) -> &[ModuleId] {
-        &self.modules
-    }
-
-    /// Splits this result into its root lease and newly loaded module ids.
-    #[inline]
-    pub fn into_parts(self) -> (ModuleLease, Box<[ModuleId]>) {
-        (self.lease, self.modules)
-    }
-
-    /// Releases the root and runs finalizers as in [`LinkContext::release`].
-    /// A rejecting context returns the full load result for retry.
-    #[inline]
-    pub fn release<Meta, Arch, Tls>(
-        self,
-        context: &mut LinkContext<Meta, Arch, Tls>,
-    ) -> core::result::Result<(), LeaseError<Self>>
-    where
-        Arch: RelocationArch,
-        Tls: TlsResolver<Arch>,
-    {
-        self.detach(context).map(drop)
-    }
-
-    /// Releases the root and defers finalization until the returned batch is dropped.
-    ///
-    /// # Safety
-    /// Follow the lifetime and ordering requirements of [`LinkContext::release_deferred`].
-    #[inline]
-    pub unsafe fn release_deferred<Meta, Arch, Tls>(
-        self,
-        context: &mut LinkContext<Meta, Arch, Tls>,
-    ) -> core::result::Result<PendingUnload<Meta, Arch>, LeaseError<Self>>
-    where
-        Arch: RelocationArch,
-        Tls: TlsResolver<Arch>,
-    {
-        self.detach(context)
-    }
-
-    fn detach<Meta, Arch: RelocationArch, Tls: TlsResolver<Arch>>(
-        self,
-        context: &mut LinkContext<Meta, Arch, Tls>,
-    ) -> core::result::Result<PendingUnload<Meta, Arch>, LeaseError<Self>> {
-        context
-            .detach(self.lease, &[])
-            .map_err(|rejected| LeaseError {
-                error: rejected.error,
-                acquisition: Self::new(rejected.acquisition, self.modules),
-            })
-    }
-}
+use alloc::vec::Vec;
+use core::marker::PhantomData;
 
 /// Loads and relocates an ELF image and its `DT_NEEDED` dependencies.
 ///
@@ -138,17 +44,20 @@ impl LoadResult {
 ///     let loaded = run.load(&mut context, PathBuf::from("libplugin.so"))?;
 ///     let entry = unsafe {
 ///         context
-///             .module(loaded.root())?
-///             .get::<extern "C" fn()>("plugin_entry")?
-///             .expect("symbol `plugin_entry` not found")
+///             .module(loaded.id())?
+///             .require::<extern "C" fn()>("plugin_entry")?
 ///     };
 ///     entry();
-///     loaded.release(&mut context)?;
+///     context.release(loaded)?;
 ///     Ok(())
 /// }
 /// ```
-pub struct Linker<Arch: RelocationArch = NativeArch, L = Loader<(), Arch>, R = (), RelocBinder = ()>
-{
+pub struct Linker<
+    Arch: RelocationArch = NativeArch,
+    L = Loader<(), Arch>,
+    R = SearchPathResolver,
+    RelocBinder = (),
+> {
     pub(super) loader: L,
     pub(super) resolver: R,
     pub(super) relocator: Relocator<RelocBinder>,
@@ -174,12 +83,15 @@ where
 }
 
 impl Linker {
-    /// Creates a linker using the default loader and native target architecture.
+    /// Creates a native linker with an empty [`SearchPathResolver`].
+    ///
+    /// Paths containing a directory separator are opened directly. Configure
+    /// search directories for bare names with [`Self::with_resolver`].
     #[inline]
     pub const fn new() -> Self {
         Self {
             loader: Loader::new(),
-            resolver: (),
+            resolver: SearchPathResolver::new(),
             relocator: Relocator::new().defer_init(),
             marker: PhantomData,
         }
@@ -189,14 +101,13 @@ impl Linker {
     ///
     /// The loader and [`crate::LinkContext`] must use the same architecture.
     #[inline]
-    #[allow(clippy::type_complexity)]
-    pub fn with_arch<NewArch>(self) -> Linker<NewArch, Loader<(), NewArch>, (), ()>
+    pub fn with_arch<NewArch>(self) -> Linker<NewArch>
     where
         NewArch: RelocationArch,
     {
         Linker {
             loader: self.loader.with_arch::<NewArch>(),
-            resolver: (),
+            resolver: self.resolver,
             relocator: self.relocator,
             marker: PhantomData,
         }

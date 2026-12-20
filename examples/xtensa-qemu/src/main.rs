@@ -42,8 +42,7 @@ fn main() -> ! {
         .expect("relocate plugin");
 
     // fixture.c exports unsigned fibonacci(unsigned).
-    let fibonacci = unsafe { plugin.get::<extern "C" fn(u32) -> u32>("fibonacci") }
-        .expect("look up fibonacci")
+    let fibonacci = unsafe { plugin.require::<extern "C" fn(u32) -> u32>("fibonacci") }
         .expect("plugin exports fibonacci");
     println!("fibonacci(10) = {}", fibonacci(10));
     esp_hal::system::software_reset()

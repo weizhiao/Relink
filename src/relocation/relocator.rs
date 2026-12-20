@@ -30,11 +30,7 @@ use super::BindingMode;
 ///         .with_modules([host])?
 ///         .relocate()?;
 ///
-///     let run = unsafe {
-///         loaded
-///             .get::<extern "C" fn()>("run")?
-///             .expect("symbol `run` not found")
-///     };
+///     let run = unsafe { loaded.require::<extern "C" fn()>("run")? };
 ///     run();
 ///     Ok(())
 /// }

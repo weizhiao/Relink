@@ -8,7 +8,7 @@ mod defs;
 mod handle;
 mod loaded;
 
-pub(crate) use defs::CoreRuntime;
+pub(crate) use defs::{CoreRuntime, CoreRuntimeModule};
 pub use defs::{ElfModule, Symbol};
 pub use handle::{ElfCore, ElfCoreRef};
 pub use loaded::LoadedCore;

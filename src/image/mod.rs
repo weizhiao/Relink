@@ -14,7 +14,7 @@ mod synthetic;
 mod traits;
 
 pub use crate::elf::SymbolLookup;
-pub(crate) use core::CoreRuntime;
+pub(crate) use core::{CoreRuntime, CoreRuntimeModule};
 pub use core::{ElfCore, ElfCoreRef, ElfModule, LoadedCore, Symbol};
 pub(crate) use elf::DynamicInfo;
 #[cfg(feature = "object")]

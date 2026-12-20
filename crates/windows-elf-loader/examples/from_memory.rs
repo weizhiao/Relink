@@ -51,22 +51,10 @@ fn main() {
         .unwrap()
         .relocate()
         .unwrap();
-    let f = unsafe {
-        liba.get::<extern "sysv64" fn() -> i32>("a")
-            .expect("symbol lookup failed")
-            .unwrap()
-    };
+    let f = unsafe { liba.require::<extern "sysv64" fn() -> i32>("a").unwrap() };
     assert!(f() == 1);
-    let f = unsafe {
-        libb.get::<extern "sysv64" fn() -> i32>("b")
-            .expect("symbol lookup failed")
-            .unwrap()
-    };
+    let f = unsafe { libb.require::<extern "sysv64" fn() -> i32>("b").unwrap() };
     assert!(f() == 2);
-    let f = unsafe {
-        libc.get::<extern "sysv64" fn() -> i32>("c")
-            .expect("symbol lookup failed")
-            .unwrap()
-    };
+    let f = unsafe { libc.require::<extern "sysv64" fn() -> i32>("c").unwrap() };
     assert!(f() == 3);
 }

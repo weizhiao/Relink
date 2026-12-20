@@ -88,6 +88,8 @@ impl<Arch: RelocationArch> CoreRuntime<Arch> {
 
 pub(crate) trait CoreRuntimeModule<Arch: RelocationArch>: Module<Arch> {
     fn lookup_symbol(&self, symbol: &SymbolEntry<'_, Arch::Layout>) -> Result<Option<VmAddr>>;
+    fn initialize(&self) -> Result<()>;
+    fn finalize(&self) -> Result<()>;
 }
 
 struct LazyState<Arch: RelocationArch> {
@@ -162,6 +164,33 @@ where
             symbols.queue_pin(pin);
         }
         Ok(Some(value))
+    }
+
+    fn initialize(&self) -> Result<()> {
+        self.state.initialize(|| {
+            let initializer = self
+                .lifecycle
+                .get()
+                .expect("lifecycle must be installed before initialization")
+                .initializer();
+            let executor = self.domain.executor();
+            initializer.run(self.name(), &self.segments, |ctx, addr| {
+                executor.call_init(ctx, addr)
+            })
+        })
+    }
+
+    fn finalize(&self) -> Result<()> {
+        self.state.finalize(|| {
+            let Some(lifecycle) = self.lifecycle.get() else {
+                return Ok(());
+            };
+            let finalizer = lifecycle.finalizer();
+            let executor = self.domain.executor();
+            finalizer.run(self.name(), &self.segments, |ctx, addr| {
+                executor.call_fini(ctx, addr)
+            })
+        })
     }
 }
 
@@ -366,33 +395,6 @@ where
     #[inline]
     fn state(&self) -> &ModuleState {
         &self.state
-    }
-
-    fn initialize(&self) -> Result<()> {
-        self.state.initialize(|| {
-            let initializer = self
-                .lifecycle
-                .get()
-                .expect("lifecycle must be installed before initialization")
-                .initializer();
-            let executor = self.domain.executor();
-            initializer.run(self.name(), &self.segments, |ctx, addr| {
-                executor.call_init(ctx, addr)
-            })
-        })
-    }
-
-    fn finalize(&self) -> Result<()> {
-        self.state.finalize(|| {
-            let Some(lifecycle) = self.lifecycle.get() else {
-                return Ok(());
-            };
-            let finalizer = lifecycle.finalizer();
-            let executor = self.domain.executor();
-            finalizer.run(self.name(), &self.segments, |ctx, addr| {
-                executor.call_fini(ctx, addr)
-            })
-        })
     }
 }
 

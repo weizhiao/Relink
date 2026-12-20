@@ -82,7 +82,7 @@ fn bench_libraries(c: &mut Criterion) {
                                 .unwrap()
                         },
                         |context, loaded| {
-                            loaded.release(context).unwrap();
+                            context.release(loaded).unwrap();
                         },
                     )
                     .phases()[index]
@@ -175,7 +175,7 @@ fn bench_symbol_lookup(
         .run()
         .load(&mut context, PathBuf::from(path.to_str().unwrap()))
         .unwrap();
-    let module = context.module(loaded.root()).unwrap();
+    let module = context.module(loaded.id()).unwrap().as_module();
     let native = unsafe { Library::open(Some(path), RTLD_NOW | RTLD_LOCAL) }.unwrap();
     let hits = lookup_hit_names(module);
     let misses: Vec<_> = (0..hits.len())
@@ -218,7 +218,7 @@ fn bench_symbol_lookup(
         });
     }
     drop(native);
-    loaded.release(&mut context).unwrap();
+    context.release(loaded).unwrap();
 }
 
 criterion_group!(benches, bench_libraries);

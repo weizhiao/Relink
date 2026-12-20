@@ -1,17 +1,17 @@
 use super::storage::{
     CommittedStorage, ContextId, LeaseError, LoadGroup, ModuleId, ModuleKey, ModuleLease,
-    ModuleSlot,
+    ModuleSlot, StoredEntry,
 };
 use super::unload::PendingUnload;
 use crate::{
     Result,
     arch::NativeArch,
     entity::EntitySet,
-    image::{GlobalScope, Module, ModuleScope, SearchPathPool},
+    image::{GlobalScope, Module, ModuleScope, SearchPathPool, Symbol},
     linker::{AddressIndex, AddressMatch},
     memory::VmAddr,
     relocation::{RelocationArch, SymbolRegistry},
-    runtime::{AddressSpaceId, Domain, DomainId},
+    runtime::{AddressSpaceId, Domain},
     sync::Arc,
     tls::TlsResolver,
 };
@@ -73,12 +73,6 @@ where
         self.committed.context()
     }
 
-    /// Returns this context's runtime domain.
-    #[inline]
-    pub fn domain_id(&self) -> DomainId {
-        self.committed.domain()
-    }
-
     /// Returns this namespace's live global symbol scope.
     ///
     /// The scope is updated by [`promote_global`](Self::promote_global),
@@ -104,13 +98,7 @@ where
     pub fn search_paths(&self) -> &SearchPathPool {
         &self.search_paths
     }
-}
 
-impl<Meta, Arch, Tls> LinkContext<Meta, Arch, Tls>
-where
-    Arch: RelocationArch,
-    Tls: TlsResolver<Arch>,
-{
     /// Returns whether no modules have been committed.
     #[inline]
     pub fn is_empty(&self) -> bool {
@@ -155,30 +143,16 @@ where
         self.committed.addresses.clone()
     }
 
-    /// Returns the representative key associated with a committed module id.
-    #[inline]
-    pub fn module_key(&self, id: ModuleId) -> Result<&ModuleKey> {
-        Ok(self.committed.checked_module(id)?.entry_key())
-    }
-
-    /// Returns the committed module associated with an id.
+    /// Validates `id` and borrows its module, metadata and dependencies.
     ///
-    /// The returned module can be downcast to access state owned by a concrete type:
-    ///
-    /// ```ignore
-    /// let module = context.module(id)?;
-    /// let synthetic = module.downcast_ref::<SyntheticModule<MyArch, MyData>>();
-    /// let elf = module.downcast_ref::<ElfModule<MyData, MyArch, MyRegion, MyTls>>();
-    /// ```
+    /// The view dereferences to [`Module`]. Use [`ModuleRef::as_module`] to
+    /// pass the module to a function accepting `&dyn Module`.
     #[inline]
-    pub fn module(&self, id: ModuleId) -> Result<&dyn Module<Arch>> {
-        Ok(self.committed.checked_module(id)?.handle().as_ref())
-    }
-
-    /// Returns metadata owned by this context entry.
-    #[inline]
-    pub fn meta(&self, id: ModuleId) -> Result<&Meta> {
-        Ok(self.committed.checked_module(id)?.meta())
+    pub fn module(&self, id: ModuleId) -> Result<ModuleRef<'_, Meta, Arch>> {
+        Ok(ModuleRef {
+            storage: &self.committed,
+            entry: self.committed.checked_module(id)?,
+        })
     }
 
     /// Returns mutable metadata owned by this context entry.
@@ -190,50 +164,6 @@ where
             .module_mut(slot)
             .expect("validated module id must refer to committed state")
             .meta_mut())
-    }
-
-    /// Returns the live module that first introduced `id` as a dependency in this context.
-    ///
-    /// A newly loaded root or manually inserted module returns `None`. Reusing a
-    /// module preserves its original loader. Unloading that loader clears the
-    /// relationship.
-    #[inline]
-    pub fn module_loader(&self, id: ModuleId) -> Result<Option<ModuleId>> {
-        Ok(self
-            .committed
-            .checked_module(id)?
-            .loader()
-            .map(|slot| self.committed.make_module_id(slot)))
-    }
-
-    /// Returns direct dependency modules for a committed module.
-    #[inline]
-    pub fn direct_deps(&self, id: ModuleId) -> Result<impl Iterator<Item = ModuleId> + '_> {
-        Ok(self
-            .committed
-            .checked_module(id)?
-            .direct_deps()
-            .iter()
-            .copied()
-            .map(|slot| self.committed.make_module_id(slot)))
-    }
-
-    /// Returns modules retained by this module's runtime symbol bindings.
-    #[inline]
-    pub fn reloc_deps(&self, id: ModuleId) -> Result<impl Iterator<Item = ModuleId> + '_> {
-        let deps = self
-            .committed
-            .checked_module(id)?
-            .handle()
-            .state()
-            .with_effects(|bindings, _| {
-                bindings
-                    .iter()
-                    .filter_map(|binding| self.committed.module_for_binding(*binding))
-                    .map(|slot| self.committed.make_module_id(slot))
-                    .collect::<Vec<_>>()
-            });
-        Ok(deps.into_iter())
     }
 
     /// Iterates committed modules in load order.
@@ -267,7 +197,10 @@ where
         Ok(ModuleLease::new(id))
     }
 
-    fn lease_slot(&self, lease: ModuleLease) -> core::result::Result<ModuleSlot, LeaseError> {
+    fn lease_slot<T>(
+        &self,
+        lease: ModuleLease<T>,
+    ) -> core::result::Result<ModuleSlot, LeaseError<ModuleLease<T>>> {
         self.committed
             .module_slot(lease.id())
             .map_err(|error| LeaseError {
@@ -282,7 +215,10 @@ where
     /// context itself is dropped. Pinning an already pinned module is
     /// idempotent, but still consumes the supplied acquisition.
     /// A rejected lease is returned in [`LeaseError::acquisition`].
-    pub fn pin(&mut self, lease: ModuleLease) -> core::result::Result<(), LeaseError> {
+    pub fn pin<T>(
+        &mut self,
+        lease: ModuleLease<T>,
+    ) -> core::result::Result<(), LeaseError<ModuleLease<T>>> {
         let slot = self.lease_slot(lease)?;
         let module = self
             .committed
@@ -315,15 +251,19 @@ where
             .extend_global(modules, &mut self.global.write())
     }
 
-    /// Releases one acquisition and runs finalizers for unreachable linker-loaded
-    /// modules before returning. A rejected lease is returned in [`LeaseError::acquisition`].
+    /// Releases a [`ModuleLease`] or [`LoadResult`](super::LoadResult) and runs
+    /// finalizers for unreachable linker-loaded modules before returning.
+    /// A rejected acquisition is returned intact in [`LeaseError::acquisition`].
     ///
     /// A reachable lazy dependency retains its original load group even after
     /// all jump slots have been resolved. External modules keep their own lifecycle.
     ///
     /// Finalizers can call back into the host. If they need a lock held by the
     /// caller, use [`Self::release_deferred`] to run them outside that lock.
-    pub fn release(&mut self, lease: ModuleLease) -> core::result::Result<(), LeaseError> {
+    pub fn release<T>(
+        &mut self,
+        lease: ModuleLease<T>,
+    ) -> core::result::Result<(), LeaseError<ModuleLease<T>>> {
         self.detach(lease, &[]).map(drop)
     }
 
@@ -339,18 +279,18 @@ where
     /// all finalizers finish. Complete batches from this context in release
     /// order, including during unwinding. Prevent concurrent or reentrant
     /// calls to release or rollback from finalizing dependencies prematurely.
-    pub unsafe fn release_deferred(
+    pub unsafe fn release_deferred<T>(
         &mut self,
-        lease: ModuleLease,
-    ) -> core::result::Result<PendingUnload<Meta, Arch>, LeaseError> {
+        lease: ModuleLease<T>,
+    ) -> core::result::Result<PendingUnload<Meta, Arch>, LeaseError<ModuleLease<T>>> {
         self.detach(lease, &[])
     }
 
-    pub(super) fn detach(
+    pub(super) fn detach<T>(
         &mut self,
-        lease: ModuleLease,
+        lease: ModuleLease<T>,
         pins: &[ModuleSlot],
-    ) -> core::result::Result<PendingUnload<Meta, Arch>, LeaseError> {
+    ) -> core::result::Result<PendingUnload<Meta, Arch>, LeaseError<ModuleLease<T>>> {
         let slot = self.lease_slot(lease)?;
         for &pin in pins {
             self.committed
@@ -410,5 +350,98 @@ where
     pub fn load_group(&mut self, root: ModuleId) -> Result<ModuleScope<Arch>> {
         let root_slot = self.committed.module_slot(root)?;
         Ok(self.committed.load_group(root_slot))
+    }
+}
+
+/// A validated, read-only view of a committed module in a [`LinkContext`].
+pub struct ModuleRef<'a, Meta = (), Arch: RelocationArch = NativeArch> {
+    storage: &'a CommittedStorage<Meta, Arch>,
+    entry: &'a StoredEntry<Meta, Arch>,
+}
+
+impl<'a, Meta, Arch: RelocationArch> ModuleRef<'a, Meta, Arch> {
+    /// Borrows the underlying module for the lifetime of the context borrow.
+    pub fn as_module(&self) -> &'a dyn Module<Arch> {
+        &*self.entry.module
+    }
+
+    /// Looks up an optional symbol for the lifetime of the context borrow.
+    ///
+    /// # Safety
+    /// `T` must match the symbol's type and calling convention. Only use TLS
+    /// addresses on the resolving thread while the module is initialized.
+    /// Names must not contain NUL bytes.
+    pub unsafe fn get<T>(&self, name: impl AsRef<[u8]>) -> Result<Option<Symbol<'a, T>>> {
+        unsafe { self.as_module().get(name) }
+    }
+
+    /// Looks up a required symbol and reports its name if missing.
+    ///
+    /// # Safety
+    /// The requirements of [`Self::get`] apply.
+    pub unsafe fn require<T>(&self, name: impl AsRef<[u8]>) -> Result<Symbol<'a, T>> {
+        unsafe { self.as_module().require(name) }
+    }
+
+    /// Looks up an optional symbol with a specific version.
+    ///
+    /// # Safety
+    /// The requirements of [`Self::get`] apply.
+    #[cfg(feature = "version")]
+    pub unsafe fn get_version<T>(
+        &self,
+        name: impl AsRef<[u8]>,
+        version: impl AsRef<[u8]>,
+    ) -> Result<Option<Symbol<'a, T>>> {
+        unsafe { self.as_module().get_version(name, version) }
+    }
+
+    /// Returns the key under which this module was first registered.
+    pub fn key(&self) -> &'a ModuleKey {
+        self.entry.entry_key()
+    }
+
+    /// Returns the metadata stored in this context.
+    pub fn meta(&self) -> &'a Meta {
+        self.entry.meta()
+    }
+
+    /// Returns the module that first loaded this dependency, if still present.
+    /// Roots and manually inserted modules have no loader.
+    pub fn loader(&self) -> Option<ModuleId> {
+        self.entry
+            .loader()
+            .map(|slot| self.storage.make_module_id(slot))
+    }
+
+    /// Iterates direct dependencies in declaration order.
+    pub fn direct_deps(&self) -> impl Iterator<Item = ModuleId> + 'a + use<'a, Meta, Arch> {
+        let storage = self.storage;
+        self.entry
+            .direct_deps()
+            .iter()
+            .map(move |&slot| storage.make_module_id(slot))
+    }
+
+    /// Snapshots providers retained by runtime symbol bindings.
+    pub fn reloc_deps(&self) -> impl Iterator<Item = ModuleId> + use<Meta, Arch> {
+        self.as_module()
+            .state()
+            .with_effects(|bindings, _| {
+                bindings
+                    .iter()
+                    .filter_map(|binding| self.storage.module_for_binding(*binding))
+                    .map(|slot| self.storage.make_module_id(slot))
+                    .collect::<Vec<_>>()
+            })
+            .into_iter()
+    }
+}
+
+impl<Meta, Arch: RelocationArch> core::ops::Deref for ModuleRef<'_, Meta, Arch> {
+    type Target = dyn Module<Arch>;
+
+    fn deref(&self) -> &Self::Target {
+        self.as_module()
     }
 }

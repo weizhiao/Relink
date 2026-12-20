@@ -83,24 +83,22 @@ Load a shared library, call a function, then release its modules. First
 from the repository root. You can also run `cargo run --example linker_load` directly.
 
 ```rust
-use elf_loader::{LinkContext, Linker, input::PathBuf, linker::SearchPathResolver};
+use elf_loader::{LinkContext, Linker, input::PathBuf};
 use std::ffi::c_int;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut context = LinkContext::for_process();
     let loaded = Linker::new()
-        .with_resolver(SearchPathResolver::new())
         .run()
         .load(&mut context, PathBuf::from("target/example-library/libexample.so"))?;
 
     // SAFETY: example.c defines int example_add(int, int).
     unsafe {
-        let add = context.module(loaded.root())?
-            .get::<unsafe extern "C" fn(c_int, c_int) -> c_int>("example_add")?
-            .ok_or("missing example_add")?;
+        let add = context.module(loaded.id())?
+            .require::<unsafe extern "C" fn(c_int, c_int) -> c_int>("example_add")?;
         assert_eq!(add(2, 3), 5);
     }
-    loaded.release(&mut context)?;
+    context.release(loaded)?;
     Ok(())
 }
 ```

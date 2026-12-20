@@ -1,4 +1,4 @@
-use elf_loader::{LinkContext, Linker, input::PathBuf, linker::SearchPathResolver};
+use elf_loader::{LinkContext, Linker, input::PathBuf};
 use std::ffi::c_int;
 
 const LIBRARY: &str = concat!(
@@ -10,16 +10,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::init();
     let mut context = LinkContext::for_process();
     let loaded = Linker::new()
-        .with_resolver(SearchPathResolver::new())
         .run()
         .load(&mut context, PathBuf::from(LIBRARY))?;
 
-    let module = context.module(loaded.root())?;
+    let module = context.module(loaded.id())?;
     // SAFETY: examples/library/example.c defines int example_add(int, int).
     let value = unsafe {
-        let add = module
-            .get::<unsafe extern "C" fn(c_int, c_int) -> c_int>("example_add")?
-            .ok_or("missing example_add")?;
+        let add = module.require::<unsafe extern "C" fn(c_int, c_int) -> c_int>("example_add")?;
         add(2, 3)
     };
     println!(
@@ -27,6 +24,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         module.search().name().escape_ascii(),
         loaded.modules().len()
     );
-    loaded.release(&mut context)?;
+    context.release(loaded)?;
     Ok(())
 }

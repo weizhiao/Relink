@@ -368,7 +368,7 @@ where
     }
 }
 
-impl<D, Arch, R, Tls> Relocatable<D> for RawDynamic<D, Arch, R, Tls>
+impl<D, Arch, R, Tls> Relocatable for RawDynamic<D, Arch, R, Tls>
 where
     D: Send + Sync + 'static,
     Arch: RelocationArch,

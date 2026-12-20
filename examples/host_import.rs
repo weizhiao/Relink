@@ -48,12 +48,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_resolver(resolver)
         .run()
         .load(&mut context, path)?;
-    let module = context.module(loaded.root())?;
+    let module = context.module(loaded.id())?;
     // SAFETY: zlibVersion has this C ABI and returns a static, NUL-terminated string.
     let version = unsafe {
-        let function = module
-            .get::<unsafe extern "C" fn() -> *const c_char>("zlibVersion")?
-            .ok_or("missing zlibVersion")?;
+        let function = module.require::<unsafe extern "C" fn() -> *const c_char>("zlibVersion")?;
         CStr::from_ptr(function())
     };
     println!(
@@ -61,7 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         module.search().name().escape_ascii(),
         version.to_string_lossy()
     );
-    loaded.release(&mut context)?;
+    context.release(loaded)?;
     context.release(libc)?;
     Ok(())
 }

@@ -120,7 +120,7 @@ fn run_worker(backend: &str, path: &Path) {
             .iter()
             .map(|loaded| unsafe {
                 context
-                    .module(loaded.root())
+                    .module(loaded.id())
                     .unwrap()
                     .symbol(c"tls_increment")
             })
@@ -128,7 +128,7 @@ fn run_worker(backend: &str, path: &Path) {
         bench(backend, &increments);
         // Every child thread has exited before the library is released.
         for loaded in loaded.into_iter().rev() {
-            loaded.release(&mut context).unwrap();
+            context.release(loaded).unwrap();
         }
     }
 }

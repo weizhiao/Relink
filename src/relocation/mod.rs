@@ -18,7 +18,6 @@ pub(crate) use symbol::{BindingEffect, SymDef, SymbolRegistry, SymbolResolver, S
 pub use traits::RelocationArch;
 pub(crate) use traits::{Relocatable, RelocateArgs};
 
-pub use crate::observer::RelocationEvent;
 pub use relocator::Relocator;
 pub use run::RelocatorRun;
-pub use traits::{BindingMode, HandleResult, LookupOrder};
+pub use traits::{BindingMode, LookupOrder};

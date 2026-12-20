@@ -5,29 +5,12 @@ use crate::{
     image::{GlobalScope, ModuleScope},
     lazy::{LazyBinder, LazyPlacement},
     memory::{ImageMemory, ImageMemoryExt, RegionAccess},
-    observer::{RelocationEvent, RelocationObserver},
+    observer::{HandleResult, RelocationEvent, RelocationObserver},
     relocation::SymbolRegistry,
     runtime::Domain,
     sync::Arc,
     tls::TlsResolver,
 };
-
-/// Result of a relocation hook.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HandleResult {
-    /// The handler did not process this relocation.
-    Unhandled,
-    /// The handler processed this relocation.
-    Handled,
-}
-
-impl HandleResult {
-    /// Returns whether the handler left the relocation for the next stage.
-    #[inline]
-    pub const fn is_unhandled(self) -> bool {
-        matches!(self, Self::Unhandled)
-    }
-}
 
 /// Defines ELF relocation numbers for a target architecture.
 /// The loader selects the native architecture by default; use
@@ -214,7 +197,7 @@ pub struct RelocateArgs<'a, Arch: RelocationArch, Binder: ?Sized> {
 
 /// A raw image that supports relocation for its associated architecture.
 /// Normally used through [`Relocator::run`], rather than called directly.
-pub trait Relocatable<D = ()>: Sized {
+pub trait Relocatable: Sized {
     /// The type of the relocated object.
     type Output;
 

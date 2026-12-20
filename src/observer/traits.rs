@@ -1,6 +1,5 @@
 use super::{
-    AfterLoadEvent, BeforeLoadEvent, DynamicRelocatedEvent, HandleResult, RelocationEvent,
-    SymbolBindingEvent,
+    AfterLoadEvent, BeforeLoadEvent, DynamicRelocatedEvent, RelocationEvent, SymbolBindingEvent,
 };
 #[cfg(feature = "object")]
 use super::{ObjectRelocatedEvent, SectionLayoutEvent};
@@ -8,6 +7,23 @@ use crate::{
     Result, arch::NativeArch, memory::RegionAccess, relocation::RelocationArch, tls::TlsResolver,
 };
 use alloc::boxed::Box;
+
+/// Result of a relocation hook.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandleResult {
+    /// The handler did not process this relocation.
+    Unhandled,
+    /// The handler processed this relocation.
+    Handled,
+}
+
+impl HandleResult {
+    /// Returns whether the handler left the relocation for the next stage.
+    #[inline]
+    pub const fn is_unhandled(self) -> bool {
+        matches!(self, Self::Unhandled)
+    }
+}
 
 /// Event hook for images as they are loaded.
 pub trait LoadObserver<D: Send + Sync + 'static = (), Arch: RelocationArch = NativeArch> {

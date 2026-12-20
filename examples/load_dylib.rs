@@ -15,9 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // SAFETY: examples/library/example.c defines int example_add(int, int).
     let value = unsafe {
-        let add = library
-            .get::<unsafe extern "C" fn(c_int, c_int) -> c_int>("example_add")?
-            .ok_or("missing example_add")?;
+        let add = library.require::<unsafe extern "C" fn(c_int, c_int) -> c_int>("example_add")?;
         add(2, 3)
     };
     println!("example_add(2, 3) = {value}");

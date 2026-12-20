@@ -8,7 +8,8 @@ use crate::{
     elf::{Elf32Layout, ElfMachine, ElfRela, ElfRelocationType},
     lazy::LazyPlacement,
     memory::{ImageMemory, ImageMemoryExt, RegionAccess},
-    relocation::{HandleResult, RelocationArch, RelocationEvent},
+    observer::{HandleResult, RelocationEvent},
+    relocation::RelocationArch,
     tls::TlsResolver,
 };
 

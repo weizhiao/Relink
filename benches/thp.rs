@@ -158,10 +158,10 @@ fn run_worker(workload: Workload, backend: &str, library_path: &FsPath) {
     bench(
         workload,
         backend,
-        context.module(loaded.root()).unwrap(),
+        context.module(loaded.id()).unwrap().as_module(),
         library_path,
     );
-    loaded.release(&mut context).unwrap();
+    context.release(loaded).unwrap();
 }
 
 fn bench(workload: Workload, backend: &str, library: &(impl Symbols + ?Sized), path: &FsPath) {

@@ -79,7 +79,7 @@ fn main() {
                     .unwrap()
             },
             |context, loaded| {
-                loaded.release(context).unwrap();
+                context.release(loaded).unwrap();
             },
         )
     };

@@ -16,7 +16,15 @@ use core::any::Any;
 /// A loaded or synthetic module that supplies symbols for relocation.
 ///
 /// Implementations retain their TLS runtime and expose their domain through
-/// [`Self::state`], which scopes use to check compatibility.
+/// [`Self::state`], which scopes use to check compatibility. Only the owner
+/// controls initialization and finalization. Keep the lease active while
+/// using symbols from a linker snapshot.
+///
+/// ```compile_fail,E0599
+/// fn premature_unload(scope: &elf_loader::image::ModuleScope) {
+///     scope[0].finalize().unwrap();
+/// }
+/// ```
 pub trait Module<Arch: RelocationArch = NativeArch>: Any + Send + Sync {
     /// Returns metadata used when this module initiates another load.
     /// Modules without a loaded path or dynamic search tags can return [`ModuleSearch::empty()`].
@@ -47,26 +55,6 @@ pub trait Module<Arch: RelocationArch = NativeArch>: Any + Send + Sync {
     /// Returns this module's identity, domain, and lifecycle state.
     /// All wrappers of the same module must return the same stable state address.
     fn state(&self) -> &ModuleState;
-
-    /// Initializes this module at most once across all handles.
-    ///
-    /// Implementations with constructors must run them through
-    /// [`ModuleState::initialize`]. Wrappers should delegate to the wrapped
-    /// module so that only the implementation running the constructors claims
-    /// initialization.
-    fn initialize(&self) -> Result<()> {
-        self.state().initialize(|| Ok(()))
-    }
-
-    /// Finalizes this module at most once across all handles after initialization
-    /// succeeds or fails.
-    ///
-    /// Implementations with destructors must run them through
-    /// [`ModuleState::finalize`]. The owner can then call this method from
-    /// `Drop` even if a caller has already finalized the module.
-    fn finalize(&self) -> Result<()> {
-        self.state().finalize(|| Ok(()))
-    }
 }
 
 impl<Arch> dyn Module<Arch>
@@ -101,6 +89,23 @@ where
     pub unsafe fn get<T>(&self, name: impl AsRef<[u8]>) -> Result<Option<Symbol<'_, T>>> {
         let addr = lookup_symbol(self, &mut SymbolLookup::new(name.as_ref()))?;
         Ok(addr.map(|addr| unsafe { Symbol::from_raw(addr.as_mut_ptr()) }))
+    }
+
+    /// Resolves a required symbol, returning an error containing its name if absent.
+    ///
+    /// # Safety
+    /// `T` must match the symbol's type and calling convention. Use TLS addresses
+    /// only on the resolving thread while the module is alive.
+    #[inline]
+    pub unsafe fn require<T>(&self, name: impl AsRef<[u8]>) -> Result<Symbol<'_, T>> {
+        let name = name.as_ref();
+        unsafe { self.get(name) }?.ok_or_else(|| {
+            crate::custom_error(alloc::format!(
+                "symbol '{}' not found in '{}'",
+                name.escape_ascii(),
+                self.search().name().escape_ascii()
+            ))
+        })
     }
 
     /// Tries to resolve a versioned typed symbol while this module remains borrowed.
@@ -160,15 +165,5 @@ where
     #[inline]
     fn state(&self) -> &ModuleState {
         (**self).state()
-    }
-
-    #[inline]
-    fn initialize(&self) -> Result<()> {
-        (**self).initialize()
-    }
-
-    #[inline]
-    fn finalize(&self) -> Result<()> {
-        (**self).finalize()
     }
 }

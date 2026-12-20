@@ -5,11 +5,9 @@ use crate::{
     hint::unlikely,
     image::{ElfCore, Module, ModuleInstanceId, ModuleState},
     memory::{ImageMemory, RegionAccess, VmAddr},
-    observer::{RelocationObserver, SymbolBindingEvent},
+    observer::{HandleResult, RelocationEvent, RelocationObserver, SymbolBindingEvent},
     relocate_context_error,
-    relocation::{
-        BindingEffect, HandleResult, RelocationArch, RelocationEvent, SymDef, SymbolResolver,
-    },
+    relocation::{BindingEffect, RelocationArch, SymDef, SymbolResolver},
     segment::ElfSegments,
     tls::{TLS_GET_ADDR_SYMBOL, TlsDescBinding, TlsRelocOutcome, TlsResolver},
 };

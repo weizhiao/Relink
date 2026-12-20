@@ -11,7 +11,7 @@ pub trait Symbols {
 
 impl Symbols for dyn ElfModule {
     unsafe fn symbol<T: Copy>(&self, name: &CStr) -> T {
-        *unsafe { self.get::<T>(name.to_bytes()) }.unwrap().unwrap()
+        *unsafe { self.require::<T>(name.to_bytes()) }.unwrap()
     }
 }
 

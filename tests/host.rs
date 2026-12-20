@@ -53,7 +53,7 @@ fn startup_modules() -> elf_loader::Result<()> {
     {
         type ClockGetTime =
             unsafe extern "C" fn(libc::clockid_t, *mut libc::timespec) -> libc::c_int;
-        let clock = unsafe { vdso.get::<ClockGetTime>("__vdso_clock_gettime") }?.unwrap();
+        let clock = unsafe { vdso.require::<ClockGetTime>("__vdso_clock_gettime") }?;
         let mut ts = core::mem::MaybeUninit::uninit();
         assert_eq!(unsafe { clock(libc::CLOCK_MONOTONIC, ts.as_mut_ptr()) }, 0);
     }
@@ -81,8 +81,8 @@ fn android_library() -> elf_loader::Result<()> {
         module.source_id()
     );
 
-    let increment = unsafe { module.get::<extern "C" fn() -> i32>("increment") }?.unwrap();
-    let counter = || unsafe { *module.get::<*mut i32>("counter").unwrap().unwrap() };
+    let increment = unsafe { module.require::<extern "C" fn() -> i32>("increment") }?;
+    let counter = || unsafe { *module.require::<*mut i32>("counter").unwrap() };
     let id = module.tls().unwrap().mod_id();
     assert_eq!(unsafe { *counter() }, 7);
     assert_eq!(increment(), 8);
@@ -98,14 +98,13 @@ fn android_library() -> elf_loader::Result<()> {
             .unwrap();
     });
     assert_eq!(unsafe { *counter() }, 8);
-    assert_eq!(unsafe { **apk.get::<*mut i32>("counter")?.unwrap() }, 7);
+    assert_eq!(unsafe { **apk.require::<*mut i32>("counter")? }, 7);
 
     let duplicate = unsafe {
         let force = module
-            .get::<unsafe extern "C" fn(*const libc::c_char) -> *mut libc::c_void>(
+            .require::<unsafe extern "C" fn(*const libc::c_char) -> *mut libc::c_void>(
                 "open_another_copy",
-            )?
-            .unwrap();
+            )?;
         force(CString::new(path.as_os_str().as_bytes()).unwrap().as_ptr())
     };
     assert!(!duplicate.is_null());

@@ -32,10 +32,6 @@ fn main() {
         .relocate()
         .unwrap();
     // Call function a in liba.so
-    let f = unsafe {
-        liba.get::<extern "sysv64" fn() -> i32>("a")
-            .expect("symbol lookup failed")
-            .unwrap()
-    };
+    let f = unsafe { liba.require::<extern "sysv64" fn() -> i32>("a").unwrap() };
     println!("{}", f());
 }

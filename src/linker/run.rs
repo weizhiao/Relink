@@ -1,16 +1,16 @@
 use super::{
     context::LinkContext,
-    driver::{Linker, LoadResult},
+    driver::Linker,
     resolve::ResolveContext,
-    resolver::KeyResolver,
+    resolver::{KeyResolver, ResolvedKey},
     session::{CommitResult, PendingDynamic, PublishSession, ResolveSession, StagedModule},
-    storage::{ContextId, LeaseError, ModuleId, ModuleKey, ModuleLease, ModuleSlot},
+    storage::{ContextId, EntryModule, LeaseError, LoadResult, ModuleId, ModuleKey, ModuleSlot},
 };
 use crate::{
     ByteRepr, Error, LinkContextError, LinkerError, Loader, Result,
     arch::NativeArch,
     elf::ElfRelType,
-    image::{GlobalScope, ModuleHandle, ModuleScope, RawDynamic},
+    image::{CoreRuntimeModule, GlobalScope, ModuleScope, RawDynamic},
     lazy::LazyBinder,
     memory::RegionAccess,
     observer::{LoadObserver, RelocationObserver},
@@ -22,8 +22,8 @@ use crate::{
 use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
 
-enum RootInput<T, Raw> {
-    Resolve(T),
+enum RootInput<'cfg, Arch: RelocationArch, Raw> {
+    Resolved(ResolvedKey<'cfg, Arch>),
     Mapped(Raw),
 }
 
@@ -43,6 +43,38 @@ impl<'run, Arch, L, R, RelocBinder, Obs> LinkerRun<'run, Arch, L, R, RelocBinder
 where
     Arch: RelocationArch,
 {
+    /// Looks up an existing module without acquiring it or registering aliases.
+    ///
+    /// If no key matches, the resolver may open the input to identify its source.
+    pub fn resolve_committed<Meta, Tls: TlsResolver<Arch>>(
+        &self,
+        context: &LinkContext<Meta, Arch, Tls>,
+        root: R::Root,
+    ) -> Result<Option<ModuleId>>
+    where
+        R: KeyResolver<Arch>,
+    {
+        let caller = self
+            .caller
+            .map(|id| context.committed.module_slot(id))
+            .transpose()?;
+        let resolver = &self.linker.resolver;
+        if let Some(id) = context.module_id(resolver.root_key(&root)) {
+            return Ok(Some(id));
+        }
+        let resolved = context.committed.resolve_root(
+            root,
+            caller,
+            context.search_paths.tokens(),
+            resolver,
+        )?;
+        let (kind, _, _) = resolved.into_parts();
+        Ok(context
+            .committed
+            .module_for_source(kind.source_id())
+            .map(|slot| context.committed.make_module_id(slot)))
+    }
+
     /// Sets the observer used by this linker run.
     #[inline]
     pub fn with_observer<NewObs>(
@@ -116,37 +148,6 @@ where
         }
     }
 
-    /// Resolves `root` and returns its committed identity without loading it.
-    pub fn resolve_committed<Meta, Tls: TlsResolver<Arch>>(
-        &mut self,
-        context: &mut LinkContext<Meta, Arch, Tls>,
-        root: Resolver::Root,
-    ) -> Result<Option<ModuleId>> {
-        let caller = self
-            .caller
-            .map(|id| context.committed.module_slot(id))
-            .transpose()?;
-        let key = self.linker.resolver.root_key(&root);
-        if let Some(id) = context.module_id(key) {
-            return Ok(Some(id));
-        }
-
-        let key = ModuleKey::from(key);
-        let slot = {
-            let mut session: ResolveSession<D, Arch, M::Region, Tls> =
-                ResolveSession::new(context.committed.reservation_returns());
-            let tokens = context.search_paths.tokens().clone();
-            let resolve_context = ResolveContext::new(&mut context.committed, &mut session, tokens);
-            resolve_context.resolve_committed_root(root, caller, &self.linker.resolver)?
-        };
-        let Some(slot) = slot else {
-            return Ok(None);
-        };
-        let id = context.committed.make_module_id(slot);
-        context.add_alias(id, key)?;
-        Ok(Some(id))
-    }
-
     /// Resolves and maps one module group without executing target code.
     pub fn prepare_load<Meta, Tls: TlsResolver<Arch>>(
         &mut self,
@@ -161,12 +162,14 @@ where
         if let Some(prepared) = PreparedLoad::visible(context, key) {
             return Ok(prepared);
         }
-        self.prepare_graph(
-            context,
+        let key = ModuleKey::from(key);
+        let resolved = context.committed.resolve_root(
+            root,
             caller,
-            ModuleKey::from(key),
-            RootInput::Resolve(root),
-        )
+            context.search_paths.tokens(),
+            &self.linker.resolver,
+        )?;
+        self.prepare_graph(context, caller, key, RootInput::Resolved(resolved))
     }
 
     /// Loads, commits, and initializes a pre-mapped root dynamic image.
@@ -209,7 +212,7 @@ where
         context: &mut LinkContext<Meta, Arch, Tls>,
         caller: Option<ModuleSlot>,
         key: ModuleKey,
-        input: RootInput<Resolver::Root, RawDynamic<D, Arch, M::Region, Tls>>,
+        input: RootInput<'_, Arch, RawDynamic<D, Arch, M::Region, Tls>>,
     ) -> Result<PreparedLoad<D, Arch, M::Region, Tls>> {
         let linker = self.linker;
         let mut session = ResolveSession::new(context.committed.reservation_returns());
@@ -221,8 +224,8 @@ where
             .with_observer(&mut self.observer);
         let mut resolve_context = ResolveContext::new(&mut context.committed, &mut session, tokens);
         let root = match input {
-            RootInput::Resolve(root) => {
-                resolve_context.resolve_root(root, key, caller, &mut loader, &linker.resolver)?
+            RootInput::Resolved(resolved) => {
+                resolve_context.stage(key, resolved, caller, &mut loader)?
             }
             RootInput::Mapped(raw) => resolve_context.stage_mapped(key, raw, caller),
         };
@@ -281,8 +284,7 @@ where
                     id,
                     StagedModule {
                         entry_key,
-                        module,
-                        managed: true,
+                        module: EntryModule::Managed(module),
                         direct_deps,
                         lazy,
                     },
@@ -386,8 +388,7 @@ impl<Arch: RelocationArch> RelocatedLoad<Arch> {
         let root_id = context.committed.make_module_id(self.root);
         let lease = context.acquire(root_id)?;
         Ok(PublishedLoad {
-            lease,
-            modules,
+            lease: LoadResult::from_load(lease, modules),
             pins,
             initializers,
         })
@@ -397,10 +398,9 @@ impl<Arch: RelocationArch> RelocatedLoad<Arch> {
 /// A published module group whose initializers have not completed yet.
 #[must_use = "a published load must be initialized or rolled back"]
 pub struct PublishedLoad<Arch: RelocationArch = NativeArch> {
-    lease: ModuleLease,
-    modules: Box<[ModuleId]>,
+    lease: LoadResult,
     pins: Box<[ModuleSlot]>,
-    initializers: Box<[ModuleHandle<Arch>]>,
+    initializers: Box<[Arc<dyn CoreRuntimeModule<Arch>>]>,
 }
 
 impl<Arch> fmt::Debug for PublishedLoad<Arch>
@@ -410,7 +410,7 @@ where
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PublishedLoad")
             .field("root_id", &self.lease.id())
-            .field("modules", &self.modules)
+            .field("modules", &self.modules())
             .field("pending_initializers", &self.initializers.len())
             .finish()
     }
@@ -419,14 +419,14 @@ where
 impl<Arch: RelocationArch> PublishedLoad<Arch> {
     /// Returns the published root module id.
     #[inline]
-    pub const fn root(&self) -> ModuleId {
+    pub const fn id(&self) -> ModuleId {
         self.lease.id()
     }
 
     /// Returns module ids published by this load operation in load order.
     #[inline]
     pub fn modules(&self) -> &[ModuleId] {
-        &self.modules
+        self.lease.modules()
     }
 
     /// Executes module initializers in dependency order.
@@ -441,7 +441,7 @@ impl<Arch: RelocationArch> PublishedLoad<Arch> {
                 load: self,
             });
         }
-        Ok(LoadResult::new(self.lease, self.modules))
+        Ok(self.lease)
     }
 
     /// Releases this publication and finalizes modules that become unreachable.
@@ -477,7 +477,7 @@ impl<Arch: RelocationArch> fmt::Debug for FailedLoad<Arch> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FailedLoad")
             .field("error", &self.error)
-            .field("root_id", &self.load.lease.id())
+            .field("root_id", &self.load.id())
             .finish()
     }
 }

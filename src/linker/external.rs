@@ -15,8 +15,17 @@ use core::ops::Deref;
 /// through [`ModuleSpec`](super::ModuleSpec) or [`ResolvedKey::module`](super::ResolvedKey::module).
 /// Host and synthetic modules convert directly. Use [`Self::try_from`] for
 /// an independently relocated, initialized [`LoadedCore`] without lazy binding.
-/// If initialization was deferred, call [`Module::initialize`] before conversion.
+/// If initialization was deferred, call [`LoadedCore::initialize`] before conversion.
 /// Keep the module initialized until all users, including finalizers, finish.
+/// To finalize it explicitly, retain the original [`LoadedCore`] and register
+/// a clone. Shared handles expose only the module's lookup interface.
+///
+/// ```compile_fail,E0277
+/// use elf_loader::{image::LoadedCore, linker::ExternalModule};
+/// fn recover_owner(module: &ExternalModule) {
+///     let _ = module.downcast_ref::<LoadedCore>();
+/// }
+/// ```
 ///
 /// ```
 /// use elf_loader::{LinkContext, image::SyntheticModule, linker::{ExternalModule, ModuleSpec}};
@@ -27,7 +36,7 @@ use core::ops::Deref;
 /// let host = ExternalModule::from(SyntheticModule::new(a.domain(), "host", []));
 /// let first = a.insert(ModuleSpec::new("host", host.clone()))?;
 /// let second = b.insert(ModuleSpec::new("host", host))?;
-/// assert!(a.module(first.id())?.ptr_eq(b.module(second.id())?));
+/// assert!(a.module(first.id())?.ptr_eq(b.module(second.id())?.as_module()));
 /// a.release(first)?;
 /// b.release(second)?;
 /// # Ok(())

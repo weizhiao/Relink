@@ -3,7 +3,6 @@
 mod event;
 mod traits;
 
-pub use crate::relocation::HandleResult;
 pub use event::{
     AfterLoadEvent, BeforeLoadEvent, DynamicRelocatedEvent, LifecycleEvent, LifecycleHandlers,
     LoadHeaders, RelocationEvent, SymbolBindingEvent,
@@ -12,4 +11,4 @@ pub use event::{
 pub use event::{
     ObjectRelocatedEvent, SectionGroup, SectionGroups, SectionLayoutEvent, SectionLifetime,
 };
-pub use traits::{LoadObserver, RelocationObserver};
+pub use traits::{HandleResult, LoadObserver, RelocationObserver};
