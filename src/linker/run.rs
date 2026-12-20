@@ -4,7 +4,7 @@ use super::{
     resolve::ResolveContext,
     resolver::{KeyResolver, ResolvedKey},
     session::{CommitResult, PendingDynamic, PublishSession, ResolveSession, StagedModule},
-    storage::{ContextId, EntryModule, LeaseError, LoadResult, ModuleId, ModuleKey, ModuleSlot},
+    storage::{ContextId, EntryModule, LeaseError, ModuleId, ModuleKey, ModuleLease, ModuleSlot},
 };
 use crate::{
     ByteRepr, Error, LinkContextError, LinkerError, Loader, Result,
@@ -388,17 +388,31 @@ impl<Arch: RelocationArch> RelocatedLoad<Arch> {
         let root_id = context.committed.make_module_id(self.root);
         let lease = context.acquire(root_id)?;
         Ok(PublishedLoad {
-            lease: LoadResult::from_load(lease, modules),
+            lease,
+            modules,
             pins,
             initializers,
         })
     }
 }
 
+/// The root lease and the modules newly published by one successful load.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use = "release or pin the root lease"]
+pub struct LoadResult {
+    /// One acquisition of the root, even when the root was already loaded.
+    /// Pass this to [`LinkContext::release`] or [`LinkContext::pin`].
+    pub lease: ModuleLease,
+    /// Newly published module IDs in load order. Empty when reusing a root.
+    /// Use [`LinkContext::load_group`] for the full dependency group.
+    pub modules: Box<[ModuleId]>,
+}
+
 /// A published module group whose initializers have not completed yet.
 #[must_use = "a published load must be initialized or rolled back"]
 pub struct PublishedLoad<Arch: RelocationArch = NativeArch> {
-    lease: LoadResult,
+    lease: ModuleLease,
+    modules: Box<[ModuleId]>,
     pins: Box<[ModuleSlot]>,
     initializers: Box<[Arc<dyn CoreRuntimeModule<Arch>>]>,
 }
@@ -426,7 +440,7 @@ impl<Arch: RelocationArch> PublishedLoad<Arch> {
     /// Returns module ids published by this load operation in load order.
     #[inline]
     pub fn modules(&self) -> &[ModuleId] {
-        self.lease.modules()
+        &self.modules
     }
 
     /// Executes module initializers in dependency order.
@@ -441,7 +455,10 @@ impl<Arch: RelocationArch> PublishedLoad<Arch> {
                 load: self,
             });
         }
-        Ok(self.lease)
+        Ok(LoadResult {
+            lease: self.lease,
+            modules: self.modules,
+        })
     }
 
     /// Releases this publication and finalizes modules that become unreachable.

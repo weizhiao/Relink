@@ -1,8 +1,6 @@
-use super::{
-    AfterLoadEvent, BeforeLoadEvent, DynamicRelocatedEvent, RelocationEvent, SymbolBindingEvent,
-};
 #[cfg(feature = "object")]
-use super::{ObjectRelocatedEvent, SectionLayoutEvent};
+use super::SectionLayoutEvent;
+use super::{AfterLoadEvent, BeforeLoadEvent, RelocatedEvent, RelocationEvent, SymbolBindingEvent};
 use crate::{
     Result, arch::NativeArch, memory::RegionAccess, relocation::RelocationArch, tls::TlsResolver,
 };
@@ -86,24 +84,13 @@ pub trait RelocationObserver<Arch: RelocationArch = NativeArch> {
         Ok(())
     }
 
-    /// Called after relocatable-object relocation and before memory protection and initialization.
-    #[cfg(feature = "object")]
-    #[inline]
-    fn on_object_relocated<D: Send + Sync + 'static, R: RegionAccess, Tls: TlsResolver<Arch>>(
-        &mut self,
-        _event: &mut ObjectRelocatedEvent<'_, D, Arch, R, Tls>,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    /// Called after a dynamic image has been relocated and before initialization.
+    /// Called once per dynamic image or object after relocation and before initialization.
     ///
-    /// Implementations may adjust lifecycle tables or install retained
-    /// initialization and finalization hooks before they are stored.
+    /// Observers may adjust lifecycle tables, install hooks, or override object exports.
     #[inline]
-    fn on_dynamic_relocated<D: Send + Sync + 'static, R: RegionAccess, Tls: TlsResolver<Arch>>(
+    fn on_relocated<D: Send + Sync + 'static, R: RegionAccess, Tls: TlsResolver<Arch>>(
         &mut self,
-        _event: &mut DynamicRelocatedEvent<'_, D, Arch, R, Tls>,
+        _event: RelocatedEvent<'_, D, Arch, R, Tls>,
     ) -> Result<()> {
         Ok(())
     }
@@ -174,21 +161,12 @@ macro_rules! impl_observer_forwarding {
                     (**self).on_symbol_binding(event)
                 }
 
-                #[cfg(feature = "object")]
                 #[inline]
-                fn on_object_relocated<D: Send + Sync + 'static, R: RegionAccess, Tls: TlsResolver<Arch>>(
+                fn on_relocated<D: Send + Sync + 'static, R: RegionAccess, Tls: TlsResolver<Arch>>(
                     &mut self,
-                    event: &mut ObjectRelocatedEvent<'_, D, Arch, R, Tls>,
+                    event: RelocatedEvent<'_, D, Arch, R, Tls>,
                 ) -> Result<()> {
-                    (**self).on_object_relocated(event)
-                }
-
-                #[inline]
-                fn on_dynamic_relocated<D: Send + Sync + 'static, R: RegionAccess, Tls: TlsResolver<Arch>>(
-                    &mut self,
-                    event: &mut DynamicRelocatedEvent<'_, D, Arch, R, Tls>,
-                ) -> Result<()> {
-                    (**self).on_dynamic_relocated(event)
+                    (**self).on_relocated(event)
                 }
             }
         )+

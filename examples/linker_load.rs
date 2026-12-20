@@ -13,7 +13,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .run()
         .load(&mut context, PathBuf::from(LIBRARY))?;
 
-    let module = context.module(loaded.id())?;
+    let module = context.module(loaded.lease.id())?;
     // SAFETY: examples/library/example.c defines int example_add(int, int).
     let value = unsafe {
         let add = module.require::<unsafe extern "C" fn(c_int, c_int) -> c_int>("example_add")?;
@@ -22,8 +22,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!(
         "loaded {} with {} new modules; example_add(2, 3) = {value}",
         module.search().name().escape_ascii(),
-        loaded.modules().len()
+        loaded.modules.len()
     );
-    context.release(loaded)?;
+    context.release(loaded.lease)?;
     Ok(())
 }

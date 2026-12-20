@@ -35,18 +35,16 @@ impl<'a, L: ElfLayout> ObjectSymbolTable<'a, L> {
         sections: &ObjectSections<L>,
         memory: &'a impl ImageMemory,
     ) -> Result<(NonNull<[ElfSymbol<L>]>, ElfStringTable<'a>)> {
-        let header = sections.section(id);
-        let strings = ElfSectionId::new(header.sh_link() as usize);
-        if !sections.section_is_mapped(id)
-            || !sections.section_is_mapped(strings)
-            || sections.section(strings).section_type() != ElfSectionType::STRTAB
-        {
-            return Err(ParseShdrError::malformed(
-                "object symbol table requires a mapped string table",
-            )
-            .into());
-        }
-        let strtab = ElfStringTable::new(section_entries(memory, sections.section(strings))?);
+        let header = sections
+            .mapped_section(id)
+            .ok_or_else(|| ParseShdrError::malformed("object symbol table is not mapped"))?;
+        let strings = sections
+            .mapped_section(ElfSectionId::new(header.sh_link() as usize))
+            .filter(|section| section.section_type() == ElfSectionType::STRTAB)
+            .ok_or_else(|| {
+                ParseShdrError::malformed("object symbol table requires a mapped string table")
+            })?;
+        let strtab = ElfStringTable::new(section_entries(memory, strings)?);
         Ok((section_ptr(memory, header)?, strtab))
     }
 

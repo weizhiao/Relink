@@ -3,7 +3,7 @@ use elf_loader::{
     arch::NativeArch,
     memory::RegionAccess,
     observer::{
-        BeforeLoadEvent, DynamicRelocatedEvent, LoadHeaders, LoadObserver, RelocationObserver,
+        BeforeLoadEvent, LoadHeaders, LoadObserver, RelocatedEvent, RelocationObserver,
         SymbolBindingEvent,
     },
     relocation::RelocationArch,
@@ -63,13 +63,9 @@ impl RelocationObserver for Observer {
         Ok(())
     }
 
-    fn on_dynamic_relocated<
-        D: Send + Sync + 'static,
-        R: RegionAccess,
-        Tls: TlsResolver<NativeArch>,
-    >(
+    fn on_relocated<D: Send + Sync + 'static, R: RegionAccess, Tls: TlsResolver<NativeArch>>(
         &mut self,
-        event: &mut DynamicRelocatedEvent<'_, D, NativeArch, R, Tls>,
+        mut event: RelocatedEvent<'_, D, NativeArch, R, Tls>,
     ) -> Result<()> {
         event.lifecycle_mut().set_init_hook(|event| {
             println!(
@@ -93,19 +89,20 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
     env_logger::init();
     let mut context = LinkContext::for_process();
-    let loaded = Linker::new()
+    let lease = Linker::new()
         .map_loader(|loader| loader.with_data::<UserData>())
         .run()
         .with_observer(Observer::default())
-        .load(&mut context, PathBuf::from(LIBRARY))?;
+        .load(&mut context, PathBuf::from(LIBRARY))?
+        .lease;
 
-    let module = context.module(loaded.id())?;
+    let module = context.module(lease.id())?;
     // SAFETY: examples/library/example.c defines int example_value(void).
     let value = unsafe {
         let function = module.require::<unsafe extern "C" fn() -> c_int>("example_value")?;
         function()
     };
     println!("after initialization: example_value() = {value}");
-    context.release(loaded)?;
+    context.release(lease)?;
     Ok(())
 }

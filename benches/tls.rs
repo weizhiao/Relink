@@ -107,28 +107,24 @@ fn run_worker(backend: &str, path: &Path) {
         let hosts = libraries::HostLibraries::new(&cache);
         let mut context = hosts.context();
         let linker = Linker::new().with_resolver(cache.resolver());
-        let loaded: Vec<_> = paths
+        let leases: Vec<_> = paths
             .iter()
             .map(|path| {
                 linker
                     .run()
                     .load(&mut context, ElfPathBuf::from(path.to_str().unwrap()))
                     .expect("Relink could not load the TLS fixture")
+                    .lease
             })
             .collect();
-        let increments: Vec<_> = loaded
+        let increments: Vec<_> = leases
             .iter()
-            .map(|loaded| unsafe {
-                context
-                    .module(loaded.id())
-                    .unwrap()
-                    .symbol(c"tls_increment")
-            })
+            .map(|lease| unsafe { context.module(lease.id()).unwrap().symbol(c"tls_increment") })
             .collect();
         bench(backend, &increments);
         // Every child thread has exited before the library is released.
-        for loaded in loaded.into_iter().rev() {
-            context.release(loaded).unwrap();
+        for lease in leases.into_iter().rev() {
+            context.release(lease).unwrap();
         }
     }
 }

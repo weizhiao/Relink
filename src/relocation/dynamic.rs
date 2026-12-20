@@ -9,7 +9,7 @@ use crate::{
     lazy::{LazyBinder, LazyRuntime, install_plt, relocate_jump_slot},
     logging,
     memory::{ImageMemory, ImageMemoryExt, MappedView, RegionAccess, VmOffset},
-    observer::{DynamicRelocatedEvent, RelocationObserver},
+    observer::{RelocatedEvent, RelocatedImage, RelocationObserver},
     relocation::{
         BindingDeps, BindingMode, RelocHelper, RelocateArgs, RelocationArch, SymbolResolver,
     },
@@ -121,8 +121,6 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         let bindings = helper.into_bindings();
         drop(resolver);
 
-        let lifecycle = self.resolve_lifecycle()?;
-
         if !scope.is_empty() {
             logging::debug!(
                 "[{}] Lookup scope: {:?}",
@@ -131,9 +129,13 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
             );
         }
 
-        let mut dynamic_event = DynamicRelocatedEvent::new(&self, self.dynamic_addr(), lifecycle);
-        observer.on_dynamic_relocated(&mut dynamic_event)?;
-        self.set_lifecycle(dynamic_event.into_lifecycle());
+        let mut lifecycle = self.resolve_lifecycle()?;
+        observer.on_relocated(RelocatedEvent::new(
+            &self,
+            &mut lifecycle,
+            RelocatedImage::Dynamic(&self),
+        ))?;
+        self.set_lifecycle(lifecycle);
         self.publish_tls()?;
 
         logging::debug!(

@@ -82,7 +82,7 @@ fn bench_libraries(c: &mut Criterion) {
                                 .unwrap()
                         },
                         |context, loaded| {
-                            context.release(loaded).unwrap();
+                            context.release(loaded.lease).unwrap();
                         },
                     )
                     .phases()[index]
@@ -170,12 +170,13 @@ fn bench_symbol_lookup(
     hosts: &HostLibraries,
 ) {
     let mut context = hosts.context();
-    let loaded = Linker::new()
+    let lease = Linker::new()
         .with_resolver(cache.resolver())
         .run()
         .load(&mut context, PathBuf::from(path.to_str().unwrap()))
-        .unwrap();
-    let module = context.module(loaded.id()).unwrap().as_module();
+        .unwrap()
+        .lease;
+    let module = context.module(lease.id()).unwrap().as_module();
     let native = unsafe { Library::open(Some(path), RTLD_NOW | RTLD_LOCAL) }.unwrap();
     let hits = lookup_hit_names(module);
     let misses: Vec<_> = (0..hits.len())
@@ -218,7 +219,7 @@ fn bench_symbol_lookup(
         });
     }
     drop(native);
-    context.release(loaded).unwrap();
+    context.release(lease).unwrap();
 }
 
 criterion_group!(benches, bench_libraries);

@@ -24,6 +24,6 @@ pub use resolver::{
     CandidateRequest, KeyResolver, LdCache, ResolveInput, ResolveRequest, ResolvedDependency,
     ResolvedKey, SearchConfig, SearchPathResolver,
 };
-pub use run::{FailedLoad, LinkerRun, PreparedLoad, PublishedLoad, RelocatedLoad};
-pub use storage::{ContextId, LeaseError, LoadResult, ModuleId, ModuleKey, ModuleLease};
+pub use run::{FailedLoad, LinkerRun, LoadResult, PreparedLoad, PublishedLoad, RelocatedLoad};
+pub use storage::{ContextId, LeaseError, ModuleId, ModuleKey, ModuleLease};
 pub use unload::PendingUnload;

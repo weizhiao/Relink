@@ -2,7 +2,11 @@
 
 mod fixtures;
 
-use elf_loader::{LinkContext, Linker, Result, linker::SearchPathResolver, memory::VmAddr};
+use elf_loader::{
+    LinkContext, Linker, Result,
+    linker::{LoadResult, SearchPathResolver},
+    memory::VmAddr,
+};
 use fixtures::compile;
 
 #[test]
@@ -22,8 +26,13 @@ fn load_plugin() -> Result<()> {
     let linker = Linker::new().with_resolver(search);
     let mut context = LinkContext::for_process();
     let mut target = LinkContext::for_process();
-    let independent = linker.run().load(&mut target, plugin.clone())?;
+    let LoadResult {
+        lease: independent,
+        modules,
+    } = linker.run().load(&mut target, plugin.clone())?;
     let plugin = linker.run().load(&mut context, plugin)?;
+    assert_eq!(plugin.modules.len(), 2);
+    let plugin = plugin.lease;
     let module = context.module(plugin.id())?;
     let score = unsafe { module.require::<extern "C" fn() -> i32>("score") }?;
     let addr = VmAddr::from_ptr(score.into_raw());
@@ -33,10 +42,9 @@ fn load_plugin() -> Result<()> {
     assert!(!module.ptr_eq(target.module(independent.id())?.as_module()));
 
     // Holding the dependency open lets us inspect it after unloading the plugin.
-    let points = linker.run().load(&mut context, points)?;
+    let points = linker.run().load(&mut context, points)?.lease;
     assert_eq!(context.module(points.id())?.loader(), Some(caller.owner));
     let plugin = target.release(plugin).unwrap_err().acquisition;
-    assert_eq!(plugin.modules().len(), 2);
     let snapshot = context.load_group(plugin.id())?;
     let symbol = unsafe {
         context
@@ -67,8 +75,7 @@ fn load_plugin() -> Result<()> {
     let module = target.module(independent.id())?;
     let score = unsafe { module.require::<extern "C" fn() -> i32>("score") }?;
     assert_eq!(score(), 42);
-    let independent = context.pin(independent).unwrap_err().acquisition;
-    let (lease, modules) = independent.into_parts();
+    let lease = context.pin(independent).unwrap_err().acquisition;
     assert!(modules.contains(&dependency));
     let snapshot = target.load_group(lease.id())?;
     let points = target.acquire(dependency)?;
@@ -119,12 +126,12 @@ fn cyclic_dependencies() -> Result<()> {
         .with_resolver(search)
         .run()
         .load(&mut context, path)?;
-    let root = load.id();
+    let root = load.lease.id();
     let dep = context.module_id("libcycle_b.so").unwrap();
-    assert_eq!(load.modules(), &[dep, root]);
+    assert_eq!(*load.modules, [dep, root]);
     assert!(context.module(root)?.direct_deps().eq([dep]));
     assert!(context.module(dep)?.direct_deps().eq([root]));
-    context.release(load)?;
+    context.release(load.lease)?;
     assert!(context.is_empty());
     Ok(())
 }
@@ -150,7 +157,7 @@ fn external_image_sharing() -> Result<()> {
     let linked = Linker::new()
         .run()
         .load_mapped(&mut a, "points".into(), raw)?;
-    assert_eq!(a.module_id_for(&*handle), Some(linked.id()));
+    assert_eq!(a.module_id_for(&*handle), Some(linked.lease.id()));
     assert!(handle.state().is_initialized());
     drop(a);
     assert!(!handle.state().is_initialized());
@@ -391,18 +398,18 @@ fn native_constructor_args() -> Result<()> {
     let executor = unsafe { NativeCodeExecutor::with_init_args(args) };
     let mut finalized = 0;
     let mut context = LinkContext::<()>::new(Domain::new(AddressSpaceId::PROCESS, executor));
-    let loaded = Linker::new().run().load(&mut context, path)?;
-    let module = context.module(loaded.id())?;
+    let lease = Linker::new().run().load(&mut context, path)?.lease;
+    let module = context.module(lease.id())?;
     assert!(module.state().is_initialized());
     let observe = unsafe { module.require::<unsafe extern "C" fn(*mut i32) -> i32>("observe") }?;
     assert_eq!(unsafe { observe(&mut finalized) }, 3);
     // An outstanding snapshot keeps the allocation alive, but not the finalizer.
-    let snapshot = context.load_group(loaded.id())?;
+    let snapshot = context.load_group(lease.id())?;
     // SAFETY: the context outlives the only batch and no other unload can run.
     let context = std::sync::Mutex::new(context);
     let pending = {
         let mut guard = context.lock().unwrap();
-        unsafe { guard.release_deferred(loaded)? }
+        unsafe { guard.release_deferred(lease)? }
     };
     assert!(context.try_lock().unwrap().is_empty());
     assert_eq!(finalized, 0);

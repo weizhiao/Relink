@@ -106,7 +106,7 @@ mod host {
             host,
             fallback: SearchPathResolver::new(),
         });
-        let plugin = linker.run().load(&mut context, path)?;
+        let plugin = linker.run().load(&mut context, path)?.lease;
         assert!(context.module_id(b"").is_none());
         let points = context.module_id("libpoints.so.1").unwrap();
         assert_eq!(context.module_id("libpoints.so"), Some(points));
@@ -271,26 +271,26 @@ fn borrowed_resolver_and_non_clone_binder() -> Result<()> {
         .with_resolver(Embedded(image.bytes))
         .map_relocator(|r| r.with_lazy_binder(NoPlt));
     let mut context = LinkContext::for_process();
-    let load = linker.run().load(&mut context, "embedded.so")?;
+    let lease = linker.run().load(&mut context, "embedded.so")?.lease;
     assert_eq!(
         linker.run().resolve_committed(&context, "alias.so")?,
-        Some(load.id())
+        Some(lease.id())
     );
     assert_eq!(context.module_id("alias.so"), None);
     let other = LinkContext::for_process();
-    let foreign = linker.run().with_caller(load.id());
+    let foreign = linker.run().with_caller(lease.id());
     assert!(foreign.resolve_committed(&other, "embedded.so").is_err());
     let alias = linker.run().load(&mut context, "alias.so")?;
-    assert_eq!(context.module_id("alias.so"), Some(load.id()));
-    assert_eq!(alias.id(), load.id());
-    let module = context.module(alias.id())?;
+    assert_eq!(context.module_id("alias.so"), Some(lease.id()));
+    assert_eq!(alias.lease.id(), lease.id());
+    let module = context.module(alias.lease.id())?;
     assert_eq!(module.key().as_bytes(), b"embedded.so");
     assert!(module.loader().is_none());
-    assert!(alias.modules().is_empty());
-    context.release(alias)?;
+    assert!(alias.modules.is_empty());
+    context.release(alias.lease)?;
     drop(linker);
-    assert_eq!(context.module_id("embedded.so"), Some(load.id()));
-    context.release(load)?;
+    assert_eq!(context.module_id("embedded.so"), Some(lease.id()));
+    context.release(lease)?;
     assert!(context.is_empty());
     Ok(())
 }

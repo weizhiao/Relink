@@ -4,11 +4,11 @@ mod event;
 mod traits;
 
 pub use event::{
-    AfterLoadEvent, BeforeLoadEvent, DynamicRelocatedEvent, LifecycleEvent, LifecycleHandlers,
-    LoadHeaders, RelocationEvent, SymbolBindingEvent,
+    AfterLoadEvent, BeforeLoadEvent, LifecycleEvent, LifecycleHandlers, LoadHeaders,
+    RelocatedEvent, RelocatedImage, RelocationEvent, SymbolBindingEvent,
 };
 #[cfg(feature = "object")]
 pub use event::{
-    ObjectRelocatedEvent, SectionGroup, SectionGroups, SectionLayoutEvent, SectionLifetime,
+    RelocatedObject, SectionGroup, SectionGroups, SectionLayoutEvent, SectionLifetime,
 };
 pub use traits::{HandleResult, LoadObserver, RelocationObserver};

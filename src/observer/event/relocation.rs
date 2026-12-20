@@ -3,7 +3,7 @@ use crate::{
     Result,
     arch::NativeArch,
     elf::{ElfRelEntry, ElfRelType, ElfSymbol, SymbolEntry, SymbolTableView},
-    image::{ElfCore, ModuleInstanceId},
+    image::{ElfCore, ModuleInstanceId, RawDynamic},
     lazy::LazyValues,
     memory::{HostRegion, ImageMemory, RegionAccess, VmAddr},
     relocation::{BindingDeps, BindingEffect, RelocationArch, SymbolCache, SymbolResolver},
@@ -228,8 +228,26 @@ impl<'a, D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: T
     }
 }
 
-/// Event emitted after a dynamic image has been relocated.
-pub struct DynamicRelocatedEvent<
+/// Image-specific data available after relocation and before initialization.
+pub enum RelocatedImage<
+    'a,
+    D: Send + Sync + 'static,
+    Arch: RelocationArch = NativeArch,
+    R: RegionAccess = HostRegion,
+    Tls: TlsResolver<Arch> = (),
+> {
+    /// The dynamic image, including its dynamic section and program headers.
+    Dynamic(&'a RawDynamic<D, Arch, R, Tls>),
+    /// Relocated sections, symbols, and export overrides for an `ET_REL` object.
+    #[cfg(feature = "object")]
+    Object(super::RelocatedObject<'a, Arch::Layout, R>),
+}
+
+/// A relocated image before initialization and final memory protection.
+///
+/// Use [`Self::lifecycle_mut`] for either image kind. Match [`Self::image_mut`]
+/// to inspect the dynamic section or customize object exports.
+pub struct RelocatedEvent<
     'a,
     D: Send + Sync + 'static,
     Arch: RelocationArch = NativeArch,
@@ -237,52 +255,47 @@ pub struct DynamicRelocatedEvent<
     Tls: TlsResolver<Arch> = (),
 > {
     core: &'a ElfCore<D, Arch, R, Tls>,
-    dynamic_addr: VmAddr,
-    lifecycle: LifecycleHandlers,
+    lifecycle: &'a mut LifecycleHandlers,
+    image: RelocatedImage<'a, D, Arch, R, Tls>,
 }
 
 impl<'a, D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
-    DynamicRelocatedEvent<'a, D, Arch, R, Tls>
+    RelocatedEvent<'a, D, Arch, R, Tls>
 {
     #[inline]
-    pub(crate) const fn new(
+    pub(crate) fn new(
         core: &'a ElfCore<D, Arch, R, Tls>,
-        dynamic_addr: VmAddr,
-        lifecycle: LifecycleHandlers,
+        lifecycle: &'a mut LifecycleHandlers,
+        image: RelocatedImage<'a, D, Arch, R, Tls>,
     ) -> Self {
         Self {
             core,
-            dynamic_addr,
             lifecycle,
+            image,
         }
     }
 
-    /// Returns the image core associated with this event.
+    /// Returns the image core. Object exports are installed after this callback.
     #[inline]
-    pub const fn core(&self) -> &ElfCore<D, Arch, R, Tls> {
+    pub const fn core(&self) -> &'a ElfCore<D, Arch, R, Tls> {
         self.core
     }
 
-    /// Returns the load base used by this image.
+    /// Returns the base address of the core mapping.
     #[inline]
     pub fn base(&self) -> VmAddr {
         self.core.segments().base()
     }
 
-    /// Returns the runtime address of the first dynamic entry.
+    /// Returns the data specific to this image kind.
     #[inline]
-    pub const fn dynamic_addr(&self) -> VmAddr {
-        self.dynamic_addr
+    pub fn image_mut(&mut self) -> &mut RelocatedImage<'a, D, Arch, R, Tls> {
+        &mut self.image
     }
 
-    /// Returns mutable lifecycle setup for initialization and finalization.
+    /// Returns the initialization and finalization configuration for this image.
     #[inline]
     pub fn lifecycle_mut(&mut self) -> &mut LifecycleHandlers {
-        &mut self.lifecycle
-    }
-
-    #[inline]
-    pub(crate) fn into_lifecycle(self) -> LifecycleHandlers {
         self.lifecycle
     }
 }

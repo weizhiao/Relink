@@ -550,8 +550,8 @@ impl SectionSegments {
         sections.set_layout_metadata(&plan.placements);
         let mapped_address = |id| {
             sections
-                .section_is_mapped(id)
-                .then(|| VmAddr::new(sections.section(id).sh_addr()))
+                .mapped_section(id)
+                .map(|section| VmAddr::new(section.sh_addr()))
         };
         if let Some(base) = got.and_then(mapped_address) {
             pltgot.got_base = base;

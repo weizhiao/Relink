@@ -197,10 +197,7 @@ where
         Ok(ModuleLease::new(id))
     }
 
-    fn lease_slot<T>(
-        &self,
-        lease: ModuleLease<T>,
-    ) -> core::result::Result<ModuleSlot, LeaseError<ModuleLease<T>>> {
+    fn lease_slot(&self, lease: ModuleLease) -> core::result::Result<ModuleSlot, LeaseError> {
         self.committed
             .module_slot(lease.id())
             .map_err(|error| LeaseError {
@@ -215,10 +212,7 @@ where
     /// context itself is dropped. Pinning an already pinned module is
     /// idempotent, but still consumes the supplied acquisition.
     /// A rejected lease is returned in [`LeaseError::acquisition`].
-    pub fn pin<T>(
-        &mut self,
-        lease: ModuleLease<T>,
-    ) -> core::result::Result<(), LeaseError<ModuleLease<T>>> {
+    pub fn pin(&mut self, lease: ModuleLease) -> core::result::Result<(), LeaseError> {
         let slot = self.lease_slot(lease)?;
         let module = self
             .committed
@@ -251,8 +245,8 @@ where
             .extend_global(modules, &mut self.global.write())
     }
 
-    /// Releases a [`ModuleLease`] or [`LoadResult`](super::LoadResult) and runs
-    /// finalizers for unreachable linker-loaded modules before returning.
+    /// Releases one acquisition and runs finalizers for unreachable
+    /// linker-loaded modules before returning.
     /// A rejected acquisition is returned intact in [`LeaseError::acquisition`].
     ///
     /// A reachable lazy dependency retains its original load group even after
@@ -260,10 +254,7 @@ where
     ///
     /// Finalizers can call back into the host. If they need a lock held by the
     /// caller, use [`Self::release_deferred`] to run them outside that lock.
-    pub fn release<T>(
-        &mut self,
-        lease: ModuleLease<T>,
-    ) -> core::result::Result<(), LeaseError<ModuleLease<T>>> {
+    pub fn release(&mut self, lease: ModuleLease) -> core::result::Result<(), LeaseError> {
         self.detach(lease, &[]).map(drop)
     }
 
@@ -279,18 +270,18 @@ where
     /// all finalizers finish. Complete batches from this context in release
     /// order, including during unwinding. Prevent concurrent or reentrant
     /// calls to release or rollback from finalizing dependencies prematurely.
-    pub unsafe fn release_deferred<T>(
+    pub unsafe fn release_deferred(
         &mut self,
-        lease: ModuleLease<T>,
-    ) -> core::result::Result<PendingUnload<Meta, Arch>, LeaseError<ModuleLease<T>>> {
+        lease: ModuleLease,
+    ) -> core::result::Result<PendingUnload<Meta, Arch>, LeaseError> {
         self.detach(lease, &[])
     }
 
-    pub(super) fn detach<T>(
+    pub(super) fn detach(
         &mut self,
-        lease: ModuleLease<T>,
+        lease: ModuleLease,
         pins: &[ModuleSlot],
-    ) -> core::result::Result<PendingUnload<Meta, Arch>, LeaseError<ModuleLease<T>>> {
+    ) -> core::result::Result<PendingUnload<Meta, Arch>, LeaseError> {
         let slot = self.lease_slot(lease)?;
         for &pin in pins {
             self.committed

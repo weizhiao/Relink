@@ -147,21 +147,22 @@ fn run_worker(workload: Workload, backend: &str, library_path: &FsPath) {
     let cache = LibraryCache::new(false);
     let hosts = HostLibraries::new(&cache);
     let mut context = hosts.context();
-    let loaded = linker
+    let lease = linker
         .with_resolver(cache.resolver())
         .run()
         .load(
             &mut context,
             Path::new(library_path.as_os_str().as_bytes()).into(),
         )
-        .expect("Relink could not load the workload library");
+        .expect("Relink could not load the workload library")
+        .lease;
     bench(
         workload,
         backend,
-        context.module(loaded.id()).unwrap().as_module(),
+        context.module(lease.id()).unwrap().as_module(),
         library_path,
     );
-    context.release(loaded).unwrap();
+    context.release(lease).unwrap();
 }
 
 fn bench(workload: Workload, backend: &str, library: &(impl Symbols + ?Sized), path: &FsPath) {

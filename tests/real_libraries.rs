@@ -21,14 +21,15 @@ fn with_libraries(soname: &str, run: impl FnOnce(&dyn Module, &Library)) {
     let hosts = libraries::HostLibraries::new(&cache);
     let mut context = hosts.context();
     let linker = Linker::new().with_resolver(cache.resolver());
-    let loaded = linker
+    let lease = linker
         .run()
         .load(&mut context, Path::new(path.as_os_str().as_bytes()).into())
-        .unwrap();
+        .unwrap()
+        .lease;
     // Both loaders open this exact system library. Keep both handles alive during the calls.
     let native = unsafe { Library::open(Some(&path), RTLD_NOW | RTLD_LOCAL) }.unwrap();
-    run(context.module(loaded.id()).unwrap().as_module(), &native);
-    context.release(loaded).unwrap();
+    run(context.module(lease.id()).unwrap().as_module(), &native);
+    context.release(lease).unwrap();
 }
 
 // CRC-32 check vector (ISO-HDLC).

@@ -88,17 +88,17 @@ use std::ffi::c_int;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut context = LinkContext::for_process();
-    let loaded = Linker::new()
+    let lease = Linker::new()
         .run()
-        .load(&mut context, PathBuf::from("target/example-library/libexample.so"))?;
+        .load(&mut context, PathBuf::from("target/example-library/libexample.so"))?.lease;
 
     // SAFETY: example.c defines int example_add(int, int).
     unsafe {
-        let add = context.module(loaded.id())?
+        let add = context.module(lease.id())?
             .require::<unsafe extern "C" fn(c_int, c_int) -> c_int>("example_add")?;
         assert_eq!(add(2, 3), 5);
     }
-    context.release(loaded)?;
+    context.release(lease)?;
     Ok(())
 }
 ```

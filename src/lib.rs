@@ -73,18 +73,18 @@
 //!     resolver.push_rpath();
 //!     resolver.push_runpath();
 //!
-//!     let loaded = Linker::new()
+//!     let lease = Linker::new()
 //!         .with_resolver(resolver)
 //!         .run()
-//!         .load(&mut context, root)?;
+//!         .load(&mut context, root)?.lease;
 //!
 //!     let run = unsafe {
 //!         context
-//!             .module(loaded.id())?
+//!             .module(lease.id())?
 //!             .require::<extern "C" fn() -> i32>("run")?
 //!     };
 //!     let _ = run();
-//!     context.release(loaded)?;
+//!     context.release(lease)?;
 //!
 //!     Ok(())
 //! }

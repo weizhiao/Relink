@@ -215,41 +215,24 @@ impl Display for ModuleId {
 
 /// A module acquisition returned by loading, insertion, or explicit acquisition.
 ///
-/// Pass it to [`LinkContext::release`](super::LinkContext::release) when finished.
-/// Dropping a lease leaves the module acquired until the context is dropped.
-/// [`LoadResult`](super::LoadResult) carries the IDs of newly loaded modules
-/// in `T`. Insertion and explicit acquisition use `()`.
+/// Pass it to [`LinkContext::release`](super::LinkContext::release) when finished
+/// or [`LinkContext::pin`](super::LinkContext::pin) to keep the module loaded.
+/// Dropping the lease leaves the module acquired until the context is dropped.
 #[derive(Debug, PartialEq, Eq)]
-#[must_use = "a module lease must eventually be released"]
-pub struct ModuleLease<T = ()> {
+#[must_use = "release or pin the module lease"]
+pub struct ModuleLease {
     id: ModuleId,
-    data: T,
 }
 
-/// A root lease with the IDs of modules newly published by this load.
-///
-/// [`ModuleLease::id`] identifies the root even if it was already loaded.
-///
-/// Pass the result directly to [`LinkContext::release`](crate::LinkContext::release)
-/// or [`LinkContext::pin`](crate::LinkContext::pin). Dropping it leaves the root acquired.
-pub type LoadResult = ModuleLease<Box<[ModuleId]>>;
-
-impl LoadResult {
-    pub(super) fn from_load(lease: ModuleLease, modules: Box<[ModuleId]>) -> Self {
-        Self {
-            id: lease.id(),
-            data: modules,
-        }
+impl ModuleLease {
+    pub(super) const fn new(id: ModuleId) -> Self {
+        Self { id }
     }
 
-    /// Returns new module IDs in load order. Reusing a root returns an empty slice.
-    pub fn modules(&self) -> &[ModuleId] {
-        &self.data
-    }
-
-    /// Separates the root lease from the list of newly loaded modules.
-    pub fn into_parts(self) -> (ModuleLease, Box<[ModuleId]>) {
-        (ModuleLease::new(self.id), self.data)
+    /// Returns the identity of the acquired module.
+    #[inline]
+    pub const fn id(&self) -> ModuleId {
+        self.id
     }
 }
 
@@ -258,7 +241,7 @@ impl LoadResult {
 pub struct LeaseError<T = ModuleLease> {
     /// Reason the context rejected the acquisition.
     pub error: crate::Error,
-    /// Lease or load result returned to the caller.
+    /// Lease or staged load returned to the caller.
     pub acquisition: T,
 }
 
@@ -278,21 +261,6 @@ impl<T: fmt::Debug> core::error::Error for LeaseError<T> {
 impl<T> From<LeaseError<T>> for crate::Error {
     fn from(rejected: LeaseError<T>) -> Self {
         rejected.error
-    }
-}
-
-impl ModuleLease {
-    #[inline]
-    pub(super) const fn new(id: ModuleId) -> Self {
-        Self { id, data: () }
-    }
-}
-
-impl<T> ModuleLease<T> {
-    /// Returns the identity of the acquired module.
-    #[inline]
-    pub const fn id(&self) -> ModuleId {
-        self.id
     }
 }
 

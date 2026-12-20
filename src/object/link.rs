@@ -15,7 +15,10 @@ use crate::{
         ObjectBackend, ObjectContext, ObjectSections, ObjectSegmentView, ObjectSymbolTable,
         section_entries,
     },
-    observer::{LifecycleHandlers, ObjectRelocatedEvent, RelocationObserver, SymbolBindingEvent},
+    observer::{
+        LifecycleHandlers, RelocatedEvent, RelocatedImage, RelocatedObject, RelocationObserver,
+        SymbolBindingEvent,
+    },
     relocate_context_error,
     relocation::{BindingDeps, RelocHelper, RelocateArgs, RelocationArch, SymbolResolver},
     runtime::CodeContext,
@@ -116,16 +119,18 @@ where
         let bindings = helper.into_bindings();
         drop(resolver);
 
-        let lifecycle = object_lifecycle(&self.sections, &relocation_segments)?;
-        let mut event = ObjectRelocatedEvent::new(
+        let mut lifecycle = object_lifecycle(&self.sections, &relocation_segments)?;
+        let mut exports = None;
+        observer.on_relocated(RelocatedEvent::new(
             &self.core,
-            &self.sections,
-            symtab.view(),
-            relocation_segments,
-            lifecycle,
-        );
-        observer.on_object_relocated(&mut event)?;
-        let (exports, mut lifecycle) = event.into_parts();
+            &mut lifecycle,
+            RelocatedImage::Object(RelocatedObject {
+                sections: &self.sections,
+                symtab: symtab.view(),
+                memory: relocation_segments,
+                exports: &mut exports,
+            }),
+        ))?;
         let exports = exports.unwrap_or_else(|| self.default_exports(&symtab));
         self.core.inner.exports.install_object(exports);
         self.section_segments.mprotect(&relocation_segments)?;
@@ -286,7 +291,7 @@ fn object_lifecycle<L: ElfLayout>(
             _ => continue,
         };
         let id = ElfSectionId::new(idx);
-        if sections.section_is_mapped(id) {
+        if sections.mapped_section(id).is_some() {
             let priority = sections
                 .section_name(id)
                 .to_str()

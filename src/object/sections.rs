@@ -9,7 +9,7 @@ use core::ffi::CStr;
 pub struct ObjectSections<L: ElfLayout = NativeElfLayout> {
     shdrs: Vec<ElfShdr<L>>,
     shstrtab: Vec<u8>,
-    section_mapped: Option<Box<[bool]>>,
+    mapped: Box<[bool]>,
 }
 
 impl<L: ElfLayout> ObjectSections<L> {
@@ -18,7 +18,7 @@ impl<L: ElfLayout> ObjectSections<L> {
         Self {
             shdrs,
             shstrtab,
-            section_mapped: None,
+            mapped: Box::default(),
         }
     }
 
@@ -53,21 +53,18 @@ impl<L: ElfLayout> ObjectSections<L> {
     #[inline]
     pub(crate) fn set_layout_metadata(&mut self, placements: &[SectionPlacement]) {
         debug_assert_eq!(placements.len(), self.shdrs.len());
-        self.section_mapped = Some(
-            placements
-                .iter()
-                .copied()
-                .map(|placement| !matches!(placement, SectionPlacement::Skip))
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-        );
+        self.mapped = placements
+            .iter()
+            .map(|placement| !matches!(placement, SectionPlacement::Skip))
+            .collect();
     }
 
+    /// Returns a section header with its runtime address in [`ElfShdr::sh_addr`].
+    ///
+    /// Returns `None` before layout, for skipped sections, or for an invalid ID.
     #[inline]
-    pub(crate) fn section_is_mapped(&self, id: ElfSectionId) -> bool {
-        self.section_mapped
-            .as_ref()
-            .is_some_and(|mapped| mapped.get(id.index()) == Some(&true))
+    pub fn mapped_section(&self, id: ElfSectionId) -> Option<&ElfShdr<L>> {
+        self.mapped.get(id.index())?.then(|| self.section(id))
     }
 
     /// Iterates mapped (target section, relocation section) pairs in ELF order.
@@ -79,9 +76,9 @@ impl<L: ElfLayout> ObjectSections<L> {
             ) {
                 return None;
             }
-            let target = ElfSectionId::new(rel.sh_info() as usize);
-            (self.section_is_mapped(ElfSectionId::new(index)) && self.section_is_mapped(target))
-                .then(|| (self.section(target), rel))
+            self.mapped_section(ElfSectionId::new(index))?;
+            let target = self.mapped_section(ElfSectionId::new(rel.sh_info() as usize))?;
+            Some((target, rel))
         })
     }
 

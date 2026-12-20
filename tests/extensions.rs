@@ -7,7 +7,7 @@ use elf_loader::{
     arch::NativeArch,
     input::ElfBinary,
     memory::{RegionAccess, VmAddr},
-    observer::{RelocationObserver, SymbolBindingEvent},
+    observer::{RelocatedEvent, RelocationObserver, SymbolBindingEvent},
     relocation::BindingMode,
     tls::TlsResolver,
 };
@@ -16,8 +16,15 @@ use std::{ffi::OsStr, fs, os::unix::ffi::OsStrExt};
 
 #[cfg(feature = "object")]
 #[test]
-fn observe_load_inputs() -> Result<()> {
-    use elf_loader::observer::{BeforeLoadEvent, LoadHeaders, LoadObserver};
+fn observe_dynamic_and_object() -> Result<()> {
+    use elf_loader::{
+        elf::ElfSectionId,
+        image::SymbolMap,
+        memory::ImageMemory,
+        observer::{
+            BeforeLoadEvent, LoadHeaders, LoadObserver, RelocatedImage, SectionLayoutEvent,
+        },
+    };
 
     struct Observe;
     impl LoadObserver<usize> for Observe {
@@ -29,6 +36,7 @@ fn observe_load_inputs() -> Result<()> {
                 }
                 LoadHeaders::Object(sections) => {
                     let text = sections.find_section(".text").unwrap();
+                    assert!(sections.mapped_section(text).is_none());
                     let mut scratch = Vec::new();
                     let bytes = sections.read_section_bytes(event.reader(), text, &mut scratch)?;
                     assert!(!bytes.is_empty());
@@ -36,6 +44,46 @@ fn observe_load_inputs() -> Result<()> {
                 }
             }
             *event.user_data_mut() += 1;
+            Ok(())
+        }
+
+        fn on_section_layout(&mut self, event: &mut SectionLayoutEvent<'_>) -> Result<()> {
+            // Skip the reserved null section.
+            event.skip(ElfSectionId::new(0));
+            Ok(())
+        }
+    }
+
+    impl RelocationObserver for Observe {
+        fn on_relocated<D: Send + Sync + 'static, R: RegionAccess, T: TlsResolver<NativeArch>>(
+            &mut self,
+            mut event: RelocatedEvent<'_, D, NativeArch, R, T>,
+        ) -> Result<()> {
+            assert!(!event.lifecycle_mut().init().is_empty());
+            event.lifecycle_mut().init_mut().clear();
+            match event.image_mut() {
+                RelocatedImage::Dynamic(image) => assert_ne!(image.dynamic_addr().get(), 0),
+                RelocatedImage::Object(object) => {
+                    let sections = object.sections();
+                    assert!(sections.mapped_section(ElfSectionId::new(0)).is_none());
+                    assert!(
+                        sections
+                            .mapped_section(ElfSectionId::new(sections.headers().len()))
+                            .is_none()
+                    );
+                    let text = sections
+                        .mapped_section(sections.find_section(".text").unwrap())
+                        .unwrap();
+                    assert!(
+                        object
+                            .memory()
+                            .host_ptr_range(VmAddr::new(text.sh_addr()), text.sh_size())
+                            .is_some()
+                    );
+                    assert!(object.symbols().any(|symbol| symbol.name() == b"points"));
+                    object.set_exports(SymbolMap::empty());
+                }
+            }
             Ok(())
         }
     }
@@ -50,8 +98,25 @@ fn observe_load_inputs() -> Result<()> {
         &["-shared", "-fPIC"],
     );
     let obj = compile("tests/fixtures/points.c", "observe.o", &["-c"]);
-    assert_eq!(*run.load_dynamic(so)?.user_data(), 1);
-    assert_eq!(*run.load_object(obj)?.user_data(), 1);
+    let dynamic = run.load_dynamic(so)?;
+    let object = run.load_object(obj)?;
+    assert_eq!(*dynamic.user_data(), 1);
+    assert_eq!(*object.user_data(), 1);
+
+    let relocator = Relocator::new();
+    let mut observer = Observe;
+    let dynamic = relocator
+        .run(dynamic)
+        .with_observer(&mut observer)
+        .relocate()?;
+    let object = relocator
+        .run(object)
+        .with_observer(&mut observer)
+        .relocate()?;
+    // The constructor normally sets points to 40. The object also hides its exports.
+    let points = unsafe { dynamic.require::<extern "C" fn() -> i32>("points") }?;
+    assert_eq!(points(), 0);
+    assert!(unsafe { object.get::<extern "C" fn() -> i32>("points") }?.is_none());
     Ok(())
 }
 
@@ -100,22 +165,14 @@ fn override_constructor_call() -> Result<()> {
 
 #[test]
 fn retry_failed_load_rollback() -> Result<()> {
-    use elf_loader::{
-        Error, LinkContext, Linker,
-        error::CustomError,
-        observer::{DynamicRelocatedEvent, LoadObserver},
-    };
+    use elf_loader::{Error, LinkContext, Linker, error::CustomError, observer::LoadObserver};
 
     struct RejectInit;
     impl LoadObserver for RejectInit {}
     impl RelocationObserver for RejectInit {
-        fn on_dynamic_relocated<
-            D: Send + Sync + 'static,
-            R: RegionAccess,
-            T: TlsResolver<NativeArch>,
-        >(
+        fn on_relocated<D: Send + Sync + 'static, R: RegionAccess, T: TlsResolver<NativeArch>>(
             &mut self,
-            event: &mut DynamicRelocatedEvent<'_, D, NativeArch, R, T>,
+            mut event: RelocatedEvent<'_, D, NativeArch, R, T>,
         ) -> Result<()> {
             event
                 .lifecycle_mut()
@@ -262,11 +319,11 @@ fn lazy_lookup_retains_original_group() -> Result<()> {
             .with_binding(BindingMode::Lazy)
     });
     let mut context = LinkContext::for_process();
-    let load = linker.run().load(&mut context, root)?;
-    let root = load.id();
+    let root_lease = linker.run().load(&mut context, root)?.lease;
+    let root = root_lease.id();
     let plugin = context.module(root)?.direct_deps().next().unwrap();
     let lease = context.acquire(plugin)?;
-    context.release(load)?;
+    context.release(root_lease)?;
     assert!(context.contains_module(root)?);
 
     // Both the root and the dependency export points. The root still comes first.

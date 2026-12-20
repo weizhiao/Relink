@@ -44,11 +44,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Relink loads zlib and uses the imported host libc to satisfy its dependency.
     let resolver = SearchPathResolver::with_config(main.search(), SearchConfig::new().cache(cache));
-    let loaded = Linker::new()
+    let lease = Linker::new()
         .with_resolver(resolver)
         .run()
-        .load(&mut context, path)?;
-    let module = context.module(loaded.id())?;
+        .load(&mut context, path)?
+        .lease;
+    let module = context.module(lease.id())?;
     // SAFETY: zlibVersion has this C ABI and returns a static, NUL-terminated string.
     let version = unsafe {
         let function = module.require::<unsafe extern "C" fn() -> *const c_char>("zlibVersion")?;
@@ -59,7 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         module.search().name().escape_ascii(),
         version.to_string_lossy()
     );
-    context.release(loaded)?;
+    context.release(lease)?;
     context.release(libc)?;
     Ok(())
 }
