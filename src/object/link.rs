@@ -1,29 +1,22 @@
 use crate::{
-    Error, RelocReason, Result,
+    Result,
     elf::{
-        ElfLayout, ElfRelEntry, ElfRelType, ElfSectionId, ElfSectionIndex, ElfSectionType,
-        ElfSymbol, ElfSymbolType, ElfWord, Lifecycle,
+        ElfLayout, ElfRelEntry, ElfRelType, ElfSectionId, ElfSectionType, Lifecycle,
+        SymbolTableView,
     },
-    image::{
-        CoreRuntimeModule, ElfCore, GlobalScope, LoadedCore, Module, ModuleScope, RawObject,
-        SymbolLookup, SymbolMap, SymbolName, SyntheticSymbol,
-    },
+    image::{CoreRuntimeModule, GlobalScope, LoadedCore, Module, ModuleScope, RawObject},
     lazy::LazyBinder,
     logging,
-    memory::{ImageMemory, RegionAccess, VmAddr, VmOffset},
-    object::{
-        ObjectBackend, ObjectContext, ObjectSections, ObjectSegmentView, ObjectSymbolTable,
-        section_entries,
-    },
+    memory::{ImageMemory, RegionAccess, VmAddr},
+    object::{ObjectBackend, ObjectContext, ObjectSections, ObjectSymbolTable, section_entries},
     observer::{
-        LifecycleHandlers, RelocatedEvent, RelocatedImage, RelocatedObject, RelocationObserver,
-        SymbolBindingEvent,
+        LifecycleHandlers, RelocatedEvent, RelocatedImage, RelocatedObject, RelocationEvent,
+        RelocationObserver,
     },
-    relocate_context_error,
-    relocation::{BindingDeps, RelocHelper, RelocateArgs, RelocationArch, SymbolResolver},
-    runtime::CodeContext,
+    relocation::{RelocateArgs, RelocationArch, SymbolResolver},
     tls::TlsResolver,
 };
+use alloc::boxed::Box;
 
 impl<D: Send + Sync + 'static, Arch, R, Tls> RawObject<D, Arch, R, Tls>
 where
@@ -62,64 +55,15 @@ where
             self.core.symbolic(),
             lookup_order,
         );
-        let mut bindings = BindingDeps::default();
-        let relocation_segments =
-            ObjectSegmentView::new(self.core.segments(), self.init_segments.as_ref());
+        let memory = self.init.memory(self.core.segments());
         // This pass consumes the raw object and exclusively binds its symbol table.
-        let mut symtab = unsafe {
-            ObjectSymbolTable::from_sections(self.symtab_id, &self.sections, &relocation_segments)?
-        };
-        Self::simplify_symbols(
-            &self.core,
-            &self.sections,
-            &mut symtab,
-            self.pltgot.got_base,
-            &resolver,
-            &mut bindings,
-            observer,
-        )?;
-
-        let mut helper = RelocHelper::new(
-            &self.core,
-            &resolver,
-            bindings,
-            symtab.view(),
-            relocation_segments,
-            observer,
-        );
-        let mut backend = Arch::ObjectBackend::default();
-        let ctx = ObjectContext::<Arch> {
-            memory: &relocation_segments,
-            symbols: symtab.view(),
-            name: self.core.name(),
-            slots: &self.pltgot,
-        };
-        backend.prepare(&ctx, &self.sections)?;
-        for (target, relocation_shdr) in self.sections.relocation_sections() {
-            let rels = section_entries::<Arch::Layout, ElfRelType<Arch>, _>(
-                &relocation_segments,
-                relocation_shdr,
-            )?;
-            for rel in rels {
-                let place = VmAddr::new(target.sh_addr()) + rel.r_offset();
-                if !helper.handle_pre(rel, place)?.is_unhandled() {
-                    continue;
-                }
-                match backend.relocate(&ctx, rel, place) {
-                    Ok(()) => continue,
-                    Err(err) => {
-                        if helper.handle_post(rel, place)?.is_unhandled() {
-                            return Err(err);
-                        }
-                    }
-                }
-            }
-        }
-
-        let bindings = helper.into_bindings();
+        let mut symtab =
+            unsafe { ObjectSymbolTable::from_sections(self.symtab_id, &self.sections, &memory)? };
+        let bindings = symtab.resolve(&self, &resolver, observer)?;
         drop(resolver);
+        self.apply_relocations(&memory, symtab.view(), observer)?;
 
-        let mut lifecycle = object_lifecycle(&self.sections, &relocation_segments)?;
+        let mut lifecycle = object_lifecycle(&self.sections, &memory)?;
         let mut exports = None;
         observer.on_relocated(RelocatedEvent::new(
             &self.core,
@@ -127,34 +71,16 @@ where
             RelocatedImage::Object(RelocatedObject {
                 sections: &self.sections,
                 symtab: symtab.view(),
-                memory: relocation_segments,
+                memory,
                 exports: &mut exports,
             }),
         ))?;
-        let exports = exports.unwrap_or_else(|| self.default_exports(&symtab));
+        let exports = exports.unwrap_or_else(|| symtab.default_exports(&self.sections));
         self.core.inner.exports.install_object(exports);
-        self.section_segments.mprotect(&relocation_segments)?;
+        self.init.protections.mprotect(&memory)?;
 
-        let RawObject {
-            core,
-            section_segments,
-            init_segments,
-            ..
-        } = self;
-        let core_ref = core.downgrade();
-        lifecycle.initializer_mut().append_hook(move |event| {
-            let core = core_ref
-                .upgrade()
-                .expect("object core must remain alive during initialization");
-            let memory = ObjectSegmentView::new(core.segments(), init_segments.as_ref());
-            let ctx = CodeContext::<Arch>::new(core.name(), &memory);
-            for addr in event.lifecycle().func_addrs() {
-                core.executor().call_init(ctx, addr)?;
-            }
-            section_segments.mprotect_final(&memory)?;
-            event.lifecycle_mut().clear();
-            Ok(())
-        });
+        let Self { core, init, .. } = self;
+        *core.object_init.lock() = Some(Box::new(init));
         core.set_lifecycle(lifecycle);
 
         if run_init {
@@ -168,111 +94,36 @@ where
         Ok(LoadedCore::from_relocated(core, scope))
     }
 
-    fn simplify_symbols<Obs>(
-        core: &ElfCore<D, Arch, R, Tls>,
-        sections: &ObjectSections<Arch::Layout>,
-        symtab: &mut ObjectSymbolTable<'_, Arch::Layout>,
-        got_base: VmAddr,
-        resolver: &SymbolResolver<'_, Arch>,
-        bindings: &mut BindingDeps,
+    fn apply_relocations<Obs: RelocationObserver<Arch> + ?Sized>(
+        &self,
+        memory: &impl ImageMemory,
+        symbols: SymbolTableView<'_, Arch::Layout>,
         observer: &mut Obs,
-    ) -> Result<()>
-    where
-        Obs: RelocationObserver<Arch> + ?Sized,
-    {
-        let base = core.segments().base();
-        let symbol_count = symtab.symbols().len();
-
-        // The mandatory null symbol stays zero and never participates in lookup.
-        for idx in 1..symbol_count {
-            let value = {
-                let symbol = &symtab.symbols()[idx];
-                if symbol.symbol_type() == ElfSymbolType::FILE || symbol.st_shndx().is_abs() {
+    ) -> Result<()> {
+        let ctx = ObjectContext::<Arch> {
+            memory,
+            symbols,
+            name: self.core.name(),
+            slots: &self.slots,
+        };
+        let mut backend = Arch::ObjectBackend::default();
+        backend.prepare(&ctx, &self.sections)?;
+        for (target, table) in self.sections.relocation_sections() {
+            let base = VmAddr::new(target.sh_addr());
+            for rel in section_entries::<Arch::Layout, ElfRelType<Arch>, _>(memory, table)? {
+                let place = base + rel.r_offset();
+                let mut event = RelocationEvent::object(&self.core, rel, place, memory, symbols);
+                if !observer.on_relocation_pre(&mut event)?.is_unhandled() {
                     continue;
                 }
-
-                let addr = if symbol.is_undef() {
-                    let entry = symtab.view().entry(idx);
-                    let definition = resolver.find(&entry);
-                    let effect = definition
-                        .as_ref()
-                        .map(|definition| definition.effect(&**core))
-                        .unwrap_or_default();
-                    let resolved = definition
-                        .as_ref()
-                        .map(|definition| definition.resolve(&**core))
-                        .transpose()?
-                        .or_else(|| {
-                            (entry.name() == b"_GLOBAL_OFFSET_TABLE_" && got_base != VmAddr::null())
-                                .then_some(got_base)
-                        });
-                    let mut event =
-                        SymbolBindingEvent::new(core, None, symbol, entry.name(), resolved, effect);
-                    observer.on_symbol_binding(&mut event)?;
-                    let Some(resolved) = event.finish(bindings) else {
-                        return Err(unresolved_symbol_error(core, entry.name()));
-                    };
-                    resolved
-                } else {
-                    let Some(section_id) = ElfSectionId::from_symbol_shndx(symbol.st_shndx())
-                    else {
-                        continue;
-                    };
-                    VmAddr::new(sections.section(section_id).sh_addr())
-                        .wrapping_add(VmOffset::new(symbol.st_value()))
-                };
-                if <Arch::Layout as ElfLayout>::Word::from_usize(addr.get()).to_usize()
-                    != addr.get()
+                if let Err(err) = backend.relocate(&ctx, rel, place)
+                    && observer.on_relocation_post(&mut event)?.is_unhandled()
                 {
-                    return Err(relocate_context_error(
-                        core.name(),
-                        "object symbol",
-                        Some(symtab.view().entry(idx).name()),
-                        RelocReason::IntConversionOutOfRange,
-                    ));
+                    return Err(err);
                 }
-                addr.wrapping_offset_from(base).get()
-            };
-
-            let symbols = symtab.symbols_mut();
-            symbols[idx].set_value(value);
-        }
-
-        Ok(())
-    }
-
-    fn default_exports(
-        &self,
-        symtab: &ObjectSymbolTable<'_, Arch::Layout>,
-    ) -> SymbolMap<Arch::Layout> {
-        // Objects have no GNU version table and satisfy requests by name.
-        let mut exports = SymbolMap::empty();
-        exports.ignore_versions();
-        let view = symtab.view();
-        for (idx, symbol) in symtab.symbols().iter().enumerate() {
-            if !symbol.is_exported() || self.symbol_uses_init_memory(symbol) {
-                continue;
             }
-            insert_export(&mut exports, view.entry(idx).name(), symbol);
         }
-        exports
-    }
-
-    fn symbol_uses_init_memory(&self, symbol: &ElfSymbol<Arch::Layout>) -> bool {
-        let Some(init_segments) = self.init_segments.as_ref() else {
-            return false;
-        };
-        if matches!(
-            symbol.st_shndx(),
-            ElfSectionIndex::ABS | ElfSectionIndex::COMMON
-        ) {
-            return false;
-        }
-        let Some(section_id) = ElfSectionId::from_symbol_shndx(symbol.st_shndx()) else {
-            return false;
-        };
-        let section_addr = VmAddr::new(self.sections.section(section_id).sh_addr());
-        init_segments.contains_addr(section_addr)
+        Ok(())
     }
 }
 
@@ -314,32 +165,4 @@ fn object_lifecycle<L: ElfLayout>(
         lifecycle.extend_array(section_entries::<L, L::Word, _>(memory, shdr)?);
     }
     Ok(LifecycleHandlers::from_elf(init, fini))
-}
-
-/// Keeps the first definition, except that a strong export replaces a weak one.
-fn insert_export<L: ElfLayout>(exports: &mut SymbolMap<L>, name: &[u8], symbol: &ElfSymbol<L>) {
-    if exports
-        .lookup(&mut SymbolLookup::new(name))
-        .is_some_and(|previous| !previous.is_weak() || symbol.is_weak())
-    {
-        return;
-    }
-    let name = SymbolName::try_from(name).expect("symbol name contains NUL");
-    exports.insert(SyntheticSymbol::from_elf(name, symbol, None));
-}
-
-#[cold]
-fn unresolved_symbol_error<D, Arch, R, Tls>(core: &ElfCore<D, Arch, R, Tls>, name: &[u8]) -> Error
-where
-    D: Send + Sync + 'static,
-    Arch: RelocationArch,
-    R: RegionAccess,
-    Tls: TlsResolver<Arch>,
-{
-    relocate_context_error(
-        core.name(),
-        "object symbol",
-        Some(name),
-        RelocReason::UnknownSymbol,
-    )
 }

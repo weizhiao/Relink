@@ -3,7 +3,7 @@ use crate::{
     ByteRepr, RelocReason, Result,
     elf::{ElfLayout, ElfRelEntry, ElfRelType, ElfWord},
     image::Module,
-    memory::{ImageMemory, ImageMemoryExt, RegionAccess, VmAddr},
+    memory::{ImageMemoryExt, RegionAccess, VmAddr},
     observer::RelocationObserver,
     relocation::{BindingEffect, RelocHelper, RelocationArch},
     tls::TlsResolver,
@@ -25,14 +25,13 @@ struct TlsDef {
     effect: BindingEffect,
 }
 
-impl<'find, D, Arch, R, Tls, Obs, Memory> RelocHelper<'find, D, Arch, R, Tls, Obs, Memory>
+impl<'find, D, Arch, R, Tls, Obs> RelocHelper<'find, D, Arch, R, Tls, Obs>
 where
     D: Send + Sync + 'static,
     Arch: RelocationArch,
     R: RegionAccess,
     Tls: TlsResolver<Arch>,
     Obs: RelocationObserver<Arch> + ?Sized,
-    Memory: ImageMemory,
     <Arch::Layout as ElfLayout>::Word: ByteRepr,
 {
     #[inline]

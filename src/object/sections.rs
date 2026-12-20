@@ -1,4 +1,4 @@
-use super::layout::SectionPlacement;
+use super::SectionLifetime;
 use crate::elf::{ElfLayout, ElfSectionId, ElfSectionType, ElfShdr, NativeElfLayout};
 use crate::{Result, input::ElfReader};
 use alloc::{boxed::Box, vec::Vec};
@@ -9,7 +9,7 @@ use core::ffi::CStr;
 pub struct ObjectSections<L: ElfLayout = NativeElfLayout> {
     shdrs: Vec<ElfShdr<L>>,
     shstrtab: Vec<u8>,
-    mapped: Box<[bool]>,
+    lifetimes: Box<[Option<SectionLifetime>]>,
 }
 
 impl<L: ElfLayout> ObjectSections<L> {
@@ -18,7 +18,7 @@ impl<L: ElfLayout> ObjectSections<L> {
         Self {
             shdrs,
             shstrtab,
-            mapped: Box::default(),
+            lifetimes: Box::default(),
         }
     }
 
@@ -50,13 +50,20 @@ impl<L: ElfLayout> ObjectSections<L> {
         id
     }
 
+    pub(super) fn set_lifetimes(&mut self, lifetimes: Box<[Option<SectionLifetime>]>) {
+        debug_assert_eq!(lifetimes.len(), self.shdrs.len());
+        self.lifetimes = lifetimes;
+    }
+
+    pub(super) fn has_skipped_sections(&self) -> bool {
+        self.lifetimes.contains(&None)
+    }
+
+    /// Returns how long the section stays mapped, or `None` before layout,
+    /// for skipped sections, or for an invalid ID.
     #[inline]
-    pub(crate) fn set_layout_metadata(&mut self, placements: &[SectionPlacement]) {
-        debug_assert_eq!(placements.len(), self.shdrs.len());
-        self.mapped = placements
-            .iter()
-            .map(|placement| !matches!(placement, SectionPlacement::Skip))
-            .collect();
+    pub fn lifetime(&self, id: ElfSectionId) -> Option<SectionLifetime> {
+        self.lifetimes.get(id.index()).copied().flatten()
     }
 
     /// Returns a section header with its runtime address in [`ElfShdr::sh_addr`].
@@ -64,7 +71,7 @@ impl<L: ElfLayout> ObjectSections<L> {
     /// Returns `None` before layout, for skipped sections, or for an invalid ID.
     #[inline]
     pub fn mapped_section(&self, id: ElfSectionId) -> Option<&ElfShdr<L>> {
-        self.mapped.get(id.index())?.then(|| self.section(id))
+        self.lifetime(id).map(|_| self.section(id))
     }
 
     /// Iterates mapped (target section, relocation section) pairs in ELF order.

@@ -174,9 +174,23 @@ where
                 .expect("lifecycle must be installed before initialization")
                 .initializer();
             let executor = self.domain.executor();
-            initializer.run(self.name(), &self.segments, |ctx, addr| {
-                executor.call_init(ctx, addr)
-            })
+            let run = |memory: &dyn ImageMemory| {
+                initializer.run(self.name(), memory, |ctx, addr| {
+                    executor.call_init(ctx, addr)
+                })
+            };
+            #[cfg(feature = "object")]
+            if self.dynamic_info.is_none() {
+                let init = self
+                    .object_init
+                    .lock()
+                    .take()
+                    .expect("object initialization resources");
+                let memory = init.memory(&self.segments);
+                run(&memory)?;
+                return init.protections.mprotect_final(&memory);
+            }
+            run(&self.segments)
         })
     }
 
@@ -216,6 +230,10 @@ pub struct ElfModule<
 
     /// Initialization and finalization behavior resolved during relocation.
     pub(crate) lifecycle: OnceCell<LifecycleHandlers>,
+
+    /// Taken once by the initializer, including when initialization is deferred.
+    #[cfg(feature = "object")]
+    pub(crate) object_init: spin::Mutex<Option<Box<crate::object::ObjectInit<R>>>>,
 
     /// Dependency search metadata.
     pub(crate) search: ModuleSearch,

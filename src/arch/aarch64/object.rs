@@ -3,21 +3,19 @@ use crate::{
     Result,
     elf::{ElfRelType, ElfRelocationType},
     memory::{ImageMemoryExt, VmAddr},
-    object::{ObjectBackend, ObjectContext},
+    object::{ObjectBackend, ObjectContext, SlotKind},
 };
 use elf::abi::*;
 
 impl ObjectBackend<Self> for AArch64Arch {
     // ldr x16, .+8; br x16; .quad target
     const PLT_ENTRY_SIZE: usize = 16;
-    fn needs_got(kind: ElfRelocationType) -> bool {
-        matches!(
-            kind.raw(),
-            R_AARCH64_ADR_GOT_PAGE | R_AARCH64_LD64_GOT_LO12_NC
-        )
-    }
-    fn needs_plt(kind: ElfRelocationType) -> bool {
-        matches!(kind.raw(), R_AARCH64_CALL26 | R_AARCH64_JUMP26)
+    fn required_slots(kind: ElfRelocationType) -> SlotKind {
+        match kind.raw() {
+            R_AARCH64_ADR_GOT_PAGE | R_AARCH64_LD64_GOT_LO12_NC => SlotKind::Got,
+            R_AARCH64_CALL26 | R_AARCH64_JUMP26 => SlotKind::Plt,
+            _ => SlotKind::None,
+        }
     }
     fn relocate(
         &mut self,
@@ -26,7 +24,7 @@ impl ObjectBackend<Self> for AArch64Arch {
         place: VmAddr,
     ) -> Result<()> {
         let kind = rel.r_type().raw();
-        let sym = if Self::needs_got(rel.r_type()) {
+        let sym = if Self::required_slots(rel.r_type()) == SlotKind::Got {
             ctx.got(rel.r_symbol())?
         } else {
             ctx.symbol_addr(rel.r_symbol())

@@ -3,7 +3,7 @@ use crate::{
     Result,
     elf::{ElfRelType, ElfRelocationType},
     memory::{ImageMemoryExt, VmAddr},
-    object::{ObjectBackend, ObjectContext},
+    object::{ObjectBackend, ObjectContext, SlotKind},
 };
 
 const R_LARCH_32: u32 = 1;
@@ -29,8 +29,11 @@ const R_LARCH_64_PCREL: u32 = 109;
 const R_LARCH_CALL36: u32 = 110;
 
 impl ObjectBackend<Self> for LoongArch64Arch {
-    fn needs_got(k: ElfRelocationType) -> bool {
-        matches!(k.raw(), R_LARCH_GOT_PC_HI20 | R_LARCH_GOT_PC_LO12)
+    fn required_slots(kind: ElfRelocationType) -> SlotKind {
+        match kind.raw() {
+            R_LARCH_GOT_PC_HI20 | R_LARCH_GOT_PC_LO12 => SlotKind::Got,
+            _ => SlotKind::None,
+        }
     }
     fn relocate(
         &mut self,
@@ -39,7 +42,7 @@ impl ObjectBackend<Self> for LoongArch64Arch {
         place: VmAddr,
     ) -> Result<()> {
         let k = rel.r_type().raw();
-        let sym = if Self::needs_got(rel.r_type()) {
+        let sym = if Self::required_slots(rel.r_type()) == SlotKind::Got {
             ctx.got(rel.r_symbol())?
         } else {
             ctx.symbol_addr(rel.r_symbol())

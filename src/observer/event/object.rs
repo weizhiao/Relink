@@ -43,7 +43,8 @@ impl<'event, L: ElfLayout> SectionLayoutEvent<'event, L> {
         self.placements[id.index()] = Some(SectionPlacement::Place(group));
     }
 
-    /// Excludes `id` from object section layout.
+    /// Excludes `id` and its symbols from the object layout and default exports.
+    /// Relocation fails if a retained relocation references a skipped definition.
     #[inline]
     pub fn skip(&mut self, id: ElfSectionId) {
         self.placements[id.index()] = Some(SectionPlacement::Skip);

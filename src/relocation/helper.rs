@@ -4,7 +4,7 @@ use crate::{
     entity::push_unique,
     hint::unlikely,
     image::{ElfCore, Module, ModuleInstanceId, ModuleState},
-    memory::{ImageMemory, RegionAccess, VmAddr},
+    memory::{RegionAccess, VmAddr},
     observer::{HandleResult, RelocationEvent, RelocationObserver, SymbolBindingEvent},
     relocate_context_error,
     relocation::{BindingEffect, RelocationArch, SymDef, SymbolResolver},
@@ -118,7 +118,6 @@ pub(crate) struct RelocHelper<
     R: RegionAccess,
     Tls: TlsResolver<Arch> + 'static,
     Obs: ?Sized,
-    Memory = &'find ElfSegments<R>,
 > {
     pub(crate) core: &'find ElfCore<D, Arch, R, Tls>,
     resolver: &'find SymbolResolver<'find, Arch>,
@@ -126,25 +125,20 @@ pub(crate) struct RelocHelper<
     pub(crate) split_tlsdesc: BTreeMap<(usize, isize), TlsDescBinding>,
     bindings: BindingDeps,
     symbols: SymbolTableView<'find, Arch::Layout>,
-    memory: Memory,
     pub(crate) observer: &'find mut Obs,
 }
 
-impl<'find, D, Arch, R, Tls, Obs, Memory> RelocHelper<'find, D, Arch, R, Tls, Obs, Memory>
+impl<'find, D, Arch, R, Tls, Obs> RelocHelper<'find, D, Arch, R, Tls, Obs>
 where
     D: Send + Sync + 'static,
     Arch: RelocationArch,
     R: RegionAccess,
     Tls: TlsResolver<Arch>,
     Obs: RelocationObserver<Arch> + ?Sized,
-    Memory: ImageMemory,
 {
     pub(crate) fn new(
         core: &'find ElfCore<D, Arch, R, Tls>,
         resolver: &'find SymbolResolver<'find, Arch>,
-        bindings: BindingDeps,
-        symbols: SymbolTableView<'find, Arch::Layout>,
-        memory: Memory,
         observer: &'find mut Obs,
     ) -> Self {
         Self {
@@ -152,9 +146,8 @@ where
             resolver,
             symbol_cache: None,
             split_tlsdesc: Default::default(),
-            bindings,
-            symbols,
-            memory,
+            bindings: BindingDeps::default(),
+            symbols: core.inner.exports.elf_symbols().view(),
             observer,
         }
     }
@@ -165,8 +158,8 @@ where
     }
 
     #[inline]
-    pub(crate) fn memory(&self) -> &Memory {
-        &self.memory
+    pub(crate) fn memory(&self) -> &ElfSegments<R> {
+        self.core.segments()
     }
 
     #[inline]
@@ -175,11 +168,11 @@ where
         rel: &'a ElfRelType<Arch>,
         place: VmAddr,
     ) -> (RelocationEvent<'a, D, Arch, R, Tls>, &'a mut Obs) {
-        let event = RelocationEvent::new(
+        let event = RelocationEvent::dynamic(
             self.core,
             rel,
             place,
-            &self.memory,
+            self.core.segments(),
             self.resolver,
             &mut self.bindings,
             self.symbols,
@@ -195,17 +188,6 @@ where
     ) -> Result<HandleResult> {
         let (mut event, observer) = self.event(rel, place);
         observer.on_relocation_pre(&mut event)
-    }
-
-    #[cfg(feature = "object")]
-    #[inline]
-    pub(crate) fn handle_post(
-        &mut self,
-        rel: &ElfRelType<Arch>,
-        place: VmAddr,
-    ) -> Result<HandleResult> {
-        let (mut event, observer) = self.event(rel, place);
-        observer.on_relocation_post(&mut event)
     }
 
     pub(crate) fn relocate_custom_tlsdesc(

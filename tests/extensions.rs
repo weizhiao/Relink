@@ -5,9 +5,10 @@ mod fixtures;
 use elf_loader::{
     AddressSpaceId, Domain, Loader, Relocator, Result,
     arch::NativeArch,
+    error::CustomError,
     input::ElfBinary,
     memory::{RegionAccess, VmAddr},
-    observer::{RelocatedEvent, RelocationObserver, SymbolBindingEvent},
+    observer::{LoadObserver, RelocatedEvent, RelocationObserver, SymbolBindingEvent},
     relocation::BindingMode,
     tls::TlsResolver,
 };
@@ -21,9 +22,7 @@ fn observe_dynamic_and_object() -> Result<()> {
         elf::ElfSectionId,
         image::SymbolMap,
         memory::ImageMemory,
-        observer::{
-            BeforeLoadEvent, LoadHeaders, LoadObserver, RelocatedImage, SectionLayoutEvent,
-        },
+        observer::{BeforeLoadEvent, LoadHeaders, RelocatedImage, SectionLayoutEvent},
     };
 
     struct Observe;
@@ -120,6 +119,118 @@ fn observe_dynamic_and_object() -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "object")]
+#[test]
+fn object_section_lifetimes() -> Result<()> {
+    use elf_loader::{
+        object::{SectionGroups, SectionLifetime},
+        observer::{HandleResult, RelocationEvent, SectionGroup, SectionLayoutEvent},
+        os::ProtFlags,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct Layout(SectionGroup);
+    impl LoadObserver for Layout {
+        fn on_section_layout(&mut self, event: &mut SectionLayoutEvent<'_>) -> Result<()> {
+            let find = |name| event.sections().find_section(name).unwrap();
+            let (skip, init) = (find(".discard"), find(".temporary"));
+            event.skip(skip);
+            event.place(init, self.0);
+            Ok(())
+        }
+    }
+
+    struct Init {
+        calls: Arc<AtomicUsize>,
+        temporary: Option<VmAddr>,
+    }
+    impl RelocationObserver for Init {
+        fn on_relocation_pre<
+            D: Send + Sync + 'static,
+            R: RegionAccess,
+            T: TlsResolver<NativeArch>,
+        >(
+            &mut self,
+            event: &mut RelocationEvent<'_, D, NativeArch, R, T>,
+        ) -> Result<HandleResult> {
+            if event.symbol().is_some_and(|s| s.name() == b"temporary") {
+                self.temporary = event.bind_symbol()?;
+            }
+            Ok(HandleResult::Unhandled)
+        }
+
+        fn on_relocated<D: Send + Sync + 'static, R: RegionAccess, T: TlsResolver<NativeArch>>(
+            &mut self,
+            mut event: RelocatedEvent<'_, D, NativeArch, R, T>,
+        ) -> Result<()> {
+            let calls = self.calls.clone();
+            event.lifecycle_mut().set_init_hook(move |event| {
+                assert_eq!(event.lifecycle().func_addrs().count(), 1);
+                calls.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            });
+            Ok(())
+        }
+    }
+
+    let rw = ProtFlags::PROT_READ | ProtFlags::PROT_WRITE;
+    let mut groups = SectionGroups::default();
+    let init = groups.define(rw, rw, 0, SectionLifetime::Init);
+    let loader = Loader::new();
+    let mut run = loader
+        .run(Domain::native(AddressSpaceId::PROCESS))
+        .with_object_section_groups(groups)
+        .with_observer(Layout(init));
+    let compile_object =
+        |output, flag| compile("tests/fixtures/sections.c", output, &["-c", "-fPIC", flag]);
+    let path = compile_object("sections.o", "-DKEEP=0");
+    let raw = run.load_object(path.clone())?;
+    let sections = raw.sections();
+    let lifetime = |name| sections.lifetime(sections.find_section(name).unwrap());
+    assert_eq!(lifetime(".discard"), None);
+    assert_eq!(lifetime(".temporary"), Some(SectionLifetime::Init));
+    assert_eq!(lifetime(".text"), Some(SectionLifetime::Core));
+
+    let temporary = sections
+        .mapped_section(sections.find_section(".temporary").unwrap())
+        .unwrap();
+    let expected = VmAddr::new(temporary.sh_addr());
+    let mut observer = Init {
+        calls: Arc::new(AtomicUsize::new(0)),
+        temporary: None,
+    };
+    let object = Relocator::new()
+        .defer_init()
+        .run(raw)
+        .with_observer(&mut observer)
+        .relocate()?;
+    assert_eq!(observer.temporary, Some(expected));
+    assert_eq!(observer.calls.load(Ordering::Relaxed), 0);
+    assert!(unsafe { object.get::<*const i32>("discarded") }?.is_none());
+    assert!(unsafe { object.get::<*const i32>("temporary") }?.is_none());
+    object.initialize()?;
+    object.initialize()?;
+    assert_eq!(observer.calls.load(Ordering::Relaxed), 1);
+    let value = unsafe { object.require::<extern "C" fn() -> i32>("value") }?;
+    assert_eq!(value(), 42);
+
+    let rejected = Relocator::new()
+        .defer_init()
+        .run(run.load_object(path)?)
+        .with_observer(RejectInit)
+        .relocate()?;
+    assert!(rejected.initialize().is_err());
+    assert!(rejected.initialize().is_err());
+
+    let raw = run.load_object(compile_object("referenced.o", "-DKEEP=1"))?;
+    let error = Relocator::new().run(raw).relocate().unwrap_err();
+    assert!(error.to_string().contains("unmapped section"), "{error}");
+    Ok(())
+}
+
 struct OverrideAdd;
 
 impl RelocationObserver for OverrideAdd {
@@ -163,23 +274,23 @@ fn override_constructor_call() -> Result<()> {
     Ok(())
 }
 
+struct RejectInit;
+impl LoadObserver for RejectInit {}
+impl RelocationObserver for RejectInit {
+    fn on_relocated<D: Send + Sync + 'static, R: RegionAccess, T: TlsResolver<NativeArch>>(
+        &mut self,
+        mut event: RelocatedEvent<'_, D, NativeArch, R, T>,
+    ) -> Result<()> {
+        event
+            .lifecycle_mut()
+            .set_init_hook(|_| Err(CustomError::message("init rejected").into()));
+        Ok(())
+    }
+}
+
 #[test]
 fn retry_failed_load_rollback() -> Result<()> {
-    use elf_loader::{Error, LinkContext, Linker, error::CustomError, observer::LoadObserver};
-
-    struct RejectInit;
-    impl LoadObserver for RejectInit {}
-    impl RelocationObserver for RejectInit {
-        fn on_relocated<D: Send + Sync + 'static, R: RegionAccess, T: TlsResolver<NativeArch>>(
-            &mut self,
-            mut event: RelocatedEvent<'_, D, NativeArch, R, T>,
-        ) -> Result<()> {
-            event
-                .lifecycle_mut()
-                .set_init_hook(|_| Err(CustomError::message("init rejected").into()));
-            Ok(())
-        }
-    }
+    use elf_loader::{Error, LinkContext, Linker};
 
     let path = compile(
         "tests/fixtures/points.c",

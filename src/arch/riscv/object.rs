@@ -2,7 +2,7 @@ use crate::{
     ByteRepr, RelocReason, Result,
     elf::{ElfLayout, ElfRelEntry, ElfRelType, ElfRelocationType, ElfWord},
     memory::{ImageMemory, ImageMemoryExt, VmAddr, VmOffset},
-    object::{ObjectBackend, ObjectContext, ObjectSections, section_entries},
+    object::{ObjectBackend, ObjectContext, ObjectSections, SlotKind, section_entries},
     relocation::RelocationArch,
 };
 use elf::abi::*;
@@ -288,13 +288,12 @@ impl<A: RelocationArch> ObjectBackend<A> for RiscVObject {
     }
 
     #[inline]
-    fn needs_got(r_type: ElfRelocationType) -> bool {
-        matches!(r_type.raw(), R_RISCV_GOT_HI20 | R_RISCV_CALL_PLT)
-    }
-
-    #[inline]
-    fn needs_plt(r_type: ElfRelocationType) -> bool {
-        r_type.raw() == R_RISCV_CALL_PLT
+    fn required_slots(kind: ElfRelocationType) -> SlotKind {
+        match kind.raw() {
+            R_RISCV_GOT_HI20 => SlotKind::Got,
+            R_RISCV_CALL_PLT => SlotKind::GotPlt,
+            _ => SlotKind::None,
+        }
     }
 }
 

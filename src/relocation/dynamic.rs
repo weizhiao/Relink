@@ -10,9 +10,7 @@ use crate::{
     logging,
     memory::{ImageMemory, ImageMemoryExt, MappedView, RegionAccess, VmOffset},
     observer::{RelocatedEvent, RelocatedImage, RelocationObserver},
-    relocation::{
-        BindingDeps, BindingMode, RelocHelper, RelocateArgs, RelocationArch, SymbolResolver,
-    },
+    relocation::{BindingMode, RelocHelper, RelocateArgs, RelocationArch, SymbolResolver},
     runtime::CodeContext,
     tls::{TlsRelocOutcome, TlsResolver},
 };
@@ -103,14 +101,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
             self.symbolic(),
             lookup_order,
         );
-        let mut helper = RelocHelper::new(
-            &self,
-            &resolver,
-            BindingDeps::default(),
-            self.inner.exports.elf_symbols().view(),
-            self.segments(),
-            observer,
-        );
+        let mut helper = RelocHelper::new(&self, &resolver, observer);
 
         if !relocation.is_empty() {
             self.relocate_relative(helper.memory())?

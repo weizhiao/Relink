@@ -3,7 +3,7 @@ use crate::{
     Result,
     elf::{ElfRelType, ElfRelocationType},
     memory::{ImageMemoryExt, VmAddr},
-    object::{ObjectBackend, ObjectContext},
+    object::{ObjectBackend, ObjectContext, SlotKind},
 };
 
 const R_386_32: u32 = 1;
@@ -15,8 +15,11 @@ const R_386_GOTPC: u32 = 10;
 const R_386_GOT32X: u32 = 43;
 
 impl ObjectBackend<Self> for X86Arch {
-    fn needs_got(kind: ElfRelocationType) -> bool {
-        matches!(kind.raw(), R_386_GOT32 | R_386_GOT32X | R_386_GOTPC)
+    fn required_slots(kind: ElfRelocationType) -> SlotKind {
+        match kind.raw() {
+            R_386_GOT32 | R_386_GOT32X | R_386_GOTPC => SlotKind::Got,
+            _ => SlotKind::None,
+        }
     }
 
     fn relocate(

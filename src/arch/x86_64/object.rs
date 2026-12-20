@@ -3,7 +3,7 @@ use crate::{
     arch::x86_64::X86_64Arch,
     elf::{ElfRelEntry, ElfRelType, ElfRelocationType},
     memory::{ImageMemoryExt, VmAddr},
-    object::{ObjectBackend, ObjectContext},
+    object::{ObjectBackend, ObjectContext, SlotKind},
 };
 use elf::abi::*;
 
@@ -80,15 +80,11 @@ impl ObjectBackend<Self> for X86_64Arch {
     }
 
     #[inline]
-    fn needs_got(r_type: ElfRelocationType) -> bool {
-        matches!(
-            r_type.raw(),
-            R_X86_64_GOTPCREL | R_X86_64_GOTPCRELX | R_X86_64_REX_GOTPCRELX | R_X86_64_PLT32
-        )
-    }
-
-    #[inline]
-    fn needs_plt(r_type: ElfRelocationType) -> bool {
-        r_type.raw() == R_X86_64_PLT32
+    fn required_slots(kind: ElfRelocationType) -> SlotKind {
+        match kind.raw() {
+            R_X86_64_GOTPCREL | R_X86_64_GOTPCRELX | R_X86_64_REX_GOTPCRELX => SlotKind::Got,
+            R_X86_64_PLT32 => SlotKind::GotPlt,
+            _ => SlotKind::None,
+        }
     }
 }

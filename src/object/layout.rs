@@ -1,11 +1,9 @@
-use super::{ObjectBackend, ObjectSections};
+use super::{ObjectSections, RelocationSlots};
 use crate::{
-    AlignedBytes, MmapError, ParseShdrError, Result,
-    elf::{
-        ElfLayout, ElfRelEntry, ElfSectionFlags, ElfSectionId, ElfSectionType, ElfShdr, ElfWord,
-    },
+    MmapError, ParseShdrError, Result,
+    elf::{ElfLayout, ElfSectionFlags, ElfSectionType, ElfShdr, ElfWord},
     entity::{EntityRef, PrimaryMap},
-    input::{ElfReader, ElfReaderExt},
+    input::ElfReader,
     memory::{ImageMemory, RegionAccess, VmAddr, VmOffset, roundup},
     observer::{LoadObserver, SectionLayoutEvent},
     os::{Mmap, ProtFlags, SpaceInit, SpaceLayout},
@@ -14,11 +12,9 @@ use crate::{
         CopyRegion, ElfSegment, ElfSegments, MemoryProtection, SegmentContent, populate_segments,
         protect_segments,
     },
-    sync::Arc,
 };
 use alloc::vec::Vec;
-use core::{mem::size_of, ptr::NonNull};
-use hashbrown::HashMap;
+use core::ptr::NonNull;
 
 /// Convert section flags to memory protection flags
 pub(crate) fn section_prot(sh_flags: ElfSectionFlags) -> ProtFlags {
@@ -32,6 +28,18 @@ pub(crate) fn section_prot(sh_flags: ElfSectionFlags) -> ProtFlags {
     prot
 }
 
+/// Mappings and protection changes needed only until constructors finish.
+pub(crate) struct ObjectInit<R: RegionAccess> {
+    pub(crate) segments: Option<ElfSegments<R>>,
+    pub(crate) protections: SectionSegments,
+}
+
+impl<R: RegionAccess> ObjectInit<R> {
+    pub(crate) fn memory<'a>(&'a self, core: &'a ElfSegments<R>) -> ObjectSegmentView<'a, R> {
+        ObjectSegmentView::new(core, self.segments.as_ref())
+    }
+}
+
 /// Manages segments created from ELF section headers
 pub(crate) struct SectionSegments {
     core: SectionSegmentSet,
@@ -41,7 +49,7 @@ pub(crate) struct SectionSegments {
 pub(crate) struct ObjectLayout<R: RegionAccess> {
     pub(crate) sections: SectionSegments,
     pub(crate) segments: ObjectSegments<R>,
-    pub(crate) slots: PltGotSection,
+    pub(crate) slots: RelocationSlots,
 }
 
 pub(crate) struct ObjectSegments<R: RegionAccess> {
@@ -206,28 +214,11 @@ pub enum SectionLifetime {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct SectionGroupDef {
+struct SectionGroupDef {
     init_prot: ProtFlags,
     final_prot: ProtFlags,
     order: usize,
     lifetime: SectionLifetime,
-}
-
-impl SectionGroupDef {
-    #[inline]
-    pub(crate) const fn new(
-        init_prot: ProtFlags,
-        final_prot: ProtFlags,
-        order: usize,
-        lifetime: SectionLifetime,
-    ) -> Self {
-        Self {
-            init_prot,
-            final_prot,
-            order,
-            lifetime,
-        }
-    }
 }
 
 /// Configurable section layout groups used while loading relocatable objects.
@@ -279,25 +270,12 @@ impl SectionGroups {
         order: usize,
         lifetime: SectionLifetime,
     ) -> SectionGroup {
-        self.defs
-            .push(SectionGroupDef::new(init_prot, final_prot, order, lifetime))
-    }
-
-    pub(crate) fn sorted_defs(&self) -> Vec<(SectionGroup, SectionGroupDef)> {
-        let mut defs: Vec<_> = self.defs.iter().map(|(group, def)| (group, *def)).collect();
-        defs.sort_by_key(|(group, def)| {
-            (
-                def.order,
-                matches!(def.lifetime, SectionLifetime::Init),
-                group.index(),
-            )
-        });
-        defs
-    }
-
-    #[inline]
-    pub(crate) fn def(&self, group: SectionGroup) -> Option<SectionGroupDef> {
-        self.defs.get(group).copied()
+        self.defs.push(SectionGroupDef {
+            init_prot,
+            final_prot,
+            order,
+            lifetime,
+        })
     }
 }
 
@@ -305,37 +283,6 @@ impl SectionGroups {
 pub(crate) enum SectionPlacement {
     Place(SectionGroup),
     Skip,
-}
-
-/// Final object section layout choices collected from [`SectionLayoutEvent`].
-pub(crate) struct SectionLayoutPlan {
-    groups: Arc<SectionGroups>,
-    placements: Vec<SectionPlacement>,
-}
-
-impl SectionLayoutPlan {
-    #[inline]
-    pub(crate) fn placement(&self, id: ElfSectionId) -> SectionPlacement {
-        self.placements[id.index()]
-    }
-
-    #[inline]
-    fn placement_group_def(
-        &self,
-        id: ElfSectionId,
-    ) -> Result<Option<(SectionGroup, SectionGroupDef)>> {
-        match self.placement(id) {
-            SectionPlacement::Place(group) => self
-                .groups
-                .def(group)
-                .map(|def| (group, def))
-                .map(Some)
-                .ok_or_else(|| {
-                    ParseShdrError::malformed("section layout group is not defined").into()
-                }),
-            SectionPlacement::Skip => Ok(None),
-        }
-    }
 }
 
 fn default_section_group(flags: ElfSectionFlags) -> SectionGroup {
@@ -348,49 +295,6 @@ fn default_section_group(flags: ElfSectionFlags) -> SectionGroup {
         EXEC_SECTION_GROUP,
         WRITE_EXEC_SECTION_GROUP,
     ][index]
-}
-
-fn create_section_plan<L: ElfLayout>(
-    sections: &ObjectSections<L>,
-    groups: Arc<SectionGroups>,
-    placement_overrides: Vec<Option<SectionPlacement>>,
-) -> SectionLayoutPlan {
-    debug_assert_eq!(sections.headers().len(), placement_overrides.len());
-
-    let placements = sections
-        .headers()
-        .iter()
-        .enumerate()
-        .map(|(index, shdr)| {
-            placement_overrides[index].unwrap_or_else(|| {
-                if shdr.flags().contains(ElfSectionFlags::ALLOC) {
-                    SectionPlacement::Place(default_section_group(shdr.flags()))
-                } else {
-                    SectionPlacement::Place(STAGING_SECTION_GROUP)
-                }
-            })
-        })
-        .collect();
-    SectionLayoutPlan { groups, placements }
-}
-
-fn add_slot_section<L: ElfLayout>(
-    sections: &mut ObjectSections<L>,
-    name: &str,
-    count: usize,
-    entry_size: usize,
-    alignment: usize,
-    flags: ElfSectionFlags,
-) -> Result<Option<ElfSectionId>> {
-    if count == 0 {
-        return Ok(None);
-    }
-    let size = count
-        .checked_mul(entry_size)
-        .filter(|&size| size != 0 && L::Word::from_usize(size).to_usize() == size)
-        .ok_or_else(|| ParseShdrError::malformed("invalid relocation slot section size"))?;
-    let header = ElfShdr::nobits(ElfSectionFlags::ALLOC | flags, size, alignment, entry_size);
-    Ok(Some(sections.push_section(name, header)))
 }
 
 struct SectionSegment {
@@ -491,7 +395,7 @@ impl SectionSegments {
         sections: &mut ObjectSections<Arch::Layout>,
         object: &impl ElfReader,
         page_size: usize,
-        groups: Arc<SectionGroups>,
+        groups: &SectionGroups,
         observer: &mut Obs,
         mapper: &M,
     ) -> Result<ObjectLayout<M::Region>>
@@ -500,77 +404,59 @@ impl SectionSegments {
         Obs: LoadObserver<D, Arch>,
         M: Mmap + ?Sized,
     {
-        let mut pltgot = PltGotSection::reserve::<Arch>(sections.headers(), object)?;
-
-        let word_size = size_of::<<Arch::Layout as ElfLayout>::Word>();
-        let got = add_slot_section(
-            sections,
-            ".relink.got",
-            pltgot.got.len(),
-            word_size,
-            word_size,
-            ElfSectionFlags::WRITE,
-        )?;
-        let plt = add_slot_section(
-            sections,
-            ".relink.plt",
-            pltgot.plt.len(),
-            Arch::ObjectBackend::PLT_ENTRY_SIZE,
-            word_size,
-            ElfSectionFlags::EXECINSTR,
-        )?;
+        let mut slots = RelocationSlots::reserve::<Arch>(sections.headers(), object)?;
+        let (got, plt) = slots.create_sections::<Arch>(sections)?;
         let mut event = SectionLayoutEvent::new(sections);
         observer.on_section_layout(&mut event)?;
-        let placement_overrides = event.into_placements();
-        let plan = create_section_plan(sections, groups, placement_overrides);
-        let mut units = create_section_units::<Arch::Layout>(&plan);
-
-        for (index, shdr) in sections.headers_mut().iter_mut().enumerate() {
-            let id = ElfSectionId::new(index);
-            if let Some((group, _)) = plan.placement_group_def(id)? {
-                add_section_to_units(&mut units, group, shdr)?
-            }
+        // Index by group until all sections have been assigned, then sort for mapping.
+        let mut units: Vec<_> = groups
+            .defs
+            .iter()
+            .map(|(_, def)| SectionUnit::new(*def))
+            .collect();
+        let placements = event.into_placements();
+        let mut lifetimes = Vec::with_capacity(placements.len());
+        for (shdr, placement) in sections.headers_mut().iter_mut().zip(placements) {
+            let group = match placement {
+                Some(SectionPlacement::Skip) => {
+                    lifetimes.push(None);
+                    continue;
+                }
+                Some(SectionPlacement::Place(group)) => group,
+                None if shdr.flags().contains(ElfSectionFlags::ALLOC) => {
+                    default_section_group(shdr.flags())
+                }
+                None => STAGING_SECTION_GROUP,
+            };
+            let unit = units
+                .get_mut(group.index())
+                .ok_or_else(|| ParseShdrError::malformed("section layout group is not defined"))?;
+            lifetimes.push(Some(unit.def.lifetime));
+            unit.add_section(shdr);
         }
+        units.sort_by_key(|unit| (unit.def.order, unit.def.lifetime == SectionLifetime::Init));
         let mut core = SectionSegmentSet::default();
         let mut init = SectionSegmentSet::default();
-        for (_, unit) in &mut units {
-            let segment_set = match unit.lifetime {
+        for unit in &mut units {
+            let segment_set = match unit.def.lifetime {
                 SectionLifetime::Core => &mut core,
                 SectionLifetime::Init => &mut init,
             };
             if let Some(segment) = unit.create_segment(&mut segment_set.total_size, page_size) {
-                segment_set.push(segment, unit.final_prot);
+                segment_set.push(segment, unit.def.final_prot);
             }
         }
         drop(units);
 
         let section_segments = Self { core, init };
         let segments = section_segments.load_segments(mapper, object)?;
-        Self::rebase_loaded_sections(sections.headers_mut(), &plan, &segments)?;
-        sections.set_layout_metadata(&plan.placements);
-        let mapped_address = |id| {
-            sections
-                .mapped_section(id)
-                .map(|section| VmAddr::new(section.sh_addr()))
-        };
-        if let Some(base) = got.and_then(mapped_address) {
-            pltgot.got_base = base;
-        } else {
-            pltgot.got.clear();
-            pltgot.got_base = sections
-                .find_section(".got")
-                .and_then(mapped_address)
-                .unwrap_or_else(VmAddr::null);
-        }
-        if let Some(base) = plt.and_then(mapped_address) {
-            pltgot.plt_base = base;
-        } else {
-            pltgot.plt.clear();
-        }
+        Self::rebase_loaded_sections(sections.headers_mut(), &lifetimes, &segments)?;
+        sections.set_lifetimes(lifetimes.into_boxed_slice());
+        slots.bind_sections(sections, got, plt);
         Ok(ObjectLayout {
             sections: section_segments,
             segments,
-            slots: pltgot,
+            slots,
         })
     }
 
@@ -618,17 +504,15 @@ impl SectionSegments {
 
     fn rebase_loaded_sections<L: ElfLayout, R>(
         shdrs: &mut [ElfShdr<L>],
-        plan: &SectionLayoutPlan,
+        lifetimes: &[Option<SectionLifetime>],
         segments: &ObjectSegments<R>,
     ) -> Result<()>
     where
         R: RegionAccess,
     {
-        for (index, shdr) in shdrs.iter_mut().enumerate() {
-            let Some((_, group_def)) = plan.placement_group_def(ElfSectionId::new(index))? else {
-                continue;
-            };
-            let base = segments.base_for(group_def.lifetime);
+        for (shdr, lifetime) in shdrs.iter_mut().zip(lifetimes) {
+            let Some(lifetime) = lifetime else { continue };
+            let base = segments.base_for(*lifetime);
             let address = (base + VmOffset::new(shdr.sh_addr())).get();
             let last = address
                 .checked_add(shdr.sh_size().saturating_sub(1))
@@ -643,64 +527,16 @@ impl SectionSegments {
     }
 }
 
-/// Manages PLT (Procedure Linkage Table) and GOT (Global Offset Table) sections
-pub(crate) struct PltGotSection {
-    pub(super) got_base: VmAddr,
-    pub(super) plt_base: VmAddr,
-    pub(super) got: HashMap<usize, usize>,
-    pub(super) plt: HashMap<usize, usize>,
-}
-
-impl PltGotSection {
-    fn reserve<Arch: RelocationArch>(
-        shdrs: &[ElfShdr<Arch::Layout>],
-        reader: &impl ElfReader,
-    ) -> Result<Self> {
-        let mut got = HashMap::new();
-        let mut plt = HashMap::new();
-        let mut scratch = AlignedBytes::default();
-        for section in shdrs
-            .iter()
-            .filter(|s| s.section_type() == Arch::Relocation::SECTION_TYPE)
-        {
-            for rel in reader.read_slice::<Arch::Relocation>(
-                section.sh_offset(),
-                section.sh_size(),
-                &mut scratch,
-            )? {
-                if Arch::ObjectBackend::needs_got(rel.r_type()) {
-                    let next = got.len();
-                    got.entry(rel.r_symbol()).or_insert(next);
-                }
-                if Arch::ObjectBackend::needs_plt(rel.r_type()) {
-                    let next = plt.len();
-                    plt.entry(rel.r_symbol()).or_insert(next);
-                }
-            }
-        }
-        Ok(Self {
-            got,
-            plt,
-            got_base: VmAddr::null(),
-            plt_base: VmAddr::null(),
-        })
-    }
-}
-
 struct SectionUnit<'shdr, L: ElfLayout> {
-    init_prot: ProtFlags,
-    final_prot: ProtFlags,
-    lifetime: SectionLifetime,
+    def: SectionGroupDef,
     content_sections: Vec<&'shdr mut ElfShdr<L>>,
     zero_sections: Vec<&'shdr mut ElfShdr<L>>,
 }
 
 impl<'shdr, L: ElfLayout> SectionUnit<'shdr, L> {
-    fn new(init_prot: ProtFlags, final_prot: ProtFlags, lifetime: SectionLifetime) -> Self {
+    fn new(def: SectionGroupDef) -> Self {
         Self {
-            init_prot,
-            final_prot,
-            lifetime,
+            def,
             content_sections: Vec::new(),
             zero_sections: Vec::new(),
         }
@@ -748,40 +584,10 @@ impl<'shdr, L: ElfLayout> SectionUnit<'shdr, L> {
         *base_offset += total_size;
         Some(ElfSegment {
             offset: VmOffset::new(segment_start),
-            prot: self.init_prot,
+            prot: self.def.init_prot,
             len: total_size,
             page_size,
             content: SegmentContent::Scattered(copy_regions),
         })
     }
-}
-
-fn create_section_units<L: ElfLayout>(
-    plan: &SectionLayoutPlan,
-) -> Vec<(SectionGroup, SectionUnit<'_, L>)> {
-    plan.groups
-        .sorted_defs()
-        .into_iter()
-        .map(|(group, def)| {
-            (
-                group,
-                SectionUnit::new(def.init_prot, def.final_prot, def.lifetime),
-            )
-        })
-        .collect()
-}
-
-fn add_section_to_units<'shdr, L: ElfLayout>(
-    units: &mut [(SectionGroup, SectionUnit<'shdr, L>)],
-    group: SectionGroup,
-    shdr: &'shdr mut ElfShdr<L>,
-) -> Result<()> {
-    let Some((_, unit)) = units
-        .iter_mut()
-        .find(|(unit_group, _)| *unit_group == group)
-    else {
-        return Err(ParseShdrError::malformed("section layout group is not defined").into());
-    };
-    unit.add_section(shdr);
-    Ok(())
 }

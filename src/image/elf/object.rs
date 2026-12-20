@@ -5,9 +5,8 @@
 //! contain code and data that need to be relocated before they can be executed.
 
 use crate::object::{
-    ObjectSections, ObjectSymbolTable, PltGotSection, SectionSegments, layout::ObjectLayout,
+    ObjectInit, ObjectSections, ObjectSymbolTable, RelocationSlots, layout::ObjectLayout,
 };
-use crate::segment::ElfSegments;
 use crate::{
     Result,
     arch::NativeArch,
@@ -45,13 +44,10 @@ pub struct RawObject<
     pub(crate) sections: ObjectSections<Arch::Layout>,
 
     /// PLT/GOT section information.
-    pub(crate) pltgot: PltGotSection,
+    pub(crate) slots: RelocationSlots,
 
-    /// Section segment layout and protection metadata.
-    pub(crate) section_segments: SectionSegments,
-
-    /// Initialization-only mapped memory.
-    pub(crate) init_segments: Option<ElfSegments<R>>,
+    /// Memory and permissions retained until initialization completes.
+    pub(crate) init: ObjectInit<R>,
 }
 
 impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>> Deref
@@ -86,6 +82,7 @@ where
             runtime: CoreRuntime::new(owner, None),
             state: ModuleState::new(source_id, domain.id()),
             lifecycle: OnceCell::new(),
+            object_init: Default::default(),
             search: ModuleSearch::from_dynamic(path, None, None, None),
             exports: ExportTable::pending_object(),
             user_data,
@@ -98,9 +95,11 @@ where
             core: ElfCore { inner },
             symtab_id,
             sections,
-            pltgot: layout.slots,
-            section_segments: layout.sections,
-            init_segments,
+            slots: layout.slots,
+            init: ObjectInit {
+                protections: layout.sections,
+                segments: init_segments,
+            },
         })
     }
 

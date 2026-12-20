@@ -10,6 +10,12 @@ use crate::{
     tls::{TlsDescBinding, TlsResolver},
 };
 
+enum RelocationBinding<'a, Arch: RelocationArch> {
+    Dynamic(&'a SymbolResolver<'a, Arch>, &'a mut BindingDeps),
+    #[cfg(feature = "object")]
+    Object,
+}
+
 /// Context passed to relocation observer hooks.
 ///
 /// This struct provides access to the relocation entry, the module being relocated,
@@ -25,8 +31,7 @@ pub struct RelocationEvent<
     rel: &'a ElfRelType<Arch>,
     place: VmAddr,
     memory: &'a dyn ImageMemory,
-    resolver: &'a SymbolResolver<'a, Arch>,
-    bindings: &'a mut BindingDeps,
+    binding: RelocationBinding<'a, Arch>,
     symbols: SymbolTableView<'a, Arch::Layout>,
     pub(crate) tls_descriptor: Option<&'a TlsDescBinding>,
 }
@@ -34,9 +39,8 @@ pub struct RelocationEvent<
 impl<'a, D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
     RelocationEvent<'a, D, Arch, R, Tls>
 {
-    /// Construct a new `RelocationEvent`.
     #[inline]
-    pub(crate) const fn new(
+    pub(crate) const fn dynamic(
         core: &'a ElfCore<D, Arch, R, Tls>,
         rel: &'a ElfRelType<Arch>,
         place: VmAddr,
@@ -50,8 +54,26 @@ impl<'a, D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: T
             rel,
             place,
             memory,
-            resolver,
-            bindings,
+            binding: RelocationBinding::Dynamic(resolver, bindings),
+            symbols,
+            tls_descriptor: None,
+        }
+    }
+
+    #[cfg(feature = "object")]
+    pub(crate) fn object(
+        core: &'a ElfCore<D, Arch, R, Tls>,
+        rel: &'a ElfRelType<Arch>,
+        place: VmAddr,
+        memory: &'a dyn ImageMemory,
+        symbols: SymbolTableView<'a, Arch::Layout>,
+    ) -> Self {
+        Self {
+            core,
+            rel,
+            place,
+            memory,
+            binding: RelocationBinding::Object,
             symbols,
             tls_descriptor: None,
         }
@@ -95,17 +117,18 @@ impl<'a, D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: T
         if index == 0 {
             return Ok(None);
         }
-        #[cfg(feature = "object")]
-        if self.core.inner.dynamic_info.is_none() {
-            return Ok(Some(
-                self.symbols
-                    .object_symbol_addr(self.core.segments().base(), index),
-            ));
+        match &mut self.binding {
+            #[cfg(feature = "object")]
+            RelocationBinding::Object => Ok(Some(
+                self.symbols.object_symbol_addr(self.memory.base(), index),
+            )),
+            RelocationBinding::Dynamic(resolver, bindings) => {
+                let binding = SymbolCache::lookup(self.core, resolver, self.symbols, index);
+                let (addr, effect) = binding.resolve(&**self.core)?;
+                bindings.record(effect);
+                Ok(addr)
+            }
         }
-        let binding = SymbolCache::lookup(self.core, self.resolver, self.symbols, index);
-        let (addr, effect) = binding.resolve(&**self.core)?;
-        self.bindings.record(effect);
-        Ok(addr)
     }
 
     /// Returns values supplied by the lazy binder, when active.

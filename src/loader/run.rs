@@ -1,7 +1,5 @@
 #[cfg(feature = "object")]
 use crate::object::SectionGroups;
-#[cfg(feature = "object")]
-use crate::sync::Arc;
 use crate::{
     ParseEhdrError, ParsePhdrError, Result,
     arch::NativeArch,
@@ -47,7 +45,7 @@ pub struct LoaderRun<
     pub(super) buf: ElfBuf,
     pub(crate) search_paths: Option<&'a mut SearchPathPool>,
     #[cfg(feature = "object")]
-    pub(crate) object_groups: Option<Arc<SectionGroups>>,
+    pub(crate) object_groups: Option<SectionGroups>,
 }
 
 impl<'a, Obs, D, Tls, Arch, M> LoaderRun<'a, Obs, D, Tls, Arch, M>

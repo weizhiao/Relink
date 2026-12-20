@@ -1,24 +1,33 @@
 //! Target-specific relocation of ELF object files.
-use super::{ObjectSections, PltGotSection};
+use super::{ObjectSections, RelocationSlots};
 use crate::{
     Error, RelocReason, Result,
-    elf::{ElfLayout, ElfRelEntry, ElfRelType, ElfRelocationType, ElfWord, SymbolTableView},
-    memory::{ImageMemory, ImageMemoryExt, VmAddr, VmOffset},
+    elf::{ElfRelEntry, ElfRelType, ElfRelocationType, SymbolTableView},
+    memory::{ImageMemory, VmAddr},
     relocation::RelocationArch,
 };
+
+/// Entries reserved for a symbol referenced by an object relocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotKind {
+    /// No entry is needed.
+    None,
+    /// A global offset table entry.
+    Got,
+    /// A procedure linkage table entry.
+    Plt,
+    /// A PLT entry and its GOT slot.
+    GotPlt,
+}
 
 /// Per-object state and relocation rules for a target ELF machine.
 pub trait ObjectBackend<A: RelocationArch>: Default {
     /// Size in bytes of a generated PLT entry.
     const PLT_ENTRY_SIZE: usize = 0;
 
-    /// Whether a relocation needs a GOT slot for its symbol.
-    fn needs_got(_kind: ElfRelocationType) -> bool {
-        false
-    }
-    /// Whether a relocation needs a PLT entry.
-    fn needs_plt(_kind: ElfRelocationType) -> bool {
-        false
+    /// Returns the slots to reserve before object layout.
+    fn required_slots(_kind: ElfRelocationType) -> SlotKind {
+        SlotKind::None
     }
     /// Collects information shared by relocations in this object.
     fn prepare(
@@ -42,7 +51,7 @@ pub struct ObjectContext<'a, A: RelocationArch> {
     pub(crate) memory: &'a dyn ImageMemory,
     pub(crate) symbols: SymbolTableView<'a, A::Layout>,
     pub(crate) name: &'a [u8],
-    pub(crate) slots: &'a PltGotSection,
+    pub(crate) slots: &'a RelocationSlots,
 }
 
 impl<A: RelocationArch> ObjectContext<'_, A> {
@@ -60,25 +69,11 @@ impl<A: RelocationArch> ObjectContext<'_, A> {
     }
     /// Initializes and returns the GOT slot reserved for this symbol.
     pub fn got(&self, index: usize) -> Result<VmAddr> {
-        let &slot = self
-            .slots
-            .got
-            .get(&index)
-            .ok_or_else(|| crate::custom_error("no GOT slot for symbol"))?;
-        type Word<A> = <<A as RelocationArch>::Layout as ElfLayout>::Word;
-        let addr = self.slots.got_base + VmOffset::new(slot * size_of::<Word<A>>());
-        let word = Word::<A>::from_usize(self.symbol_addr(index).get());
-        unsafe { self.memory.write_value(addr, word)? };
-        Ok(addr)
+        self.slots.got::<A>(self.memory, index, self.symbols)
     }
     /// Returns the address of the reserved PLT entry for this symbol.
     pub fn plt(&self, index: usize) -> Result<VmAddr> {
-        let &slot = self
-            .slots
-            .plt
-            .get(&index)
-            .ok_or_else(|| crate::custom_error("no PLT entry for symbol"))?;
-        Ok(self.slots.plt_base + VmOffset::new(slot * A::ObjectBackend::PLT_ENTRY_SIZE))
+        self.slots.plt::<A>(index)
     }
     /// Reports an unhandled relocation with its image and symbol.
     pub fn unsupported(&self, rel: &ElfRelType<A>) -> Error {

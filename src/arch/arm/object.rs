@@ -3,23 +3,20 @@ use crate::{
     Result,
     elf::{ElfRelType, ElfRelocationType},
     memory::{ImageMemoryExt, VmAddr},
-    object::{ObjectBackend, ObjectContext},
+    object::{ObjectBackend, ObjectContext, SlotKind},
 };
 use elf::abi::*;
 
 impl ObjectBackend<Self> for ArmArch {
     const PLT_ENTRY_SIZE: usize = 16;
-    fn needs_plt(kind: ElfRelocationType) -> bool {
-        matches!(
-            kind.raw(),
-            R_ARM_PC24 | R_ARM_CALL | R_ARM_JUMP24 | R_ARM_THM_CALL | R_ARM_THM_JUMP24
-        )
-    }
-    fn needs_got(kind: ElfRelocationType) -> bool {
-        matches!(
-            kind.raw(),
-            R_ARM_BASE_PREL | R_ARM_BASE_BREL | R_ARM_GOT_PREL
-        )
+    fn required_slots(kind: ElfRelocationType) -> SlotKind {
+        match kind.raw() {
+            R_ARM_PC24 | R_ARM_CALL | R_ARM_JUMP24 | R_ARM_THM_CALL | R_ARM_THM_JUMP24 => {
+                SlotKind::Plt
+            }
+            R_ARM_BASE_PREL | R_ARM_BASE_BREL | R_ARM_GOT_PREL => SlotKind::Got,
+            _ => SlotKind::None,
+        }
     }
     fn relocate(
         &mut self,

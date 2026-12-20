@@ -652,6 +652,8 @@ pub(crate) enum RelocReason {
     MissingTlsTpOffset,
     #[cfg(feature = "object")]
     IntConversionOutOfRange,
+    #[cfg(feature = "object")]
+    UnmappedSection,
 }
 
 impl Display for RelocReason {
@@ -661,6 +663,8 @@ impl Display for RelocReason {
             Self::Unsupported => f.write_str("unsupported relocation"),
             Self::MissingTlsModuleId => f.write_str("TLS module id is unavailable"),
             Self::MissingTlsTpOffset => f.write_str("TLS thread-pointer offset is unavailable"),
+            #[cfg(feature = "object")]
+            Self::UnmappedSection => f.write_str("symbol is defined in an unmapped section"),
             #[cfg(feature = "object")]
             Self::IntConversionOutOfRange => {
                 f.write_str("out of range integral type conversion attempted")

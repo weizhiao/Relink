@@ -15,7 +15,6 @@ use crate::{
     observer::{AfterLoadEvent, BeforeLoadEvent, LoadHeaders, LoadObserver},
     os::Mmap,
     relocation::RelocationArch,
-    sync::Arc,
     tls::TlsResolver,
 };
 
@@ -29,7 +28,7 @@ where
 {
     /// Sets object section layout groups for this loader run.
     pub fn with_object_section_groups(mut self, groups: SectionGroups) -> Self {
-        self.object_groups = Some(Arc::new(groups));
+        self.object_groups = Some(groups);
         self
     }
 }
@@ -82,7 +81,7 @@ where
             .map_err(|_| crate::IoError::NullByteInPath)?;
         let source_id = object.source_id();
         let page_size = self.loader.mapper().page_size().bytes();
-        let object_groups = Arc::clone(self.object_groups.get_or_insert_with(Default::default));
+        let object_groups = self.object_groups.get_or_insert_with(Default::default);
         let observer = &mut self.observer;
         let mapper = self.loader.mapper();
         observer.on_before_load(BeforeLoadEvent::new(
