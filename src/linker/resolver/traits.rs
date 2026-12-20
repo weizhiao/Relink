@@ -3,7 +3,11 @@ use super::{
     ResolveRequest,
 };
 use crate::{
-    Result, arch::NativeArch, elf::ElfHeader, input::ElfReader, loader::read_ehdr,
+    Result,
+    arch::NativeArch,
+    elf::ElfHeader,
+    input::{ElfReader, ModuleSourceId},
+    loader::read_ehdr,
     relocation::RelocationArch,
 };
 use alloc::{boxed::Box, vec::Vec};
@@ -26,6 +30,15 @@ pub(crate) enum ResolvedKind<'cfg, Arch: RelocationArch = NativeArch> {
         /// Dependencies resolved as part of this graph fragment.
         deps: Vec<ResolvedDependency<'cfg, Arch>>,
     },
+}
+
+impl<Arch: RelocationArch> ResolvedKind<'_, Arch> {
+    pub(crate) fn source_id(&self) -> ModuleSourceId {
+        match self {
+            Self::Load { reader, .. } => reader.source_id(),
+            Self::Module { module, .. } => module.source_id(),
+        }
+    }
 }
 
 /// A key-resolution result chosen by caller policy.

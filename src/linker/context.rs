@@ -284,7 +284,7 @@ where
     /// A rejected lease is returned in [`LeaseError::acquisition`].
     pub fn pin(&mut self, lease: ModuleLease) -> core::result::Result<(), LeaseError> {
         let slot = self.lease_slot(lease)?;
-        let mut module = self
+        let module = self
             .committed
             .module_mut(slot)
             .expect("validated module id must refer to committed state");

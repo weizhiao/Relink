@@ -91,11 +91,10 @@ impl<'a> Writer<'a> {
     pub(super) fn write_ehdr<L: ElfLayout>(
         &mut self,
         machine: ElfMachine,
+        e_flags: u32,
         ehdr_size: usize,
         phdr_size: usize,
         phnum: usize,
-        phoff: usize,
-        shoff: usize,
     ) -> Result<()> {
         let is_64 = is_64::<L>();
         let mut ident = [0u8; EI_NIDENT];
@@ -109,16 +108,17 @@ impl<'a> Writer<'a> {
         out.u16(ET_DYN as u16);
         out.u16(machine.raw());
         out.u32(u32::from(EV_CURRENT));
+        // Program headers follow the ELF header. There is no section table.
         if is_64 {
             out.u64(0);
-            out.u64(phoff as u64);
-            out.u64(shoff as u64);
+            out.u64(ehdr_size as u64);
+            out.u64(0);
         } else {
-            out.u32(checked_u32(0)?);
-            out.u32(checked_u32(phoff)?);
-            out.u32(checked_u32(shoff)?);
+            out.u32(0);
+            out.u32(checked_u32(ehdr_size)?);
+            out.u32(0);
         }
-        out.u32(0);
+        out.u32(e_flags);
         out.u16(checked_u16(ehdr_size)?);
         out.u16(checked_u16(phdr_size)?);
         out.u16(checked_u16(phnum)?);

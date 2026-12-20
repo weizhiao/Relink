@@ -6,8 +6,7 @@ use alloc::boxed::Box;
 
 pub(crate) type LoaderVisitor<'visit> =
     dyn for<'search> FnMut(&'search ModuleSearch) -> Result<bool> + 'visit;
-pub(super) type LoaderProvider<'a> =
-    dyn for<'visit> Fn(&mut LoaderVisitor<'visit>) -> Result<()> + 'a;
+type LoaderProvider<'a> = dyn for<'visit> Fn(&mut LoaderVisitor<'visit>) -> Result<()> + 'a;
 
 /// The input being resolved by a [`ResolveRequest`].
 pub enum ResolveInput<'a, Root> {
@@ -16,7 +15,7 @@ pub enum ResolveInput<'a, Root> {
         /// Resolver-specific root input supplied by the caller.
         root: Root,
     },
-    /// One `DT_NEEDED` edge of an requesting module.
+    /// One `DT_NEEDED` edge of the requesting module.
     Dependency {
         /// Library name stored in the owner's `DT_NEEDED` entry.
         needed: &'a [u8],
@@ -90,11 +89,6 @@ impl<'a, Root> ResolveRequest<'a, Root> {
     #[inline]
     pub const fn search(&self) -> &'a ModuleSearch {
         self.search
-    }
-
-    #[inline]
-    pub(super) const fn loaders(&self) -> &'a LoaderProvider<'a> {
-        self.loaders
     }
 
     #[inline]

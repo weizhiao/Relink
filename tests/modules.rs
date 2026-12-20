@@ -155,6 +155,46 @@ fn generated_elf32() -> Result<()> {
 }
 
 #[test]
+fn generated_riscv_flags() -> Result<()> {
+    use elf_loader::{
+        arch::{riscv32::RiscV32Arch, riscv64::RiscV64Arch},
+        elf::abi::{EF_RISCV_FLOAT_ABI_DOUBLE, EF_RISCV_FLOAT_ABI_SOFT},
+        relocation::RelocationArch,
+    };
+
+    fn check<Arch: RelocationArch>() -> Result<()> {
+        let loader = Loader::new()
+            .with_arch::<Arch>()
+            .with_mmap(AllocMmap::new());
+        let run = loader.run(Domain::new(
+            AddressSpaceId::PROCESS,
+            NativeCodeExecutor::default(),
+        ));
+        let flags = |builder: &DsoBuilder<Arch>| -> Result<u32> {
+            let image = builder.build()?;
+            Ok(run
+                .read_ehdr(&ElfBinary::new(image.soname, &image.bytes))?
+                .e_flags())
+        };
+        let builder = DsoBuilder::<Arch>::new("flags.so").with_text([0]);
+        let default = flags(&builder)?;
+        if Arch::SUPPORTS_NATIVE_RUNTIME {
+            // The native loader must still reject a conflicting floating-point ABI.
+            assert!(flags(&builder.with_e_flags(default ^ EF_RISCV_FLOAT_ABI_DOUBLE)).is_err());
+        } else {
+            assert_eq!(default, EF_RISCV_FLOAT_ABI_SOFT);
+            assert_eq!(
+                flags(&builder.with_e_flags(EF_RISCV_FLOAT_ABI_DOUBLE))?,
+                EF_RISCV_FLOAT_ABI_DOUBLE
+            );
+        }
+        Ok(())
+    }
+    check::<RiscV32Arch>()?;
+    check::<RiscV64Arch>()
+}
+
+#[test]
 fn borrowed_resolver_and_non_clone_binder() -> Result<()> {
     use elf_loader::{
         LinkContext, Linker,
@@ -165,14 +205,15 @@ fn borrowed_resolver_and_non_clone_binder() -> Result<()> {
 
     struct Embedded(Vec<u8>);
     impl KeyResolver for Embedded {
-        type Root = ();
+        type Root = &'static str;
 
-        fn root_key<'a>(&self, _: &'a ()) -> &'a [u8] {
-            b"embedded.so"
+        fn root_key<'a>(&self, name: &'a Self::Root) -> &'a [u8] {
+            name.as_bytes()
         }
 
-        fn resolve<'a>(&'a self, _: ResolveRequest<'_, ()>) -> Result<ResolvedKey<'a>> {
-            ResolvedKey::load(ElfBinary::new("embedded.so", &self.0))
+        fn resolve<'a>(&'a self, _: ResolveRequest<'_, Self::Root>) -> Result<ResolvedKey<'a>> {
+            let source = elf_loader::input::ModuleSourceId::opaque(1, 1);
+            ResolvedKey::load(ElfBinary::new("embedded.so", &self.0).with_source_id(source))
         }
     }
     struct NoPlt;
@@ -190,7 +231,11 @@ fn borrowed_resolver_and_non_clone_binder() -> Result<()> {
         .with_resolver(Embedded(image.bytes))
         .map_relocator(|r| r.with_lazy_binder(NoPlt));
     let mut context = LinkContext::for_process();
-    let load = linker.run().load(&mut context, ())?;
+    let load = linker.run().load(&mut context, "embedded.so")?;
+    let alias = linker.run().load(&mut context, "alias.so")?;
+    assert_eq!(alias.root(), load.root());
+    assert!(alias.modules().is_empty());
+    alias.release(&mut context)?;
     drop(linker);
     assert_eq!(context.module_id("embedded.so"), Some(load.root()));
     load.release(&mut context)?;
@@ -252,12 +297,14 @@ fn global_visibility_follows_module_lifetime() -> Result<()> {
     assert_eq!(global[0].search().name(), b"root");
     assert_eq!(global[1].search().name(), b"provider");
 
-    let stale = provider.id();
+    let stale = root.id();
     context.release(provider)?;
     context.release(root)?;
+    assert!(!context.contains_module(stale)?);
     assert!(context.global_scope().modules().is_empty());
     let new = SyntheticModule::new(context.domain(), "new", []);
     let lease = context.insert(ModuleSpec::new("new", new))?;
+    assert_ne!(lease.id(), stale);
     assert!(context.extend_global(&[lease.id(), stale]).is_err());
     assert!(context.global_scope().modules().is_empty());
     context.promote_global(lease.id())?;

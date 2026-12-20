@@ -14,7 +14,7 @@ pub(crate) fn validate_native_float_abi(machine: ElfMachine, flags: u32) -> Resu
 }
 
 #[inline]
-const fn native_float_abi() -> u32 {
+pub(super) const fn native_float_abi() -> u32 {
     if cfg!(riscv_float_abi = "q") {
         EF_RISCV_FLOAT_ABI_QUAD
     } else if cfg!(riscv_float_abi = "d") {

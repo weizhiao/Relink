@@ -264,7 +264,6 @@ where
                     ready.push((id, entry));
                     continue;
                 };
-                let direct_deps = direct_deps.expect("missing resolved dependencies");
                 let loaded = self
                     .linker
                     .relocator

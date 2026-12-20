@@ -3,6 +3,7 @@ use super::traits::RelocationArch;
 use crate::{
     Result,
     elf::{ElfSymbol, ElfSymbolBind, SymbolEntry},
+    entity::push_unique,
     hint::unlikely,
     image::{ExportTable, Module, ModuleHandle, ModuleInstanceId, ModuleScope, SymbolLookup},
     logging,
@@ -34,10 +35,7 @@ impl<Arch: RelocationArch> SymbolRegistry<Arch> {
 
     #[inline]
     pub(crate) fn queue_pin(&self, provider: ModuleInstanceId) {
-        let mut pins = self.pending_pins.lock();
-        if !pins.contains(&provider) {
-            pins.push(provider);
-        }
+        push_unique(&mut self.pending_pins.lock(), provider);
     }
 
     #[inline]

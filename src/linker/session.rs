@@ -4,7 +4,7 @@ use super::storage::{
 };
 use crate::{
     LinkContextError, LinkerError, Result,
-    entity::EntitySet,
+    entity::{EntitySet, push_unique},
     image::{Module, ModuleHandle, ModuleInstanceId, ModuleScope, RawDynamic},
     input::ModuleSourceId,
     memory::RegionAccess,
@@ -21,7 +21,7 @@ use core::num::NonZeroUsize;
 pub(super) struct PendingDynamic<P> {
     pub(super) entry_key: ModuleKey,
     pub(super) raw: P,
-    pub(super) direct_deps: Option<Box<[ModuleSlot]>>,
+    pub(super) direct_deps: Box<[ModuleSlot]>,
 }
 
 pub(super) struct StagedModule<Arch: RelocationArch> {
@@ -100,10 +100,7 @@ impl PendingSources {
                 self.resolve(committed, id)?;
             }
             for &id in requested {
-                let slot = self.resolve(committed, id)?;
-                if !pins.contains(&slot) {
-                    pins.push(slot);
-                }
+                push_unique(pins, self.resolve(committed, id)?);
             }
             Ok(())
         })
@@ -167,10 +164,7 @@ where
 
     #[inline]
     pub(crate) fn bind_key(&mut self, key: ModuleKey, module: ModuleSlot) {
-        let modules = self.bindings.entry(key).or_default();
-        if !modules.contains(&module) {
-            modules.push(module);
-        }
+        push_unique(self.bindings.entry(key).or_default(), module);
     }
 
     #[inline]
@@ -180,21 +174,17 @@ where
 
     #[inline]
     pub(crate) fn pin(&mut self, slot: ModuleSlot) {
-        if !self.pins.contains(&slot) {
-            self.pins.push(slot);
-        }
+        push_unique(&mut self.pins, slot);
     }
 
     #[inline]
-    pub(crate) fn direct_deps(&self, slot: ModuleSlot) -> Option<&[ModuleSlot]> {
-        self.dynamics
+    fn direct_deps(&self, slot: ModuleSlot) -> Option<&[ModuleSlot]> {
+        if let Some(entry) = self.dynamics.get(&slot) {
+            return Some(&entry.direct_deps);
+        }
+        self.modules
             .get(&slot)
-            .and_then(|entry| entry.direct_deps.as_deref())
-            .or_else(|| {
-                self.modules
-                    .get(&slot)
-                    .map(|entry| entry.direct_deps.as_ref())
-            })
+            .map(|entry| entry.direct_deps.as_ref())
     }
 
     #[inline]
@@ -213,13 +203,6 @@ where
             .map(|raw| raw.state().instance_id().source_id())
             .or_else(|| self.staged_module(slot).map(|module| module.source_id()))?;
         self.sources.entries[&source].loader
-    }
-
-    pub(crate) fn set_direct_deps(&mut self, slot: ModuleSlot, direct_deps: Vec<ModuleSlot>) {
-        self.dynamics
-            .get_mut(&slot)
-            .expect("session entry must exist for staged key")
-            .direct_deps = Some(direct_deps.into_boxed_slice());
     }
 
     pub(crate) fn set_module_deps(&mut self, slot: ModuleSlot, direct_deps: Box<[ModuleSlot]>) {

@@ -1,7 +1,4 @@
-use super::request::LoaderVisitor;
-use super::{
-    KeyResolver, LdCache, ResolveInput, ResolveRequest, ResolvedKey, request::LoaderProvider,
-};
+use super::{KeyResolver, LdCache, LoaderVisitor, ResolveInput, ResolveRequest, ResolvedKey};
 use crate::{
     Error, IoError, ParseEhdrError, Result,
     image::{
@@ -60,58 +57,25 @@ pub struct CandidateRequest<'a> {
     requested: &'a Path,
     owner: &'a ModuleSearch,
     tokens: &'a PathTokens,
-    loaders: &'a LoaderProvider<'a>,
 }
 
 impl<'a> CandidateRequest<'a> {
-    #[inline]
-    const fn new(
-        requested: &'a Path,
-        owner: &'a ModuleSearch,
-        tokens: &'a PathTokens,
-        loaders: &'a LoaderProvider<'a>,
-    ) -> Self {
-        Self {
-            requested,
-            owner,
-            tokens,
-            loaders,
-        }
-    }
-
     /// Returns the requested root path or dependency name/path.
     #[inline]
     pub const fn requested(&self) -> &'a Path {
         self.requested
     }
 
-    #[inline]
-    const fn owner(&self) -> &'a ModuleSearch {
-        self.owner
-    }
-
-    #[inline]
-    const fn tokens(&self) -> &'a PathTokens {
-        self.tokens
-    }
-
-    fn visit_loaders(
-        &self,
-        mut visitor: impl for<'search> FnMut(&'search ModuleSearch) -> Result<bool>,
-    ) -> Result<()> {
-        (self.loaders)(&mut visitor)
-    }
-
     /// Returns the owner name for caller-aware roots and dependencies.
     #[inline]
     pub fn owner_name(&self) -> &'a [u8] {
-        self.owner().name()
+        self.owner.name()
     }
 
     /// Returns the owner path for caller-aware roots and dependencies.
     #[inline]
     pub fn owner_path(&self) -> &'a Path {
-        self.owner().path()
+        self.owner.path()
     }
 
     /// Returns the owner directory used for `$ORIGIN` expansion.
@@ -306,7 +270,7 @@ impl SearchPathResolver {
                 let path = PathBuf::from(path);
                 let origin = PathBuf::from(origin);
                 self.push_search_dir_provider(move |request, dirs| {
-                    if let Some(path) = request.tokens().expand(&path, &origin) {
+                    if let Some(path) = request.tokens.expand(&path, &origin) {
                         dirs.push(path);
                     }
                     Ok(())
@@ -494,22 +458,23 @@ impl SearchPathResolver {
                 Path::from_elf_bytes(needed).ok_or_else(|| req.unresolved())?
             }
         };
-        let request = CandidateRequest::new(requested, req.search(), req.tokens(), req.loaders());
+        let request = CandidateRequest {
+            requested,
+            owner: req.search(),
+            tokens: req.tokens(),
+        };
 
         let mut incompatible = None;
 
-        let requested_value = request.requested();
-        let expanded = if requested_value.as_bytes().contains(&b'$') {
-            let Some(expanded) = request.tokens().expand(requested_value, request.origin()) else {
+        let expanded = if requested.as_bytes().contains(&b'$') {
+            let Some(expanded) = request.tokens.expand(requested, request.origin()) else {
                 return Err(req.unresolved());
             };
             Some(expanded)
         } else {
             None
         };
-        let requested = expanded
-            .as_ref()
-            .map_or_else(|| request.requested(), PathBuf::as_path);
+        let requested = expanded.as_ref().map_or(requested, PathBuf::as_path);
         if requested.has_dir_separator() {
             return self
                 .try_candidate(requested, None, false, &mut incompatible, validate)?
@@ -521,12 +486,12 @@ impl SearchPathResolver {
         for entry in &self.entries {
             match entry {
                 SearchPathEntry::Rpath => {
-                    if request.owner().runpath_dirs().is_some() {
+                    if request.owner.runpath_dirs().is_some() {
                         continue;
                     }
                     let mut found = None;
                     let mut visited_executable = false;
-                    request.visit_loaders(|owner| {
+                    req.visit_loaders(|owner| {
                         let Some(dirs) = owner.rpath_dirs() else {
                             return Ok(true);
                         };
@@ -559,7 +524,7 @@ impl SearchPathResolver {
                     }
                 }
                 SearchPathEntry::Runpath => {
-                    let Some(dirs) = request.owner().runpath_dirs() else {
+                    let Some(dirs) = request.owner.runpath_dirs() else {
                         continue;
                     };
                     if let Some(file) =

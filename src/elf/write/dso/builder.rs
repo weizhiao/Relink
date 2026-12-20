@@ -24,6 +24,7 @@ use core::marker::PhantomData;
 pub struct DsoBuilder<Arch: RelocationArch> {
     soname: String,
     page_size: usize,
+    e_flags: u32,
     bind_now: bool,
     text: Vec<u8>,
     exports: Vec<DsoExport>,
@@ -37,6 +38,7 @@ impl<Arch: RelocationArch> DsoBuilder<Arch> {
         Self {
             soname: soname.into(),
             page_size: DEFAULT_PAGE_SIZE,
+            e_flags: Arch::ELF_FLAGS,
             bind_now: false,
             text: Vec::new(),
             exports: Vec::new(),
@@ -48,6 +50,17 @@ impl<Arch: RelocationArch> DsoBuilder<Arch> {
     #[inline]
     pub fn with_page_size(mut self, page_size: usize) -> Self {
         self.page_size = page_size;
+        self
+    }
+
+    /// Overrides the processor-specific ELF header flags (`e_flags`).
+    ///
+    /// Native RISC-V images default to the build target's floating-point ABI.
+    /// For other RISC-V targets the default is soft-float. Set the flags to
+    /// match the ABI of the supplied code when targeting a different ABI.
+    #[inline]
+    pub fn with_e_flags(mut self, flags: u32) -> Self {
+        self.e_flags = flags;
         self
     }
 
@@ -149,8 +162,7 @@ impl<Arch: RelocationArch> DsoBuilder<Arch> {
         let mut bytes = vec![0; file_size];
 
         let mut out = Writer::new(&mut bytes);
-        out.write_ehdr::<Arch::Layout>(Arch::MACHINE, ehdr_size, phdr_size, phnum, ehdr_size, 0)?;
-        out.seek(ehdr_size);
+        out.write_ehdr::<Arch::Layout>(Arch::MACHINE, self.e_flags, ehdr_size, phdr_size, phnum)?;
         out.write_phdr::<Arch::Layout>(PhdrWrite {
             p_type: PT_LOAD,
             p_flags: PF_R | PF_X,

@@ -8,6 +8,7 @@ use super::{
 };
 use crate::{
     Result,
+    entity::push_unique,
     image::{Module, ModuleInstanceId, ModuleScope, ModuleSearch, PathTokens, RawDynamic},
     input::ModuleSourceId,
     loader::LoaderRun,
@@ -18,13 +19,6 @@ use crate::{
     tls::TlsResolver,
 };
 use alloc::vec::Vec;
-
-#[inline]
-fn push_dep(deps: &mut Vec<ModuleSlot>, dep: ModuleSlot) {
-    if !deps.contains(&dep) {
-        deps.push(dep);
-    }
-}
 
 pub(super) struct ResolveContext<
     'a,
@@ -126,7 +120,7 @@ where
             PendingDynamic {
                 entry_key,
                 raw: payload,
-                direct_deps: None,
+                direct_deps: Default::default(),
             },
         );
         slot
@@ -173,22 +167,19 @@ where
         let slot = if let Some(slot) = self.known_module(&entry_key) {
             slot
         } else {
-            match resolved {
-                ResolvedKind::Load { reader, ehdr } => {
-                    if let Some(slot) = self.module_for_source(reader.source_id()) {
-                        self.session.bind_key(entry_key, slot);
-                        slot
-                    } else {
-                        let payload = loader.load_dynamic_with_ehdr(reader, ehdr)?;
-                        self.stage_dynamic(entry_key, payload, parent)
+            if let ResolvedKind::Module { module, .. } = &resolved {
+                self.committed.ensure_domain(module.domain_id())?;
+            }
+            if let Some(slot) = self.module_for_source(resolved.source_id()) {
+                self.session.bind_key(entry_key, slot);
+                slot
+            } else {
+                match resolved {
+                    ResolvedKind::Load { reader, ehdr } => {
+                        let raw = loader.load_dynamic_with_ehdr(reader, ehdr)?;
+                        self.stage_dynamic(entry_key, raw, parent)
                     }
-                }
-                ResolvedKind::Module { module, deps } => {
-                    self.committed.ensure_domain(module.domain_id())?;
-                    if let Some(slot) = self.module_for_source(module.source_id()) {
-                        self.session.bind_key(entry_key, slot);
-                        slot
-                    } else {
+                    ResolvedKind::Module { module, deps } => {
                         ExternalModule::ensure_initialized(&module)?;
                         module_deps = Some(deps);
                         self.stage_module(entry_key, module, parent)
@@ -205,7 +196,7 @@ where
             let mut direct_deps = Vec::with_capacity(deps.len());
             for ResolvedDependency { key, resolved } in deps {
                 let dep = self.stage(key, resolved, Some(slot), loader)?;
-                push_dep(&mut direct_deps, dep);
+                push_unique(&mut direct_deps, dep);
             }
             self.session
                 .set_module_deps(slot, direct_deps.into_boxed_slice());
@@ -281,51 +272,37 @@ where
     {
         let resolved = self.resolve_root_input(root, caller, resolver)?;
         let (resolved, _, _) = resolved.into_parts();
-        let source = match resolved {
-            ResolvedKind::Load { reader, .. } => reader.source_id(),
-            ResolvedKind::Module { module, .. } => module.source_id(),
-        };
-        Ok(self.module_for_source(source))
+        Ok(self.module_for_source(resolved.source_id()))
     }
 
-    fn pending_deps_for<Obs, M, Resolver>(
+    fn resolve_dynamic_deps<Obs, M, Resolver>(
         &mut self,
         slot: ModuleSlot,
         loader: &mut LoaderRun<'_, Obs, D, Tls, Arch, M>,
         resolver: &Resolver,
-    ) -> Result<&[ModuleSlot]>
+    ) -> Result<Vec<ModuleSlot>>
     where
         Resolver: KeyResolver<Arch>,
         Obs: LoadObserver<D, Arch>,
         M: Mmap<Region = R>,
     {
-        if self.session.direct_deps(slot).is_none() {
-            let needed_len = self.source(slot).needed_libs().len();
-            let mut direct_deps = Vec::with_capacity(needed_len);
-            for idx in 0..needed_len {
-                let (request_key, resolved) = {
-                    let source = self.source(slot);
-                    let search = &source.search;
-                    let needed = source.needed_libs()[idx];
-                    if let Some(dep) = self.known_module(needed) {
-                        push_dep(&mut direct_deps, dep);
-                        continue;
-                    }
-                    let loaders =
-                        |visitor: &mut LoaderVisitor<'_>| self.visit_loaders(slot, visitor);
-                    let req = ResolveRequest::dependency(needed, search, &self.tokens, &loaders);
-                    let resolved = resolver.resolve(req)?;
-                    (ModuleKey::from(needed), resolved)
-                };
-                let dep = self.stage(request_key, resolved, Some(slot), loader)?;
-                push_dep(&mut direct_deps, dep);
-            }
-            self.session.set_direct_deps(slot, direct_deps);
+        let needed_len = self.source(slot).needed_libs().len();
+        let mut direct_deps = Vec::with_capacity(needed_len);
+        for idx in 0..needed_len {
+            let source = self.source(slot);
+            let needed = source.needed_libs()[idx];
+            let dep = if let Some(dep) = self.known_module(needed) {
+                dep
+            } else {
+                let loaders = |visitor: &mut LoaderVisitor<'_>| self.visit_loaders(slot, visitor);
+                let req =
+                    ResolveRequest::dependency(needed, &source.search, &self.tokens, &loaders);
+                let resolved = resolver.resolve(req)?;
+                self.stage(needed.into(), resolved, Some(slot), loader)?
+            };
+            push_unique(&mut direct_deps, dep);
         }
-        Ok(self
-            .session
-            .direct_deps(slot)
-            .expect("resolved module must retain its direct dependencies"))
+        Ok(direct_deps)
     }
 
     pub(super) fn resolve_graph<Obs, M, Resolver>(
@@ -347,25 +324,29 @@ where
 
         let mut group = LoadGroup::new(root);
         let mut members = Vec::new();
+        // Each slot is visited once, so cycles never repeat dependency resolution.
         while let Some(slot) = group.next() {
             if let Some(entry) = self.committed.module(slot) {
-                // LoadGroup visits each slot once, so each committed id needs one check.
                 self.session
                     .track_committed(self.committed.make_module_id(slot));
                 group.extend(entry.direct_deps());
                 members.push(entry.handle().clone());
                 continue;
             }
-            group.extend(self.pending_deps_for(slot, loader, resolver)?);
-            let module = if let Some(raw) = self.session.dynamic_payload(slot) {
-                raw.module_handle()
-            } else {
-                self.session
-                    .staged_module(slot)
-                    .expect("resolved module must have a handle")
-                    .clone()
-            };
-            members.push(module);
+            if let Some(entry) = self.session.modules.get(&slot) {
+                group.extend(&entry.direct_deps);
+                members.push(entry.module.clone());
+                continue;
+            }
+            let deps = self.resolve_dynamic_deps(slot, loader, resolver)?;
+            let entry = self
+                .session
+                .dynamics
+                .get_mut(&slot)
+                .expect("missing dynamic image");
+            entry.direct_deps = deps.into_boxed_slice();
+            group.extend(&entry.direct_deps);
+            members.push(entry.raw.module_handle());
         }
         Ok(Some(ModuleScope::from_admitted(
             self.committed.domain(),

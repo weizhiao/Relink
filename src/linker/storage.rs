@@ -265,60 +265,6 @@ impl ModuleLease {
     }
 }
 
-pub(super) struct CommittedModuleMut<'a, Meta, Arch>
-where
-    Arch: RelocationArch,
-{
-    entry: &'a mut StoredEntry<Meta, Arch>,
-}
-
-impl<'a, Meta, Arch> CommittedModuleMut<'a, Meta, Arch>
-where
-    Arch: RelocationArch,
-{
-    #[inline]
-    pub(crate) fn acquire_root(&mut self) {
-        self.entry.roots = self
-            .entry
-            .roots
-            .checked_add(1)
-            .expect("module acquisition count overflow");
-    }
-
-    #[inline]
-    pub(crate) fn release_root(&mut self) -> usize {
-        self.entry.roots = self
-            .entry
-            .roots
-            .checked_sub(1)
-            .expect("module lease must represent a direct acquisition");
-        self.entry.roots
-    }
-
-    #[inline]
-    pub(crate) fn pin(&mut self) {
-        self.entry.pins = self
-            .entry
-            .pins
-            .checked_add(1)
-            .expect("module pin count overflow");
-    }
-
-    #[inline]
-    pub(crate) fn unpin(&mut self) {
-        self.entry.pins = self
-            .entry
-            .pins
-            .checked_sub(1)
-            .expect("module must have a matching pin");
-    }
-
-    #[inline]
-    pub(crate) fn meta_mut(self) -> &'a mut Meta {
-        &mut self.entry.meta
-    }
-}
-
 pub(super) type ReservationReturns = Arc<Mutex<Vec<ModuleSlot>>>;
 
 pub(crate) struct CommittedStorage<Meta = (), Arch: RelocationArch = NativeArch> {
@@ -411,16 +357,8 @@ where
     }
 
     #[inline]
-    pub(crate) fn module_mut(
-        &mut self,
-        slot: ModuleSlot,
-    ) -> Option<CommittedModuleMut<'_, Meta, Arch>> {
-        match self.entries.get_mut(slot) {
-            Some(ModuleCell {
-                entry: Some(entry), ..
-            }) => Some(CommittedModuleMut { entry }),
-            _ => None,
-        }
+    pub(super) fn module_mut(&mut self, slot: ModuleSlot) -> Option<&mut StoredEntry<Meta, Arch>> {
+        self.entries.get_mut(slot)?.entry.as_mut()
     }
 
     #[inline]
@@ -644,15 +582,10 @@ where
 
     #[inline]
     fn remove(&mut self, slot: ModuleSlot) -> DetachedModule<Meta, Arch> {
-        let entry = {
-            let cell = &mut self.entries[slot];
-            let entry = cell
-                .entry
-                .take()
-                .expect("unload order must refer to a committed module");
-            cell.advance_generation();
-            entry
-        };
+        let entry = self.entries[slot]
+            .entry
+            .take()
+            .expect("unload order must refer to a committed module");
         for key in core::iter::once(entry.entry_key).chain(entry.aliases) {
             let Entry::Occupied(mut binding) = self.bindings.entry(key) else {
                 panic!("module key must have a binding list");
@@ -711,7 +644,7 @@ impl<Meta, Arch: RelocationArch> Publication<'_, Meta, Arch> {
 }
 
 struct ModuleCell<Meta = (), Arch: RelocationArch = NativeArch> {
-    // Only publication and removal change the identity of a committed module.
+    // A vacant slot rejects all ids. Publication assigns a new generation on reuse.
     generation: u32,
     entry: Option<StoredEntry<Meta, Arch>>,
 }
@@ -781,6 +714,41 @@ where
     #[inline]
     pub(super) const fn meta(&self) -> &Meta {
         &self.meta
+    }
+
+    #[inline]
+    pub(super) fn acquire_root(&mut self) {
+        self.roots = self
+            .roots
+            .checked_add(1)
+            .expect("module acquisition count overflow");
+    }
+
+    #[inline]
+    pub(super) fn release_root(&mut self) -> usize {
+        self.roots = self
+            .roots
+            .checked_sub(1)
+            .expect("module lease must represent a direct acquisition");
+        self.roots
+    }
+
+    #[inline]
+    pub(super) fn pin(&mut self) {
+        self.pins = self.pins.checked_add(1).expect("module pin count overflow");
+    }
+
+    #[inline]
+    pub(super) fn unpin(&mut self) {
+        self.pins = self
+            .pins
+            .checked_sub(1)
+            .expect("module must have a matching pin");
+    }
+
+    #[inline]
+    pub(super) fn meta_mut(&mut self) -> &mut Meta {
+        &mut self.meta
     }
 
     /// Direct insertion acquires one lease for every external module.

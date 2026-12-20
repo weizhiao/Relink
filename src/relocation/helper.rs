@@ -1,6 +1,7 @@
 use crate::{
     Error, RelocReason, Result,
     elf::{ElfRelEntry, ElfRelType, ElfSymbol, SymbolEntry, SymbolTableView},
+    entity::push_unique,
     hint::unlikely,
     image::{ElfCore, Module, ModuleInstanceId, ModuleState},
     memory::{ImageMemory, RegionAccess, VmAddr},
@@ -44,14 +45,10 @@ impl BindingDeps {
         pins: impl IntoIterator<Item = ModuleInstanceId>,
     ) {
         for provider in providers {
-            if !self.providers.contains(&provider) {
-                self.providers.push(provider);
-            }
+            push_unique(&mut self.providers, provider);
         }
         for pin in pins {
-            if !self.pins.contains(&pin) {
-                self.pins.push(pin);
-            }
+            push_unique(&mut self.pins, pin);
         }
     }
 

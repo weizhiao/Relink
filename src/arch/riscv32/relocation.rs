@@ -17,6 +17,8 @@ impl RelocationArch for RiscV32Arch {
     type ObjectBackend = crate::arch::riscv::RiscVObject;
     const KIND: ArchKind = ArchKind::RiscV32;
     const MACHINE: ElfMachine = ElfMachine::new(EM_RISCV);
+    #[cfg(target_arch = "riscv32")]
+    const ELF_FLAGS: u32 = riscv::native_float_abi();
     type Layout = Elf32Layout;
     type Relocation = ElfRela<Self::Layout>;
 

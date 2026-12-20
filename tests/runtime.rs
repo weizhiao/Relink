@@ -82,6 +82,47 @@ fn load_plugin() -> Result<()> {
 }
 
 #[test]
+fn cyclic_dependencies() -> Result<()> {
+    // Link B against a placeholder, then replace A with an image that needs B.
+    let src = "tests/fixtures/points.c";
+    compile(src, "libcycle_a.so", &["-shared", "-fPIC"]);
+    compile(
+        src,
+        "libcycle_b.so",
+        &["-shared", "-fPIC", "-L.", "-Wl,--no-as-needed", "-lcycle_a"],
+    );
+    let path = compile(
+        src,
+        "libcycle_a.so",
+        &[
+            "-shared",
+            "-fPIC",
+            "-L.",
+            "-Wl,--no-as-needed",
+            "-lcycle_b",
+            "-Wl,-soname,libcycle_a.so",
+            "-Wl,-rpath,$ORIGIN",
+        ],
+    );
+
+    let mut search = SearchPathResolver::new();
+    search.push_rpath().push_runpath();
+    let mut context = LinkContext::for_process();
+    let load = Linker::new()
+        .with_resolver(search)
+        .run()
+        .load(&mut context, path)?;
+    let root = load.root();
+    let dep = context.module_id("libcycle_b.so").unwrap();
+    assert_eq!(load.modules(), &[dep, root]);
+    assert!(context.direct_deps(root)?.eq([dep]));
+    assert!(context.direct_deps(dep)?.eq([root]));
+    load.release(&mut context)?;
+    assert!(context.is_empty());
+    Ok(())
+}
+
+#[test]
 fn external_image_sharing() -> Result<()> {
     use elf_loader::{
         Loader, Relocator,

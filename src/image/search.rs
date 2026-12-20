@@ -1,4 +1,5 @@
 use crate::{
+    entity::push_unique,
     input::{ModulePath, Path, PathBuf, PathStr, PathString},
     sync::{Arc, AtomicU8, OnceCell, Ordering},
 };
@@ -379,11 +380,7 @@ fn expand_dirs(
         }) else {
             continue;
         };
-        let path = normalize_dir(path);
-        let dir = intern(path);
-        if !dirs.contains(&dir) {
-            dirs.push(dir);
-        }
+        push_unique(&mut dirs, intern(normalize_dir(path)));
     }
     dirs.into_boxed_slice()
 }

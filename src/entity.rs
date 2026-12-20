@@ -4,6 +4,14 @@ use core::{
     ops::{Index, IndexMut},
 };
 
+/// Retain the first occurrence of each item in insertion order.
+#[inline]
+pub(crate) fn push_unique<T: PartialEq>(items: &mut Vec<T>, item: T) {
+    if !items.contains(&item) {
+        items.push(item);
+    }
+}
+
 /// A typed entity reference backed by a zero-based dense index.
 pub(crate) trait EntityRef: Copy + Eq {
     /// Creates a new entity reference from a zero-based index.
