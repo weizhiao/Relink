@@ -2,9 +2,11 @@
 
 use elf::abi::EM_XTENSA;
 
+#[cfg(target_arch = "xtensa")]
+use crate::arch::TlsDescResolvers;
 use crate::{
     LazyBindingError, RelocationError, Result,
-    arch::ArchKind,
+    arch::{ArchKind, TlsDescRelocation},
     elf::{Elf32Layout, ElfMachine, ElfRela, ElfRelocationType},
     lazy::LazyPlacement,
     memory::{ImageMemory, ImageMemoryExt, RegionAccess},
@@ -54,11 +56,18 @@ impl RelocationArch for XtensaArch {
     const DTPMOD: Option<ElfRelocationType> = None;
     const DTPOFF: ElfRelocationType = ElfRelocationType::new(R_XTENSA_TLS_DTPOFF);
     const TPOFF: ElfRelocationType = ElfRelocationType::new(R_XTENSA_TLS_TPOFF);
+    #[cfg(target_arch = "xtensa")]
+    const TLSDESC_RESOLVERS: Option<TlsDescResolvers> = Some(super::tls::RESOLVERS);
     const SUPPORTS_NATIVE_RUNTIME: bool = cfg!(target_arch = "xtensa");
     const LAZY_BINDING: LazyPlacement = LazyPlacement::Custom;
 
-    fn is_tlsdesc(r_type: ElfRelocationType) -> bool {
-        matches!(r_type.raw(), R_XTENSA_TLSDESC_FN | R_XTENSA_TLSDESC_ARG)
+    #[inline]
+    fn tlsdesc_relocation(r_type: ElfRelocationType) -> Option<TlsDescRelocation> {
+        match r_type.raw() {
+            R_XTENSA_TLSDESC_FN => Some(TlsDescRelocation::Resolver),
+            R_XTENSA_TLSDESC_ARG => Some(TlsDescRelocation::Argument),
+            _ => None,
+        }
     }
 
     #[inline]
@@ -83,28 +92,19 @@ impl RelocationArch for XtensaArch {
         Tls: TlsResolver<Self>,
     {
         let rel = event.rel();
-        let value = match (rel.r_type().raw(), event.tls_descriptor) {
-            (R_XTENSA_TLSDESC_FN, Some(desc)) => desc.resolver().get(),
-            (R_XTENSA_TLSDESC_ARG, Some(desc)) => desc.arg(),
-            (R_XTENSA_RTLD, _) => {
-                // Eager relocation replaces the jump slots directly.
-                let value = match rel.r_addend() {
-                    1 => event.lazy().map(|lazy| lazy.resolver()),
-                    2 => event.lazy().map(|lazy| lazy.context()),
-                    _ => {
-                        return Err(
-                            RelocationError::LazyBinding(LazyBindingError::Unsupported).into()
-                        );
-                    }
-                };
-                let Some(value) = value else {
-                    return Ok(HandleResult::Handled);
-                };
-                value.get()
-            }
-            _ => return Ok(HandleResult::Unhandled),
+        if rel.r_type().raw() != R_XTENSA_RTLD {
+            return Ok(HandleResult::Unhandled);
+        }
+        let value = match rel.r_addend() {
+            1 => event.lazy().map(|lazy| lazy.resolver()),
+            2 => event.lazy().map(|lazy| lazy.context()),
+            _ => return Err(RelocationError::LazyBinding(LazyBindingError::Unsupported).into()),
         };
-        unsafe { event.memory().write_value(event.place(), value as u32)? };
+        // Eager relocation replaces the jump slots directly.
+        if let Some(value) = value {
+            let word = value.get() as u32;
+            unsafe { event.memory().write_value(event.place(), word)? };
+        }
         Ok(HandleResult::Handled)
     }
 

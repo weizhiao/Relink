@@ -1,3 +1,11 @@
+use crate::arch::TlsDescResolvers;
+
+pub(super) const RESOLVERS: TlsDescResolvers = TlsDescResolvers {
+    static_resolver: Some(static_resolver as *const ()),
+    dynamic_resolver: dynamic_resolver as *const (),
+    undefweak_resolver: undefweak_resolver as *const (),
+};
+
 #[inline(always)]
 pub(crate) unsafe fn get_thread_pointer() -> *mut u8 {
     let tp: *mut u8;
@@ -8,12 +16,12 @@ pub(crate) unsafe fn get_thread_pointer() -> *mut u8 {
 }
 
 #[unsafe(naked)]
-pub(crate) extern "C" fn tlsdesc_resolver_static() {
+extern "C" fn static_resolver() {
     core::arch::naked_asm!("ldr x0, [x0, #8]", "ret");
 }
 
 #[unsafe(naked)]
-pub(crate) extern "C" fn tlsdesc_resolver_undefweak() {
+extern "C" fn undefweak_resolver() {
     core::arch::naked_asm!(
         "ldr x0, [x0, #8]",
         "mrs x1, tpidr_el0",
@@ -23,16 +31,11 @@ pub(crate) extern "C" fn tlsdesc_resolver_undefweak() {
 }
 
 #[unsafe(naked)]
-pub(crate) extern "C" fn tlsdesc_resolver_dynamic() {
+extern "C" fn dynamic_resolver() {
     core::arch::naked_asm!(
         "
-        // Save all registers that must be preserved.
-        // x0 is the descriptor address, we need it but can clobber it for return.
-        // x1-x18 must be preserved.
-        // x30 (LR) must be preserved around the call.
-        // q0-q7 must be preserved.
-        
-        sub sp, sp, #288
+        // The nested ABI call may overwrite even the high halves of q8-q15.
+        sub sp, sp, #672
         stp x1, x2, [sp, #0]
         stp x3, x4, [sp, #16]
         stp x5, x6, [sp, #32]
@@ -47,15 +50,38 @@ pub(crate) extern "C" fn tlsdesc_resolver_dynamic() {
         stp q2, q3, [sp, #192]
         stp q4, q5, [sp, #224]
         stp q6, q7, [sp, #256]
+        stp q8, q9, [sp, #288]
+        stp q10, q11, [sp, #320]
+        stp q12, q13, [sp, #352]
+        stp q14, q15, [sp, #384]
+        stp q16, q17, [sp, #416]
+        stp q18, q19, [sp, #448]
+        stp q20, q21, [sp, #480]
+        stp q22, q23, [sp, #512]
+        stp q24, q25, [sp, #544]
+        stp q26, q27, [sp, #576]
+        stp q28, q29, [sp, #608]
+        stp q30, q31, [sp, #640]
 
-        ldr x1, [x0, #8] // Get dynamic descriptor arguments
-        ldr x16, [x1]    // Get tls_get_addr pointer
-        add x0, x1, #8   // Get pointer to TlsIndex (first arg of tls_get_addr)
-        blr x16          // Call tls_get_addr
-        
+        ldr x1, [x0, #8]
+        ldr x16, [x1]
+        add x0, x1, #8
+        blr x16
         mrs x1, tpidr_el0
         sub x0, x0, x1
-        
+
+        ldp q30, q31, [sp, #640]
+        ldp q28, q29, [sp, #608]
+        ldp q26, q27, [sp, #576]
+        ldp q24, q25, [sp, #544]
+        ldp q22, q23, [sp, #512]
+        ldp q20, q21, [sp, #480]
+        ldp q18, q19, [sp, #448]
+        ldp q16, q17, [sp, #416]
+        ldp q14, q15, [sp, #384]
+        ldp q12, q13, [sp, #352]
+        ldp q10, q11, [sp, #320]
+        ldp q8, q9, [sp, #288]
         ldp q6, q7, [sp, #256]
         ldp q4, q5, [sp, #224]
         ldp q2, q3, [sp, #192]
@@ -70,7 +96,7 @@ pub(crate) extern "C" fn tlsdesc_resolver_dynamic() {
         ldp x5, x6, [sp, #32]
         ldp x3, x4, [sp, #16]
         ldp x1, x2, [sp, #0]
-        add sp, sp, #288
+        add sp, sp, #672
         ret
         ",
     )

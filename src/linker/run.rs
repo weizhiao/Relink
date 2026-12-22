@@ -274,9 +274,8 @@ where
                     .with_scope(local.clone())?
                     .with_global_scope(&global)?
                     .with_lookup_order(self.lookup_order)
-                    .symbol_registry(Arc::clone(&symbols))
                     .with_observer(&mut self.observer)
-                    .relocate()?;
+                    .relocate_for_linker(&symbols)?;
                 let (module, scope) = loaded.into_linker_parts();
                 let lazy = scope.is_some();
                 lazy_scope = lazy_scope.or(scope);

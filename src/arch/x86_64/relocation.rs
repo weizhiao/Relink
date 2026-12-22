@@ -6,7 +6,9 @@
 
 use elf::abi::*;
 
-use crate::arch::ArchKind;
+#[cfg(target_arch = "x86_64")]
+use crate::arch::TlsDescResolvers;
+use crate::arch::{ArchKind, TlsDescRelocation};
 use crate::elf::{Elf64Layout, ElfMachine, ElfRela, ElfRelocationType};
 use crate::lazy::LazyPlacement;
 use crate::relocation::RelocationArch;
@@ -34,7 +36,8 @@ impl RelocationArch for X86_64Arch {
     const DTPMOD: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_X86_64_DTPMOD64));
     const DTPOFF: ElfRelocationType = ElfRelocationType::new(R_X86_64_DTPOFF64);
     const TPOFF: ElfRelocationType = ElfRelocationType::new(R_X86_64_TPOFF64);
-    const TLSDESC: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_X86_64_TLSDESC));
+    #[cfg(target_arch = "x86_64")]
+    const TLSDESC_RESOLVERS: Option<TlsDescResolvers> = Some(super::tls::RESOLVERS);
     const LAZY_BINDING: LazyPlacement = LazyPlacement::Slots {
         context: 1,
         resolver: 2,
@@ -46,6 +49,11 @@ impl RelocationArch for X86_64Arch {
     // resolver stubs, lazy-binding trampolines, init arrays) are not
     // physically executable here, so this stays `false`.
     const SUPPORTS_NATIVE_RUNTIME: bool = cfg!(target_arch = "x86_64");
+
+    #[inline]
+    fn tlsdesc_relocation(r_type: ElfRelocationType) -> Option<TlsDescRelocation> {
+        (r_type.raw() == R_X86_64_TLSDESC).then_some(TlsDescRelocation::Pair)
+    }
 
     #[inline]
     fn rel_type_to_str(r_type: ElfRelocationType) -> &'static str {

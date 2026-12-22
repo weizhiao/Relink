@@ -418,18 +418,25 @@ impl<'a> ElfStringTable<'a> {
         &self.bytes[offset..]
     }
 
-    /// Get a C-style string from the string table at the specified offset
-    ///
-    /// # Arguments
-    /// * `offset` - Byte offset within the string table where the string starts
-    ///
-    /// # Returns
-    /// A reference to the C-style string at the specified offset
+    /// Returns the NUL-terminated string starting at the given byte offset.
     #[inline]
     pub(crate) fn get_cstr(&self, offset: usize) -> &'a CStr {
         let bytes = self.bytes_from(offset);
-        let len =
-            memchr::memchr(0, bytes).expect("ELF string table entry is missing a NUL terminator");
+        // Most symbol names are short. Avoid runtime SIMD dispatch for each lookup.
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+        let len = {
+            #[cfg(target_feature = "avx2")]
+            use memchr::arch::x86_64::avx2::memchr::One;
+            #[cfg(not(target_feature = "avx2"))]
+            use memchr::arch::x86_64::sse2::memchr::One;
+
+            One::new(0)
+                .expect("SIMD enabled at compile time")
+                .find(bytes)
+        };
+        #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
+        let len = memchr::memchr(0, bytes);
+        let len = len.expect("ELF string table entry is missing a NUL terminator");
         // SAFETY: memchr found the first NUL inside bytes; this slice includes it.
         unsafe { CStr::from_bytes_with_nul_unchecked(&bytes[..=len]) }
     }
@@ -701,7 +708,7 @@ impl<'symtab, L: ElfLayout> SymbolTableView<'symtab, L> {
     }
 
     /// Returns the symbol table entry for the given index.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn entry(&self, index: usize) -> SymbolEntry<'symtab, L> {
         let symbol = &self.symbols[index];
         SymbolEntry::new(

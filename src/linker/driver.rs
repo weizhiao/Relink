@@ -92,7 +92,7 @@ impl Linker {
         Self {
             loader: Loader::new(),
             resolver: SearchPathResolver::new(),
-            relocator: Relocator::new().defer_init(),
+            relocator: Relocator::new(),
             marker: PhantomData,
         }
     }
@@ -146,7 +146,7 @@ where
         Linker {
             loader: self.loader,
             resolver: self.resolver,
-            relocator: configure(self.relocator).defer_init(),
+            relocator: configure(self.relocator),
             marker: PhantomData,
         }
     }

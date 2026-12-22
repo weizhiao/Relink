@@ -40,8 +40,6 @@ impl RelocationArch for X86Arch {
     const DTPMOD: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_386_TLS_DTPMOD32));
     const DTPOFF: ElfRelocationType = ElfRelocationType::new(R_386_TLS_DTPOFF32);
     const TPOFF: ElfRelocationType = ElfRelocationType::new(R_386_TLS_TPOFF);
-    // x86 (32-bit) does not define a TLSDESC relocation.
-    const TLSDESC: Option<ElfRelocationType> = None;
     const LAZY_BINDING: LazyPlacement = LazyPlacement::Slots {
         context: 1,
         resolver: 2,

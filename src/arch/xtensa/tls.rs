@@ -1,6 +1,14 @@
+use crate::arch::TlsDescResolvers;
 use crate::tls::{DynamicArg, TlsIndex};
 
-pub(crate) const HAS_THREAD_POINTER: bool = cfg!(target_feature = "threadptr");
+pub(super) const RESOLVERS: TlsDescResolvers = TlsDescResolvers {
+    #[cfg(not(target_feature = "threadptr"))]
+    static_resolver: None,
+    #[cfg(target_feature = "threadptr")]
+    static_resolver: Some(static_resolver as *const ()),
+    dynamic_resolver: dynamic_resolver as *const (),
+    undefweak_resolver: undefweak_resolver as *const (),
+};
 
 #[cfg(target_feature = "threadptr")]
 #[inline(always)]
@@ -17,15 +25,16 @@ pub(crate) unsafe fn get_thread_pointer() -> *mut u8 {
 
 // Xtensa calls the resolver with the literal argument in a normal argument
 // register and uses the return value directly as the address of the TLS object.
-pub(crate) extern "C" fn tlsdesc_resolver_static(offset: usize) -> usize {
+#[cfg(target_feature = "threadptr")]
+extern "C" fn static_resolver(offset: usize) -> usize {
     (unsafe { get_thread_pointer() } as usize).wrapping_add(offset)
 }
 
-pub(crate) extern "C" fn tlsdesc_resolver_undefweak(addend: usize) -> usize {
+extern "C" fn undefweak_resolver(addend: usize) -> usize {
     addend
 }
 
-pub(crate) unsafe extern "C" fn tlsdesc_resolver_dynamic(arg: &DynamicArg) -> *mut u8 {
+unsafe extern "C" fn dynamic_resolver(arg: &DynamicArg) -> *mut u8 {
     let entry: unsafe extern "C" fn(*const TlsIndex) -> *mut u8 =
         unsafe { core::mem::transmute(arg.entry) };
     unsafe { entry(&arg.index) }

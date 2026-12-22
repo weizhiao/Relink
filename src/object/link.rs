@@ -16,7 +16,6 @@ use crate::{
     relocation::{RelocateArgs, RelocationArch, SymbolResolver},
     tls::TlsResolver,
 };
-use alloc::boxed::Box;
 
 impl<D: Send + Sync + 'static, Arch, R, Tls> RawObject<D, Arch, R, Tls>
 where
@@ -37,9 +36,7 @@ where
         let RelocateArgs {
             scope,
             global,
-            symbols,
             lookup_order,
-            run_init,
             ..
         } = args;
         let scope = scope.unwrap_or_else(|| ModuleScope::new(self.core.domain_id()));
@@ -51,7 +48,7 @@ where
             &source,
             &scope,
             global_snapshot.as_ref(),
-            symbols.as_deref(),
+            None,
             self.core.symbolic(),
             lookup_order,
         );
@@ -61,6 +58,7 @@ where
             unsafe { ObjectSymbolTable::from_sections(self.symtab_id, &self.sections, &memory)? };
         let bindings = symtab.resolve(&self, &resolver, observer)?;
         drop(resolver);
+        drop(source);
         self.apply_relocations(&memory, symtab.view(), observer)?;
 
         let mut lifecycle = object_lifecycle(&self.sections, &memory)?;
@@ -80,10 +78,14 @@ where
         self.init.protections.mprotect(&memory)?;
 
         let Self { core, init, .. } = self;
-        *core.object_init.lock() = Some(Box::new(init));
         core.set_lifecycle(lifecycle);
-
-        LoadedCore::finish_relocation(core, scope, bindings, run_init)
+        let loaded = LoadedCore::new(core, scope, bindings);
+        let memory = init.memory(loaded.segments());
+        loaded.state.initialize(|| {
+            loaded.run_initializers(&memory)?;
+            init.protections.mprotect_final(&memory)
+        })?;
+        Ok(loaded)
     }
 
     fn apply_relocations<Obs: RelocationObserver<Arch> + ?Sized>(

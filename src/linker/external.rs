@@ -14,18 +14,8 @@ use core::ops::Deref;
 /// Clone this handle to register the same instance in compatible contexts
 /// through [`ModuleSpec`](super::ModuleSpec) or [`ResolvedKey::module`](super::ResolvedKey::module).
 /// Host and synthetic modules convert directly. Use [`Self::try_from`] for
-/// an independently relocated, initialized [`LoadedCore`] without lazy binding.
-/// If initialization was deferred, call [`LoadedCore::initialize`] before conversion.
-/// Keep the module initialized until all users, including finalizers, finish.
-/// To finalize it explicitly, retain the original [`LoadedCore`] and register
-/// a clone. Shared handles expose only the module's lookup interface.
-///
-/// ```compile_fail,E0277
-/// use elf_loader::{image::LoadedCore, linker::ExternalModule};
-/// fn recover_owner(module: &ExternalModule) {
-///     let _ = module.downcast_ref::<LoadedCore>();
-/// }
-/// ```
+/// an independently relocated [`LoadedCore`] without lazy binding. Each handle
+/// keeps the image and its local lookup scope alive.
 ///
 /// ```
 /// use elf_loader::{LinkContext, image::SyntheticModule, linker::{ExternalModule, ModuleSpec}};
@@ -132,8 +122,6 @@ where
             })
             .into());
         }
-        let external = Self(module.into());
-        Self::ensure_initialized(&external)?;
-        Ok(external)
+        Ok(Self(module.into()))
     }
 }

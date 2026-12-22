@@ -12,7 +12,7 @@ fixture compiler when cross-compiling.
 | [runtime](runtime.rs) | `DefaultTlsResolver`, object loading and relocation | Two threads modify independent counters. One `.o` calls a function in another and reads data set by its constructor. |
 | [runtime](runtime.rs) | Object symbols and native lifecycle | An x86-64 object exports an absolute symbol and reads its input GOT. A shared library receives startup arguments and records the order of its destructors. |
 | [runtime](runtime.rs) | `LoaderRun::scan`, `load_scanned`, `RawElf::interp` | Scanning and loading preserve the same non-UTF-8 interpreter path. |
-| [extensions](extensions.rs) | `ElfBinary`, relocation observers, `defer_init`, lazy binding | Observe a constructor's result before and after initialization and bind a late host callback. |
+| [extensions](extensions.rs) | `ElfBinary`, relocation observers, lazy binding | Override a constructor call, check initialization failures and bind a late host callback. |
 | [real_libraries](real_libraries.rs) | Host imports, loader cache, typed symbol lookup | Relink and glibc open the same zlib and Expat files and return the expected CRC-32 and XML parse results. |
 
 The [mini-loader](../crates/mini-loader) exercises process startup in CI. The

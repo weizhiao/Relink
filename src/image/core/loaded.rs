@@ -13,9 +13,11 @@ use crate::{
 use core::{fmt::Debug, ops::Deref};
 
 /// A relocated ELF module that retains its lookup scope.
-/// Used for shared libraries, dynamic executables, and object files.
-/// Dereferences to [`ElfCore`] for ELF metadata. Convert a reference to a
-/// [`ModuleHandle`] to share lookup access while retaining the local scope.
+///
+/// [`crate::Relocator`] runs constructors before returning the module. The last
+/// owner of the underlying ELF runs its finalizers on drop and logs any errors.
+/// Dereferences to [`ElfCore`] for ELF metadata. Converting to a [`ModuleHandle`]
+/// retains both the image and its local scope.
 pub struct LoadedCore<
     D: Send + Sync + 'static = (),
     Arch: RelocationArch = NativeArch,
@@ -63,7 +65,7 @@ impl<
 {
     #[inline]
     fn from(module: LoadedCore<D, Arch, R, Tls>) -> Self {
-        Self::new(ScopedImage(module))
+        Self::new(module)
     }
 }
 
@@ -87,38 +89,15 @@ impl<
     Tls: TlsResolver<Arch> + 'static,
 > LoadedCore<D, Arch, R, Tls>
 {
-    /// Install eager bindings before either immediate or deferred initialization.
     #[inline]
-    pub(crate) fn finish_relocation(
+    pub(crate) fn new(
         core: ElfCore<D, Arch, R, Tls>,
         scope: ModuleScope<Arch>,
         bindings: BindingDeps,
-        run_init: bool,
-    ) -> Result<Self> {
-        let loaded = Self { core, scope };
-        loaded.state().install_bindings(bindings);
-        if run_init {
-            logging::trace!(
-                "[{}] Executing init functions",
-                loaded.name().escape_ascii()
-            );
-            loaded.initialize()?;
-        }
-        logging::info!("Relocation completed for {}", loaded.name().escape_ascii());
-        Ok(loaded)
-    }
-
-    /// Runs constructors deferred by [`crate::Relocator::defer_init`] at most once.
-    pub fn initialize(&self) -> Result<()> {
-        self.core.initialize()
-    }
-
-    /// Runs the finalizers of this standalone image at most once.
-    ///
-    /// All clones share this state. Finish using the image in every context
-    /// before finalizing it. Dropping the last owner also runs the finalizers.
-    pub fn finalize(&self) -> Result<()> {
-        self.core.finalize()
+    ) -> Self {
+        core.state().install_bindings(bindings);
+        logging::info!("Relocation completed for {}", core.name().escape_ascii());
+        Self { core, scope }
     }
 
     /// Returns the relocation lookup scope retained by this module.
@@ -154,7 +133,7 @@ impl<
         &'lib self,
         name: impl AsRef<[u8]>,
     ) -> Result<Option<Symbol<'lib, T>>> {
-        unsafe { <dyn Module<Arch>>::get(&*self.core, name) }
+        unsafe { <dyn Module<Arch>>::get(self, name) }
     }
 
     /// Looks up a required export and reports its name if missing.
@@ -170,7 +149,7 @@ impl<
     /// # }
     /// ```
     pub unsafe fn require<T>(&self, name: impl AsRef<[u8]>) -> Result<Symbol<'_, T>> {
-        unsafe { <dyn Module<Arch>>::require(&*self.core, name) }
+        unsafe { <dyn Module<Arch>>::require(self, name) }
     }
 
     /// Looks up an export by name and version, returning `Ok(None)` if absent.
@@ -192,7 +171,7 @@ impl<
         name: impl AsRef<[u8]>,
         version: impl AsRef<[u8]>,
     ) -> Result<Option<Symbol<'lib, T>>> {
-        unsafe { <dyn Module<Arch>>::get_version(&*self.core, name, version) }
+        unsafe { <dyn Module<Arch>>::get_version(self, name, version) }
     }
 
     #[inline]
@@ -223,15 +202,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
     }
 }
 
-// Keep the lookup scope alive without exposing the owner through downcast_ref.
-struct ScopedImage<
-    D: Send + Sync + 'static,
-    Arch: RelocationArch,
-    R: RegionAccess,
-    Tls: TlsResolver<Arch>,
->(LoadedCore<D, Arch, R, Tls>);
-
-impl<D, Arch, R, Tls> Module<Arch> for ScopedImage<D, Arch, R, Tls>
+impl<D, Arch, R, Tls> Module<Arch> for LoadedCore<D, Arch, R, Tls>
 where
     D: Send + Sync + 'static,
     Arch: RelocationArch,
@@ -240,31 +211,31 @@ where
 {
     #[inline]
     fn search(&self) -> &ModuleSearch {
-        self.0.core.search()
+        self.core.search()
     }
 
     #[inline]
     fn exports(&self) -> &ExportTable<Arch::Layout> {
-        self.0.core.exports()
+        self.core.exports()
     }
 
     #[inline]
     fn memory(&self) -> &dyn ImageMemory {
-        self.0.core.segments()
+        self.core.segments()
     }
 
     #[inline]
     fn resolve_symbol(&self, symbol: &ElfSymbol<Arch::Layout>) -> Result<VmAddr> {
-        self.0.core.resolve_symbol(symbol)
+        self.core.resolve_symbol(symbol)
     }
 
     #[inline]
     fn tls(&self) -> Option<&TlsModule> {
-        self.0.core.tls()
+        self.core.tls()
     }
 
     #[inline]
     fn state(&self) -> &ModuleState {
-        self.0.core.state()
+        self.core.state()
     }
 }

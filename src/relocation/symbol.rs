@@ -220,11 +220,6 @@ impl<'lib, Arch: RelocationArch> SymDef<'lib, Arch> {
     }
 
     #[inline]
-    pub(crate) const fn is_weak_undef(&self) -> bool {
-        matches!(self, Self::WeakUndef)
-    }
-
-    #[inline]
     pub(crate) fn resolve<M: Module<Arch> + ?Sized>(&self, local: &M) -> Result<VmAddr> {
         match self {
             Self::Local { symbol } => local.resolve_symbol(symbol),

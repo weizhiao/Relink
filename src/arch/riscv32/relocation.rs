@@ -33,8 +33,6 @@ impl RelocationArch for RiscV32Arch {
     const DTPMOD: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_RISCV_TLS_DTPMOD32));
     const DTPOFF: ElfRelocationType = ElfRelocationType::new(R_RISCV_TLS_DTPREL32);
     const TPOFF: ElfRelocationType = ElfRelocationType::new(R_RISCV_TLS_TPREL32);
-    // RISC-V does not define a TLSDESC relocation.
-    const TLSDESC: Option<ElfRelocationType> = None;
     const TLS_DTV_OFFSET: usize = 0x800;
     const LAZY_BINDING: LazyPlacement = LazyPlacement::Slots {
         context: 1,

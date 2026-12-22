@@ -82,7 +82,6 @@ where
             runtime: CoreRuntime::new(owner, None),
             state: ModuleState::new(source_id, domain.id()),
             lifecycle: OnceCell::new(),
-            object_init: Default::default(),
             search: ModuleSearch::from_dynamic(path, None, None, None),
             exports: ExportTable::pending_object(),
             user_data,

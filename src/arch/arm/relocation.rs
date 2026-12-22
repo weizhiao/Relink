@@ -33,8 +33,6 @@ impl RelocationArch for ArmArch {
     const DTPMOD: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_ARM_TLS_DTPMOD32));
     const DTPOFF: ElfRelocationType = ElfRelocationType::new(R_ARM_TLS_DTPOFF32);
     const TPOFF: ElfRelocationType = ElfRelocationType::new(R_ARM_TLS_TPOFF32);
-    // 32-bit ARM does not define a TLSDESC relocation.
-    const TLSDESC: Option<ElfRelocationType> = None;
     const LAZY_BINDING: LazyPlacement = LazyPlacement::Slots {
         context: 1,
         resolver: 2,

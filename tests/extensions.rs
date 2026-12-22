@@ -123,6 +123,7 @@ fn observe_dynamic_and_object() -> Result<()> {
 #[test]
 fn object_section_lifetimes() -> Result<()> {
     use elf_loader::{
+        image::ModuleHandle,
         object::{SectionGroups, SectionLifetime},
         observer::{HandleResult, RelocationEvent, SectionGroup, SectionLayoutEvent},
         os::ProtFlags,
@@ -172,6 +173,11 @@ fn object_section_lifetimes() -> Result<()> {
                 calls.fetch_add(1, Ordering::Relaxed);
                 Ok(())
             });
+            let calls = self.calls.clone();
+            event.lifecycle_mut().set_fini_hook(move |_| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            });
             Ok(())
         }
     }
@@ -203,27 +209,27 @@ fn object_section_lifetimes() -> Result<()> {
         temporary: None,
     };
     let object = Relocator::new()
-        .defer_init()
         .run(raw)
         .with_observer(&mut observer)
         .relocate()?;
     assert_eq!(observer.temporary, Some(expected));
-    assert_eq!(observer.calls.load(Ordering::Relaxed), 0);
     assert!(unsafe { object.get::<*const i32>("discarded") }?.is_none());
     assert!(unsafe { object.get::<*const i32>("temporary") }?.is_none());
-    object.initialize()?;
-    object.initialize()?;
     assert_eq!(observer.calls.load(Ordering::Relaxed), 1);
     let value = unsafe { object.require::<extern "C" fn() -> i32>("value") }?;
     assert_eq!(value(), 42);
+    let handle = ModuleHandle::from(&object);
+    drop(object);
+    assert_eq!(observer.calls.load(Ordering::Relaxed), 1);
+    drop(handle);
+    assert_eq!(observer.calls.load(Ordering::Relaxed), 2);
 
     let rejected = Relocator::new()
-        .defer_init()
         .run(run.load_object(path)?)
         .with_observer(RejectInit)
-        .relocate()?;
-    assert!(rejected.initialize().is_err());
-    assert!(rejected.initialize().is_err());
+        .relocate()
+        .unwrap_err();
+    assert!(rejected.to_string().contains("init rejected"), "{rejected}");
 
     let raw = run.load_object(compile_object("referenced.o", "-DKEEP=1"))?;
     let error = Relocator::new().run(raw).relocate().unwrap_err();
@@ -260,7 +266,6 @@ fn override_constructor_call() -> Result<()> {
         .run(Domain::native(AddressSpaceId::PROCESS))
         .load_dynamic(ElfBinary::new("embedded.so", &bytes))?;
     let library = Relocator::new()
-        .defer_init()
         .run(raw)
         .with_binding(BindingMode::Eager)
         .with_observer(OverrideAdd)
@@ -268,8 +273,6 @@ fn override_constructor_call() -> Result<()> {
 
     // The constructor stores example_add(3, 4). The override multiplies them.
     let value = unsafe { library.require::<extern "C" fn() -> i32>("example_value") }?;
-    assert_eq!(value(), 0);
-    library.initialize()?;
     assert_eq!(value(), 12);
     Ok(())
 }

@@ -161,31 +161,8 @@ where
     }
 
     fn initialize(&self) -> Result<()> {
-        self.state.initialize(|| {
-            let initializer = self
-                .lifecycle
-                .get()
-                .expect("lifecycle must be installed before initialization")
-                .initializer();
-            let executor = self.domain.executor();
-            let run = |memory: &dyn ImageMemory| {
-                initializer.run(self.name(), memory, |ctx, addr| {
-                    executor.call_init(ctx, addr)
-                })
-            };
-            #[cfg(feature = "object")]
-            if self.dynamic_info.is_none() {
-                let init = self
-                    .object_init
-                    .lock()
-                    .take()
-                    .expect("object initialization resources");
-                let memory = init.memory(&self.segments);
-                run(&memory)?;
-                return init.protections.mprotect_final(&memory);
-            }
-            run(&self.segments)
-        })
+        self.state
+            .initialize(|| self.run_initializers(&self.segments))
     }
 
     fn finalize(&self) -> Result<()> {
@@ -224,10 +201,6 @@ pub struct ElfModule<
 
     /// Initialization and finalization behavior resolved during relocation.
     pub(crate) lifecycle: OnceCell<LifecycleHandlers>,
-
-    /// Taken once by the initializer, including when initialization is deferred.
-    #[cfg(feature = "object")]
-    pub(crate) object_init: spin::Mutex<Option<Box<crate::object::ObjectInit<R>>>>,
 
     /// Dependency search metadata.
     pub(crate) search: ModuleSearch,
@@ -312,6 +285,18 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
             .and_then(|info| info.eh_frame_hdr)
     }
 
+    pub(crate) fn run_initializers(&self, memory: &dyn ImageMemory) -> Result<()> {
+        let initializer = self
+            .lifecycle
+            .get()
+            .expect("lifecycle must be installed before initialization")
+            .initializer();
+        let executor = self.domain.executor();
+        initializer.run(self.name(), memory, |ctx, addr| {
+            executor.call_init(ctx, addr)
+        })
+    }
+
     #[inline]
     pub(crate) fn set_lifecycle(&self, lifecycle: LifecycleHandlers) {
         assert!(
@@ -355,6 +340,18 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         })
     }
 
+    #[inline(never)]
+    fn resolve_tls_symbol(&self, offset: usize) -> Result<VmAddr> {
+        self.tls
+            .module()
+            .ok_or(TlsError::TemplateUnavailable)?
+            .resolve(
+                self.domain.executor(),
+                CodeContext::new(self.name(), &self.segments),
+                offset,
+            )
+    }
+
     #[cold]
     #[inline(never)]
     pub(crate) fn resolve_ifunc(&self, resolver: VmAddr) -> Result<VmAddr> {
@@ -387,27 +384,20 @@ where
         &self.segments
     }
 
+    #[inline]
     fn resolve_symbol(&self, symbol: &ElfSymbol<Arch::Layout>) -> Result<VmAddr> {
         if symbol.symbol_type() == ElfSymbolType::TLS {
-            self.tls
-                .module()
-                .ok_or(TlsError::TemplateUnavailable)?
-                .resolve(
-                    self.domain.executor(),
-                    CodeContext::new(self.name(), &self.segments),
-                    symbol.st_value(),
-                )
+            return self.resolve_tls_symbol(symbol.st_value());
+        }
+        let addr = if symbol.st_shndx().is_abs() {
+            VmAddr::new(symbol.st_value())
         } else {
-            let addr = if symbol.st_shndx().is_abs() {
-                VmAddr::new(symbol.st_value())
-            } else {
-                self.segments.base() + VmOffset::new(symbol.st_value())
-            };
-            if symbol.symbol_type() == ElfSymbolType::GNU_IFUNC {
-                self.resolve_ifunc(addr)
-            } else {
-                Ok(addr)
-            }
+            self.segments.base() + VmOffset::new(symbol.st_value())
+        };
+        if symbol.symbol_type() == ElfSymbolType::GNU_IFUNC {
+            self.resolve_ifunc(addr)
+        } else {
+            Ok(addr)
         }
     }
 

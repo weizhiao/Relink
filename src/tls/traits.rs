@@ -2,12 +2,7 @@ use super::{
     TlsContext, TlsDescBinding, TlsDescRequest, TlsDescSetup, TlsIndex, TlsInfo, TlsModuleId,
     TlsRegistration, TlsRequest, TlsTemplate,
 };
-use crate::{
-    Result, TlsError,
-    arch::{tlsdesc_resolver_dynamic, tlsdesc_resolver_static, tlsdesc_resolver_undefweak},
-    memory::VmAddr,
-    relocation::RelocationArch,
-};
+use crate::{Result, TlsError, memory::VmAddr, relocation::RelocationArch};
 use alloc::boxed::Box;
 use core::ptr::NonNull;
 
@@ -107,25 +102,18 @@ pub trait TlsResolver<Arch: RelocationArch>: Clone + Send + Sync + 'static {
     /// so the resolver entry must accept the arguments for all of those offsets.
     #[inline]
     fn bind_tlsdesc(&self, request: TlsDescRequest) -> Result<TlsDescSetup> {
-        if !Arch::SUPPORTS_NATIVE_RUNTIME
-            || !cfg!(any(
-                target_arch = "aarch64",
-                target_arch = "x86_64",
-                target_arch = "xtensa"
-            ))
-        {
+        if !Arch::SUPPORTS_NATIVE_RUNTIME {
             return Err(TlsError::ResolverUnsupported.into());
         }
+        let resolvers = Arch::TLSDESC_RESOLVERS.ok_or(TlsError::ResolverUnsupported)?;
         match request {
             TlsDescRequest::Defined { module, offset } => {
-                if let Some(tp_offset) = module.tp_offset()
-                    && crate::arch::HAS_THREAD_POINTER
+                if let (Some(tp_offset), Some(resolver)) =
+                    (module.tp_offset(), resolvers.static_resolver)
                 {
                     return Ok(TlsDescSetup::new(TlsDescBinding::new(
-                        VmAddr::from_ptr(tlsdesc_resolver_static as *const ()),
-                        VmAddr::new(offset)
-                            .wrapping_add_signed(tp_offset.get())
-                            .get(),
+                        VmAddr::from_ptr(resolver),
+                        offset.wrapping_add_signed(tp_offset.get()),
                     )));
                 }
                 let arg = Box::new(DynamicArg {
@@ -137,13 +125,13 @@ pub trait TlsResolver<Arch: RelocationArch>: Clone + Send + Sync + 'static {
                 });
                 let ptr = VmAddr::from_ptr(arg.as_ref());
                 Ok(TlsDescSetup::new(TlsDescBinding::new(
-                    VmAddr::from_ptr(tlsdesc_resolver_dynamic as *const ()),
+                    VmAddr::from_ptr(resolvers.dynamic_resolver),
                     ptr.get(),
                 ))
                 .with_state(arg))
             }
             TlsDescRequest::UndefinedWeak { addend } => Ok(TlsDescSetup::new(TlsDescBinding::new(
-                VmAddr::from_ptr(tlsdesc_resolver_undefweak as *const ()),
+                VmAddr::from_ptr(resolvers.undefweak_resolver),
                 addend,
             ))),
         }

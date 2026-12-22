@@ -1,6 +1,6 @@
 use super::BindingMode;
 
-/// Reusable relocation settings, including lazy binding and initialization policy.
+/// Reusable relocation and lazy binding settings.
 ///
 /// Pass a raw image to [`Self::run`], then configure its symbol scopes and observers.
 /// Use [`crate::Linker`] when `DT_NEEDED` dependencies should be loaded automatically.
@@ -38,7 +38,6 @@ use super::BindingMode;
 #[derive(Clone, Copy)]
 pub struct Relocator<Binder = ()> {
     pub(super) lazy_binder: Binder,
-    pub(super) run_init: bool,
     pub(super) binding: BindingMode,
 }
 
@@ -48,7 +47,6 @@ impl Relocator<()> {
     pub const fn new() -> Self {
         Self {
             lazy_binder: (),
-            run_init: true,
             binding: BindingMode::Default,
         }
     }
@@ -76,18 +74,7 @@ impl<Binder> Relocator<Binder> {
     pub fn with_lazy_binder<NewBinder>(self, binder: NewBinder) -> Relocator<NewBinder> {
         Relocator {
             lazy_binder: binder,
-            run_init: self.run_init,
             binding: self.binding,
         }
-    }
-
-    /// Leaves image constructors pending after relocation.
-    ///
-    /// This is useful when an image must be published in an external registry
-    /// before its constructors execute.
-    #[inline]
-    pub const fn defer_init(mut self) -> Self {
-        self.run_init = false;
-        self
     }
 }

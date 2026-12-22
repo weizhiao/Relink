@@ -1,6 +1,6 @@
 use crate::{
     ByteRepr, LazyBindingError, RelocationError, Result,
-    arch::ArchKind,
+    arch::{ArchKind, TlsDescRelocation, TlsDescResolvers},
     elf::{ElfLayout, ElfMachine, ElfRelEntry, ElfRelocationType, ElfTarget, ElfWord},
     image::{GlobalScope, ModuleScope},
     lazy::{LazyBinder, LazyPlacement},
@@ -63,8 +63,9 @@ pub trait RelocationArch: Sized + 'static {
     const DTPOFF: ElfRelocationType;
     /// TLS static thread-pointer offset relocation type.
     const TPOFF: ElfRelocationType;
-    /// Relocation that writes a contiguous TLS descriptor (resolver and argument).
-    const TLSDESC: Option<ElfRelocationType> = None;
+    /// Native entry points used by [`TlsResolver::bind_tlsdesc`].
+    /// Provide these only when [`Self::SUPPORTS_NATIVE_RUNTIME`] is true.
+    const TLSDESC_RESOLVERS: Option<TlsDescResolvers> = None;
     /// DTV offset used by this architecture's TLS ABI.
     const TLS_DTV_OFFSET: usize = 0;
     /// How this architecture installs lazy-binding runtime entries.
@@ -109,12 +110,14 @@ pub trait RelocationArch: Sized + 'static {
         Self::DTPMOD == Some(r_type)
             || Self::DTPOFF == r_type
             || Self::TPOFF == r_type
-            || Self::is_tlsdesc(r_type)
+            || Self::tlsdesc_relocation(r_type).is_some()
     }
 
-    /// Whether a relocation installs all or part of a TLS descriptor.
-    fn is_tlsdesc(r_type: ElfRelocationType) -> bool {
-        Self::TLSDESC == Some(r_type)
+    /// Identifies the descriptor words to write for this relocation.
+    /// Split entries with the same symbol and addend share one binding.
+    #[inline]
+    fn tlsdesc_relocation(_r_type: ElfRelocationType) -> Option<TlsDescRelocation> {
+        None
     }
 
     /// Handles a dynamic relocation not covered by the common relocation classes.
@@ -189,10 +192,10 @@ pub enum LookupOrder {
 pub struct RelocateArgs<'a, Arch: RelocationArch, Binder: ?Sized> {
     pub(crate) scope: Option<ModuleScope<Arch>>,
     pub(crate) global: Option<GlobalScope<Arch>>,
-    pub(crate) symbols: Option<Arc<SymbolRegistry<Arch>>>,
+    /// For a linker group, the linker owns the registry and schedules constructors.
+    pub(crate) linker: Option<&'a Arc<SymbolRegistry<Arch>>>,
     pub(crate) binding: BindingMode,
     pub(crate) lookup_order: LookupOrder,
-    pub(crate) run_init: bool,
     pub(crate) lazy_binder: &'a Binder,
 }
 

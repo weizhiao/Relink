@@ -50,7 +50,6 @@ pub use manager::DefaultTlsResolver;
 pub(crate) use manager::i386_tls_entry;
 pub use module::{TlsModule, TlsRegistration};
 pub use registry::{TlsContext, TlsOwner, TlsRegistry, TlsRegistryEntry};
-pub(crate) use relocation::TlsRelocOutcome;
 #[cfg(target_arch = "xtensa")]
 pub(crate) use traits::DynamicArg;
 pub use traits::{TlsProvider, TlsResolver};

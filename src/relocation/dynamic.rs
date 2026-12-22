@@ -7,16 +7,15 @@ use crate::{
     ByteRepr, Error, RelocReason, Result,
     elf::{ElfLayout, ElfRelEntry, ElfRelType, ElfWord, SymbolTableView},
     hint::likely,
-    image::{ElfCore, GlobalScope, LoadedCore, ModuleScope, RawDynamic},
+    image::{CoreRuntimeModule, ElfCore, GlobalScope, LoadedCore, ModuleScope, RawDynamic},
     lazy::{LazyBinder, rebase_jump_slot},
     logging,
     memory::{ImageMemory, ImageMemoryExt, RegionAccess, VmAddr},
     observer::{
-        HandleResult, RelocatedEvent, RelocatedImage, RelocationEvent, RelocationObserver,
-        SymbolBindingEvent,
+        RelocatedEvent, RelocatedImage, RelocationEvent, RelocationObserver, SymbolBindingEvent,
     },
     relocate_context_error,
-    tls::{TlsDescBinding, TlsRelocOutcome, TlsResolver},
+    tls::{TlsDescBinding, TlsResolver},
 };
 use alloc::{collections::BTreeMap, vec};
 
@@ -56,7 +55,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
                 &source,
                 &scope,
                 global_snapshot.as_ref(),
-                args.symbols.as_deref(),
+                args.linker.map(|symbols| symbols.as_ref()),
                 self.symbolic(),
                 args.lookup_order,
             );
@@ -86,8 +85,20 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
             relro.apply(self.segments())?;
         }
 
-        LoadedCore::finish_relocation(self.into_core(), scope, bindings, args.run_init)
+        let loaded = LoadedCore::new(self.into_core(), scope, bindings);
+        if args.linker.is_none() {
+            loaded.initialize()?;
+        }
+        Ok(loaded)
     }
+}
+
+/// Only unhandled relocations may fall back to a custom handler or observer.
+/// Errors from a handler propagate immediately.
+#[must_use]
+pub(crate) enum RelocOutcome {
+    Applied,
+    Unhandled(RelocReason),
 }
 
 /// Per-image state for dynamic and PLT relocations.
@@ -133,6 +144,8 @@ where
         }
     }
 
+    // Keep both loops out of the caller that sets up the image and its lifecycle.
+    #[inline(never)]
     fn apply(mut self, tables: &DynamicRelocation<Arch>, lazy: bool) -> Result<BindingDeps> {
         self.apply_dynamic(tables)?;
         self.apply_plt(&tables.plt, lazy)?;
@@ -151,17 +164,22 @@ where
             if kind == Arch::RELATIVE {
                 // Uncounted relative entries, including Android packed relocations.
                 Arch::apply_relative(rel, memory)?;
-            } else if kind == Arch::GOT || kind == Arch::SYMBOLIC {
+                continue;
+            }
+            let outcome = if kind == Arch::GOT || kind == Arch::SYMBOLIC {
                 if let Some(addr) = self.bind_symbol_addr(rel)? {
                     let addend = rel.read_addend(memory, place)?;
                     self.write_word(place, addr.wrapping_add_signed(addend).get())?;
-                } else {
-                    self.handle_fallback(rel, place, RelocReason::UnknownSymbol)?;
+                    continue;
                 }
+                RelocOutcome::Unhandled(RelocReason::UnknownSymbol)
             } else if Arch::COPY == Some(kind) {
-                self.apply_copy(rel, place)?;
+                self.apply_copy(rel, place)?
             } else {
-                self.apply_special(rel, place, Arch::is_tls(kind))?;
+                self.apply_special(rel, place, Arch::is_tls(kind))?
+            };
+            if let RelocOutcome::Unhandled(reason) = outcome {
+                self.handle_fallback(rel, place, reason)?;
             }
         }
         Ok(())
@@ -175,48 +193,51 @@ where
             if !self.should_apply(rel, place)? {
                 continue;
             }
-            if likely(rel.r_type() == Arch::JUMP_SLOT) {
+            let kind = rel.r_type();
+            let outcome = if likely(kind == Arch::JUMP_SLOT) {
                 if lazy {
                     rebase_jump_slot::<Arch, _>(memory, place)?;
-                } else if let Some(addr) = self.bind_symbol_addr(rel)? {
-                    self.write_word(place, addr.get())?;
-                } else {
-                    self.handle_fallback(rel, place, RelocReason::UnknownSymbol)?;
+                    continue;
                 }
+                if let Some(addr) = self.bind_symbol_addr(rel)? {
+                    self.write_word(place, addr.get())?;
+                    continue;
+                }
+                RelocOutcome::Unhandled(RelocReason::UnknownSymbol)
             } else {
                 // Only descriptor relocations belong in the PLT's TLS path.
-                self.apply_special(rel, place, Arch::is_tlsdesc(rel.r_type()))?;
+                self.apply_special(rel, place, Arch::tlsdesc_relocation(kind).is_some())?
+            };
+            if let RelocOutcome::Unhandled(reason) = outcome {
+                self.handle_fallback(rel, place, reason)?;
             }
         }
         Ok(())
     }
 
-    fn apply_special(&mut self, rel: &ElfRelType<Arch>, place: VmAddr, is_tls: bool) -> Result<()> {
+    fn apply_special(
+        &mut self,
+        rel: &ElfRelType<Arch>,
+        place: VmAddr,
+        is_tls: bool,
+    ) -> Result<RelocOutcome> {
         if Arch::IRELATIVE == Some(rel.r_type()) {
-            return self.apply_irelative(rel, place);
-        }
-        let reason = if is_tls {
-            match self.apply_tls(rel, place)? {
-                TlsRelocOutcome::Applied => return Ok(()),
-                TlsRelocOutcome::Failed(reason) => reason,
-            }
+            let memory = self.core.segments();
+            let addend = rel.read_addend(memory, place)?;
+            let resolved = self
+                .core
+                .resolve_ifunc(memory.base().wrapping_add_signed(addend))?;
+            self.write_word(place, resolved.get())?;
+            Ok(RelocOutcome::Applied)
+        } else if is_tls {
+            self.apply_tls(rel, place)
         } else {
-            RelocReason::Unsupported
-        };
-        self.handle_fallback(rel, place, reason)
-    }
-
-    fn apply_irelative(&self, rel: &ElfRelType<Arch>, place: VmAddr) -> Result<()> {
-        let memory = self.core.segments();
-        let addend = rel.read_addend(memory, place)?;
-        let resolved = self
-            .core
-            .resolve_ifunc(memory.base().wrapping_add_signed(addend))?;
-        self.write_word(place, resolved.get())
+            Ok(RelocOutcome::Unhandled(RelocReason::Unsupported))
+        }
     }
 
     #[cold]
-    fn apply_copy(&mut self, rel: &ElfRelType<Arch>, place: VmAddr) -> Result<()> {
+    fn apply_copy(&mut self, rel: &ElfRelType<Arch>, place: VmAddr) -> Result<RelocOutcome> {
         let target = self.symbols.entry(rel.r_symbol());
         if let Some((definition, effect)) = self.resolver.find_copy(&target)
             && let Some((symbol, source)) = definition.definition(&**self.core)
@@ -228,9 +249,10 @@ where
                 self.core.segments().write_bytes(place, &bytes)?;
             }
             self.bindings.record(&self.core.state, effect);
-            return Ok(());
+            Ok(RelocOutcome::Applied)
+        } else {
+            Ok(RelocOutcome::Unhandled(RelocReason::UnknownSymbol))
         }
-        self.handle_fallback(rel, place, RelocReason::UnknownSymbol)
     }
 
     #[inline]
@@ -263,21 +285,6 @@ where
         Ok(observer.on_relocation_pre(&mut event)?.is_unhandled() && rel.r_type() != Arch::NONE)
     }
 
-    pub(crate) fn relocate_custom_tlsdesc(
-        &mut self,
-        rel: &ElfRelType<Arch>,
-        place: VmAddr,
-        desc: &TlsDescBinding,
-    ) -> Result<TlsRelocOutcome> {
-        let (mut event, _) = self.event(rel, place);
-        event.tls_descriptor = Some(desc);
-        Ok(match Arch::relocate_custom(&mut event)? {
-            HandleResult::Handled => TlsRelocOutcome::Applied,
-            HandleResult::Unhandled => TlsRelocOutcome::Failed(RelocReason::Unsupported),
-        })
-    }
-
-    #[inline]
     fn handle_fallback(
         &mut self,
         rel: &ElfRelType<Arch>,
@@ -286,7 +293,6 @@ where
     ) -> Result<()> {
         let (mut event, observer) = self.event(rel, place);
         if matches!(reason, RelocReason::Unsupported)
-            && !Arch::is_tlsdesc(rel.r_type())
             && !Arch::relocate_custom(&mut event)?.is_unhandled()
         {
             return Ok(());
@@ -314,17 +320,13 @@ where
         // The definition depends on the symbol, not the relocation type.
         // COPY and TLS lookups use their separate paths. Keep the definition,
         // not its address: IFUNC and custom address resolvers still run per site.
-        if self
-            .symbol_cache
-            .as_ref()
-            .is_none_or(|cached| cached.index != rel.r_symbol())
-        {
-            self.symbol_cache = Some(
-                self.resolver
-                    .lookup(self.core, self.symbols, rel.r_symbol()),
-            );
-        }
-        let cached = self.symbol_cache.as_ref().unwrap();
+        let index = rel.r_symbol();
+        let cached = match &self.symbol_cache {
+            Some(cached) if cached.index == index => cached,
+            _ => self
+                .symbol_cache
+                .insert(self.resolver.lookup(self.core, self.symbols, index)),
+        };
         let (resolved, effect) = cached.resolve(&**self.core)?;
         let mut event = SymbolBindingEvent::new(
             self.core,

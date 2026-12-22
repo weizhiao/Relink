@@ -336,8 +336,6 @@ where
             runtime: CoreRuntime::new(owner, dynamic.pltrel.clone()),
             state,
             lifecycle: OnceCell::new(),
-            #[cfg(feature = "object")]
-            object_init: Default::default(),
             search,
             exports: ExportTable::from_elf(symtab),
             user_data: self.user_data,

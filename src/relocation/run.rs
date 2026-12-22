@@ -34,8 +34,7 @@ impl<Binder> Relocator<Binder> {
                 global: None,
                 binding: self.binding,
                 lookup_order: LookupOrder::GlobalFirst,
-                symbols: None,
-                run_init: self.run_init,
+                linker: None,
                 lazy_binder: &self.lazy_binder,
             },
         }
@@ -78,12 +77,6 @@ where
         self
     }
 
-    #[inline]
-    pub(crate) fn symbol_registry(mut self, symbols: Arc<SymbolRegistry<Arch>>) -> Self {
-        self.args.symbols = Some(symbols);
-        self
-    }
-
     /// Attaches a compatible [`LinkContext`](crate::LinkContext) global scope.
     ///
     /// The shared handle is retained only for the relocation run. Deferred
@@ -117,15 +110,23 @@ where
 
 impl<'cfg, T, Arch, Obs, Binder> RelocatorRun<'cfg, T, Arch, Obs, Binder>
 where
+    T: Relocatable<Arch = Arch>,
     Arch: RelocationArch,
     Obs: RelocationObserver<Arch>,
     Binder: LazyBinder<Arch>,
 {
-    /// Executes relocation with the current run state.
-    pub fn relocate(mut self) -> Result<T::Output>
-    where
-        T: Relocatable<Arch = Arch>,
-    {
+    pub(crate) fn relocate_for_linker(
+        mut self,
+        symbols: &'cfg Arc<SymbolRegistry<Arch>>,
+    ) -> Result<T::Output> {
+        self.args.linker = Some(symbols);
+        self.relocate()
+    }
+
+    /// Relocates the image. Dynamic images and object files run their constructors
+    /// before this call returns. Constructor errors fail the relocation.
+    /// Use [`crate::Linker`] to initialize a group of dynamic libraries together.
+    pub fn relocate(mut self) -> Result<T::Output> {
         self.object.relocate(self.args, &mut self.observer)
     }
 }

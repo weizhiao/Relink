@@ -39,8 +39,6 @@ impl RelocationArch for LoongArch64Arch {
     const DTPMOD: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_LARCH_TLS_DTPMOD64));
     const DTPOFF: ElfRelocationType = ElfRelocationType::new(R_LARCH_TLS_DTPREL64);
     const TPOFF: ElfRelocationType = ElfRelocationType::new(R_LARCH_TLS_TPREL64);
-    // LoongArch 64-bit does not define a TLSDESC relocation.
-    const TLSDESC: Option<ElfRelocationType> = None;
     const LAZY_BINDING: LazyPlacement = LazyPlacement::Slots {
         context: 1,
         resolver: 0,

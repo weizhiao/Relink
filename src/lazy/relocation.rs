@@ -45,7 +45,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         self.inner.runtime.set_lazy(
             setup,
             scope.downgrade(args.global.as_ref()),
-            args.symbols.as_ref(),
+            args.linker,
             args.lookup_order,
         );
         Ok(true)

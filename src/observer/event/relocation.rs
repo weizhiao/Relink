@@ -7,7 +7,7 @@ use crate::{
     lazy::LazyValues,
     memory::{HostRegion, ImageMemory, RegionAccess, VmAddr},
     relocation::{BindingDeps, BindingEffect, RelocationArch, SymbolResolver},
-    tls::{TlsDescBinding, TlsResolver},
+    tls::TlsResolver,
 };
 
 enum RelocationBinding<'a, Arch: RelocationArch> {
@@ -33,7 +33,6 @@ pub struct RelocationEvent<
     memory: &'a dyn ImageMemory,
     binding: RelocationBinding<'a, Arch>,
     symbols: SymbolTableView<'a, Arch::Layout>,
-    pub(crate) tls_descriptor: Option<&'a TlsDescBinding>,
 }
 
 impl<'a, D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
@@ -56,7 +55,6 @@ impl<'a, D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: T
             memory,
             binding: RelocationBinding::Dynamic(resolver, bindings),
             symbols,
-            tls_descriptor: None,
         }
     }
 
@@ -75,7 +73,6 @@ impl<'a, D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: T
             memory,
             binding: RelocationBinding::Object,
             symbols,
-            tls_descriptor: None,
         }
     }
 

@@ -12,10 +12,7 @@ mod tls;
 #[cfg(all(feature = "lazy-binding", target_arch = "x86"))]
 pub(crate) use lazy::dl_runtime_resolve;
 #[cfg(target_arch = "x86")]
-pub(crate) use tls::{
-    get_thread_pointer, tlsdesc_resolver_dynamic, tlsdesc_resolver_static,
-    tlsdesc_resolver_undefweak,
-};
+pub(crate) use tls::get_thread_pointer;
 
 pub(crate) mod relocation;
 pub use relocation::X86Arch;

@@ -2,25 +2,6 @@
 //!
 //! [`NativeArch`] selects the compilation target. Use [`crate::Loader::with_arch`]
 //! to select another architecture for ELF validation and relocation.
-// All architecture submodules are declared unconditionally so that their
-// pure-data items (relocation type numbers, architecture markers, ...) are reachable
-// from any host. Platform-specific code inside each submodule (naked
-// assembly in `lazy.rs` / `tls.rs`) is gated on `target_arch` at the
-// submodule level, so this unconditional declaration is safe.
-//
-// The `cfg_if!` block below still picks exactly one submodule to re-export
-// at the crate-root level, preserving paths such as `crate::arch::NativeArch`
-// and the `crate::arch::NativeArch` host-architecture marker.
-// `NativeArch` is the canonical "host relocation backend" name used by
-// `Loader`'s default `Arch` parameter and by `elf/defs.rs`.
-//
-// `#[cfg_attr(not(target_arch = ...), allow(dead_code))]` silences the
-// "never used" warnings inside non-native submodules: their items are only
-// referenced by the cross-architecture relocation backends in
-// `crate::relocation::arch`, which themselves only get used by downstream
-// crates that perform cross-arch relocation. From this crate's perspective
-// when built for a single host, the items in non-native submodules look
-// dead but are intentionally kept available.
 
 use crate::{
     elf::{ElfClass, ElfMachine, ElfTarget},
@@ -124,8 +105,32 @@ impl core::fmt::Display for ArchKind {
     }
 }
 
-#[cfg(not(target_arch = "xtensa"))]
-pub(crate) const HAS_THREAD_POINTER: bool = true;
+/// Words written by one TLS descriptor relocation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TlsDescRelocation {
+    /// Write the resolver and argument as two consecutive target words.
+    Pair,
+    /// Write only the resolver address of a split descriptor.
+    Resolver,
+    /// Write only the argument of a split descriptor.
+    Argument,
+}
+
+/// Native entry points for the target's TLSDESC calling convention.
+///
+/// The default [`crate::tls::TlsResolver::bind_tlsdesc`] writes these addresses
+/// into descriptors. Each entry must remain executable while in use.
+#[derive(Clone, Copy, Debug)]
+pub struct TlsDescResolvers {
+    /// Accepts a thread-pointer-relative offset. If absent, defined symbols
+    /// always use the dynamic entry.
+    pub static_resolver: Option<*const ()>,
+    /// Accepts a pointer to a C-layout pair containing the `__tls_get_addr`
+    /// address (`usize`) followed by a [`crate::tls::TlsIndex`].
+    pub dynamic_resolver: *const (),
+    /// Accepts the relocation addend for an undefined weak symbol.
+    pub undefweak_resolver: *const (),
+}
 
 pub mod aarch64;
 pub mod arm;

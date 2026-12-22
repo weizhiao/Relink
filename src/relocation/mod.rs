@@ -11,7 +11,7 @@ mod symbol;
 mod table;
 mod traits;
 
-pub(crate) use dynamic::DynamicRelocator;
+pub(crate) use dynamic::{DynamicRelocator, RelocOutcome};
 pub(crate) use symbol::{BindingDeps, BindingEffect, SymbolRegistry, SymbolResolver, SymbolSearch};
 pub(crate) use table::DynamicRelocation;
 pub use table::{relocate_relative, relocate_relr};

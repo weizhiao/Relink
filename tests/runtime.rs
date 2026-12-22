@@ -140,7 +140,7 @@ fn cyclic_dependencies() -> Result<()> {
 fn external_image_sharing() -> Result<()> {
     use elf_loader::{
         Loader, Relocator,
-        image::ModuleHandle,
+        image::{LoadedCore, ModuleHandle},
         linker::{ExternalModule, ModuleSpec},
     };
 
@@ -165,12 +165,11 @@ fn external_image_sharing() -> Result<()> {
     let mut a = LinkContext::for_process();
     let mut b = LinkContext::for_process();
     let loaded = Relocator::new()
-        .defer_init()
         .run(loader.load_dynamic(path)?)
         .relocate()?;
-    assert!(ExternalModule::try_from(loaded.clone()).is_err());
-    loaded.initialize()?;
-    let external = ExternalModule::try_from(loaded.clone())?;
+    let weak = loaded.downgrade();
+    let external = ExternalModule::try_from(loaded)?;
+    assert!(external.downcast_ref::<LoadedCore>().is_some());
     let first = a.insert(ModuleSpec::new("points", external.clone()))?;
     let second = b.insert(ModuleSpec::new("points", external.clone()))?;
     assert!(
@@ -184,8 +183,9 @@ fn external_image_sharing() -> Result<()> {
     assert_eq!(points(), 40);
     drop(b);
     assert!(external.state().is_initialized());
-    loaded.finalize()?;
-    assert!(a.insert(ModuleSpec::new("finalized", external)).is_err());
+    assert!(weak.upgrade().is_some());
+    drop(external);
+    assert!(weak.upgrade().is_none());
     Ok(())
 }
 
