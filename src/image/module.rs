@@ -6,7 +6,7 @@ use crate::{
     elf::SymbolLookup,
     input::ModuleSourceId,
     memory::VmAddr,
-    relocation::{BindingDeps, RelocationArch},
+    relocation::{BindingDeps, BindingEffect, RelocationArch},
     runtime::DomainId,
     sync::{Arc, AtomicU8, AtomicUsize, Ordering, Weak, arc_unsize},
 };
@@ -165,20 +165,21 @@ impl ModuleState {
         f(deps.providers(), deps.pins())
     }
 
-    pub(crate) fn install_effects(
-        &self,
-        bindings: impl IntoIterator<Item = ModuleInstanceId>,
-        pins: impl IntoIterator<Item = ModuleInstanceId>,
-    ) {
-        self.deps
-            .lock()
-            .extend(bindings.into_iter().filter(|id| *id != self.id), pins);
+    /// Commit eager bindings while preserving NODELETE pins and earlier lazy bindings.
+    pub(super) fn install_bindings(&self, bindings: BindingDeps) {
+        if !bindings.is_empty() {
+            self.deps.lock().merge(bindings);
+        }
+    }
+
+    pub(super) fn record_binding(&self, effect: BindingEffect) {
+        self.deps.lock().record(self, effect);
     }
 
     /// Records that this module must remain committed once publication succeeds.
     #[inline]
-    pub(crate) fn pin_self(&self) {
-        self.install_effects([], [self.id]);
+    pub(super) fn pin_self(&mut self) {
+        self.deps.get_mut().pin(self.id);
     }
 
     /// Returns whether the module is currently initialized.

@@ -5,16 +5,16 @@
 //! relocation through [`crate::observer::RelocationObserver`].
 
 mod dynamic;
-mod helper;
 mod relocator;
 mod run;
 mod symbol;
+mod table;
 mod traits;
 
-pub(crate) use dynamic::DynamicRelocation;
-pub use dynamic::{relocate_relative, relocate_relr};
-pub(crate) use helper::{BindingDeps, RelocHelper, SymbolCache};
-pub(crate) use symbol::{BindingEffect, SymDef, SymbolRegistry, SymbolResolver, SymbolSearch};
+pub(crate) use dynamic::DynamicRelocator;
+pub(crate) use symbol::{BindingDeps, BindingEffect, SymbolRegistry, SymbolResolver, SymbolSearch};
+pub(crate) use table::DynamicRelocation;
+pub use table::{relocate_relative, relocate_relr};
 pub use traits::RelocationArch;
 pub(crate) use traits::{Relocatable, RelocateArgs};
 

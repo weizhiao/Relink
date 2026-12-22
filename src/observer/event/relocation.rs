@@ -6,7 +6,7 @@ use crate::{
     image::{ElfCore, ModuleInstanceId, RawDynamic},
     lazy::LazyValues,
     memory::{HostRegion, ImageMemory, RegionAccess, VmAddr},
-    relocation::{BindingDeps, BindingEffect, RelocationArch, SymbolCache, SymbolResolver},
+    relocation::{BindingDeps, BindingEffect, RelocationArch, SymbolResolver},
     tls::{TlsDescBinding, TlsResolver},
 };
 
@@ -123,9 +123,9 @@ impl<'a, D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: T
                 self.symbols.object_symbol_addr(self.memory.base(), index),
             )),
             RelocationBinding::Dynamic(resolver, bindings) => {
-                let binding = SymbolCache::lookup(self.core, resolver, self.symbols, index);
+                let binding = resolver.lookup(self.core, self.symbols, index);
                 let (addr, effect) = binding.resolve(&**self.core)?;
-                bindings.record(effect);
+                bindings.record(&self.core.state, effect);
                 Ok(addr)
             }
         }
@@ -246,7 +246,7 @@ impl<'a, D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: T
 
     pub(crate) fn finish(self, bindings: &mut BindingDeps) -> Option<VmAddr> {
         let (addr, effect) = self.resolved?;
-        bindings.record(effect);
+        bindings.record(&self.core.state, effect);
         Some(addr)
     }
 }

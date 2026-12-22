@@ -328,7 +328,7 @@ where
         } else {
             ImageTlsState::empty()
         };
-        let state = ModuleState::new(self.source_id, self.domain.id());
+        let mut state = ModuleState::new(self.source_id, self.domain.id());
         if dynamic.nodelete {
             state.pin_self();
         }

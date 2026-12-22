@@ -33,11 +33,12 @@ impl<R: RegionAccess> Display for ElfSegments<R> {
 impl<R: RegionAccess> ElfSegments<R> {
     #[inline]
     pub(crate) fn contains_range(&self, addr: VmAddr, len: usize) -> bool {
-        let range = self.range();
-        range.start <= addr
-            && addr
-                .checked_add(VmOffset::new(len))
-                .is_some_and(|end| end <= range.end)
+        // The mapping cannot wrap, so addresses below its start produce
+        // a wrapping offset greater than the entire region.
+        self.region
+            .len()
+            .checked_sub(len)
+            .is_some_and(|last| self.region_offset(addr) <= last)
     }
 
     #[inline]

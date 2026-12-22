@@ -1,116 +1,69 @@
 //! Dynamic ELF relocation.
-use crate::{
-    ByteRepr, RelocReason, Result,
-    arch::NativeArch,
-    elf::{ElfDynamicTag, ElfLayout, ElfRelEntry, ElfRelType, ElfRelr, ElfSectionType, ElfWord},
-    error::RelocTableError,
-    hint::{likely, unlikely},
-    image::{CoreRuntimeModule, GlobalScope, LoadedCore, Module, ModuleScope, RawDynamic},
-    lazy::{LazyBinder, LazyRuntime, install_plt, relocate_jump_slot},
-    logging,
-    memory::{ImageMemory, ImageMemoryExt, MappedView, RegionAccess, VmOffset},
-    observer::{RelocatedEvent, RelocatedImage, RelocationObserver},
-    relocation::{BindingMode, RelocHelper, RelocateArgs, RelocationArch, SymbolResolver},
-    runtime::CodeContext,
-    tls::{TlsRelocOutcome, TlsResolver},
+use super::{
+    BindingDeps, DynamicRelocation, RelocateArgs, RelocationArch, SymbolResolver,
+    symbol::SymbolBinding,
 };
-use alloc::vec;
-use alloc::vec::Vec;
-use core::num::NonZeroUsize;
+use crate::{
+    ByteRepr, Error, RelocReason, Result,
+    elf::{ElfLayout, ElfRelEntry, ElfRelType, ElfWord, SymbolTableView},
+    hint::likely,
+    image::{ElfCore, GlobalScope, LoadedCore, ModuleScope, RawDynamic},
+    lazy::{LazyBinder, rebase_jump_slot},
+    logging,
+    memory::{ImageMemory, ImageMemoryExt, RegionAccess, VmAddr},
+    observer::{
+        HandleResult, RelocatedEvent, RelocatedImage, RelocationEvent, RelocationObserver,
+        SymbolBindingEvent,
+    },
+    relocate_context_error,
+    tls::{TlsDescBinding, TlsRelocOutcome, TlsResolver},
+};
+use alloc::{collections::BTreeMap, vec};
 
 impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
     RawDynamic<D, Arch, R, Tls>
 {
-    fn apply_relro(&self, lazy: bool) -> Result<()> {
-        if lazy {
-            return Ok(());
-        }
-
-        if let Some(relro) = self.relro() {
-            relro.apply(self.segments())?;
-        }
-        Ok(())
-    }
-
     pub(crate) fn relocate_impl<Obs, Binder>(
         self,
-        args: RelocateArgs<'_, Arch, Binder>,
+        mut args: RelocateArgs<'_, Arch, Binder>,
         observer: &mut Obs,
     ) -> Result<LoadedCore<D, Arch, R, Tls>>
     where
-        D: Send + Sync + 'static,
         Obs: RelocationObserver<Arch> + ?Sized,
         Binder: LazyBinder<Arch> + ?Sized,
         <Arch::Layout as ElfLayout>::Word: ByteRepr,
     {
         logging::info!("Relocating dynamic library: {}", self.name().escape_ascii());
 
-        let RelocateArgs {
-            scope,
-            global,
-            symbols,
-            binding,
-            lookup_order,
-            run_init,
-            lazy_binder,
-            ..
-        } = args;
-        let scope = scope.unwrap_or_else(|| ModuleScope::new(self.domain_id()));
-        let relocation = self.relocation();
+        let scope = args
+            .scope
+            .take()
+            .unwrap_or_else(|| ModuleScope::new(self.domain_id()));
+        let lazy = self.prepare_lazy_binding(&args, &scope)?;
+        let tables = self.relocation();
+        tables.apply_relative(self.segments())?;
 
-        let wants_lazy = match binding {
-            BindingMode::Eager => false,
-            BindingMode::Default => self.allows_lazy_binding() && !relocation.pltrel().is_empty(),
-            BindingMode::Lazy => true,
-        };
-        let setup = if wants_lazy {
-            lazy_binder.prepare(LazyRuntime::new(&self.inner.runtime))?
-        } else {
-            None
-        };
-        binding.check_lazy_support(setup.is_some())?;
-        // Even a compatible binder has nothing to patch in an image without
-        // jump slots. Such images can still receive full RELRO protection.
-        let setup = setup.filter(|_| {
-            relocation
-                .pltrel()
-                .iter()
-                .any(|rel| rel.r_type() == Arch::JUMP_SLOT)
-        });
-        let lazy = setup.is_some();
-        if let Some(setup) = setup {
-            logging::debug!("Using lazy binding for {}", self.name().escape_ascii());
-            install_plt(&setup, &self)?;
-            // Relocation callbacks and constructors can already call through the PLT.
-            self.inner.runtime.set_lazy(
-                setup,
-                scope.downgrade(global.as_ref()),
-                symbols.as_ref(),
-                lookup_order,
+        // Keep the global providers alive through installation of binding effects.
+        let needs_resolver = tables.has_other_relocations();
+        let global_snapshot = args
+            .global
+            .as_ref()
+            .filter(|_| needs_resolver)
+            .map(GlobalScope::modules);
+        let bindings = if needs_resolver {
+            let source = self.module_handle();
+            let resolver = SymbolResolver::new(
+                &source,
+                &scope,
+                global_snapshot.as_ref(),
+                args.symbols.as_deref(),
+                self.symbolic(),
+                args.lookup_order,
             );
-        }
-        // Stabilize global lookup order and retain providers until dependency
-        // bindings have been installed on the relocated module.
-        let global_snapshot = global.as_ref().map(GlobalScope::modules);
-        let source = self.module_handle();
-        let resolver = SymbolResolver::new(
-            &source,
-            &scope,
-            global_snapshot.as_ref(),
-            symbols.as_deref(),
-            self.symbolic(),
-            lookup_order,
-        );
-        let mut helper = RelocHelper::new(&self, &resolver, observer);
-
-        if !relocation.is_empty() {
-            self.relocate_relative(helper.memory())?
-                .relocate_dynrel(&mut helper)?
-                .relocate_pltrel(lazy, &mut helper)?;
-        }
-
-        let bindings = helper.into_bindings();
-        drop(resolver);
+            DynamicRelocator::new(&self, &resolver, observer).apply(tables, lazy)?
+        } else {
+            BindingDeps::default()
+        };
 
         if !scope.is_empty() {
             logging::debug!(
@@ -119,7 +72,6 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
                 &scope
             );
         }
-
         let mut lifecycle = self.resolve_lifecycle()?;
         observer.on_relocated(RelocatedEvent::new(
             &self,
@@ -129,369 +81,260 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         self.set_lifecycle(lifecycle);
         self.publish_tls()?;
 
-        logging::debug!(
-            "Preparing initialization functions for {}",
-            self.name().escape_ascii()
-        );
-        if run_init {
-            self.initialize()?;
+        // Immediate and deferred constructors must see the same page permissions.
+        if !lazy && let Some(relro) = self.relro() {
+            relro.apply(self.segments())?;
         }
 
-        // Protect RELRO only after every write path (relocations, ifunc GOT
-        // fill, initializer runs) has completed, matching bionic's ordering.
-        self.apply_relro(lazy)?;
-
-        logging::info!("Relocation completed for {}", self.name().escape_ascii());
-
-        let core = self.into_core();
-        bindings.install(core.state());
-        Ok(LoadedCore::from_relocated(core, scope))
+        LoadedCore::finish_relocation(self.into_core(), scope, bindings, args.run_init)
     }
 }
 
-/// Types of relative relocations
-enum RelativeRel<Arch: RelocationArch> {
-    /// Standard REL/RELA relocations
-    Rel(MappedView<ElfRelType<Arch>>),
-    /// Compact RELR relocations
-    Relr(MappedView<ElfRelr<Arch::Layout>>),
-}
-
-impl<Arch: RelocationArch> RelativeRel<Arch> {
-    #[inline]
-    fn is_empty(&self) -> bool {
-        match self {
-            RelativeRel::Rel(rel) => rel.is_empty(),
-            RelativeRel::Relr(relr) => relr.is_empty(),
-        }
-    }
-}
-
-/// Applies `R_*_RELATIVE` entries from a regular `REL`/`RELA` relocation table.
-///
-/// The input slice is expected to contain only relative relocations, such as the
-/// prefix described by `DT_RELCOUNT`/`DT_RELACOUNT`.
-pub fn relocate_relative<Arch, Memory>(rel: &[ElfRelType<Arch>], memory: &Memory) -> Result<()>
-where
+/// Per-image state for dynamic and PLT relocations.
+pub(crate) struct DynamicRelocator<
+    'find,
+    D: Send + Sync + 'static,
     Arch: RelocationArch,
-    Memory: ImageMemory,
+    R: RegionAccess,
+    Tls: TlsResolver<Arch> + 'static,
+    Obs: ?Sized,
+> {
+    pub(crate) core: &'find ElfCore<D, Arch, R, Tls>,
+    pub(crate) resolver: &'find SymbolResolver<'find, Arch>,
+    symbol_cache: Option<SymbolBinding<'find, Arch>>,
+    pub(crate) split_tlsdesc: BTreeMap<(usize, isize), TlsDescBinding>,
+    pub(crate) bindings: BindingDeps,
+    pub(crate) symbols: SymbolTableView<'find, Arch::Layout>,
+    observer: &'find mut Obs,
+}
+
+impl<'find, D, Arch, R, Tls, Obs> DynamicRelocator<'find, D, Arch, R, Tls, Obs>
+where
+    D: Send + Sync + 'static,
+    Arch: RelocationArch,
+    R: RegionAccess,
+    Tls: TlsResolver<Arch>,
+    Obs: RelocationObserver<Arch> + ?Sized,
     <Arch::Layout as ElfLayout>::Word: ByteRepr,
 {
-    debug_assert!(rel.iter().all(|rel| rel.r_type() == Arch::RELATIVE));
-    for entry in rel {
-        Arch::apply_relative(entry, memory)?;
-    }
-    Ok(())
-}
-
-/// Applies `RELR` compact relative relocation entries.
-pub fn relocate_relr<L, Memory>(relr: &[ElfRelr<L>], memory: &Memory) -> Result<()>
-where
-    L: ElfLayout,
-    Memory: ImageMemory,
-    L::Word: ByteRepr,
-{
-    let base = memory.base();
-    let update_relative_word = |addr| unsafe {
-        memory.update_value::<_>(addr, |word: L::Word| {
-            L::Word::from_usize((base + VmOffset::new(word.to_usize())).get())
-        })
-    };
-
-    let word_size = core::mem::size_of::<L::Relr>();
-    let mut next_offset = 0usize;
-    for entry in relr {
-        let value = entry.value();
-
-        if (value & 1) == 0 {
-            next_offset = value.wrapping_add(word_size);
-            update_relative_word(base + VmOffset::new(value))?;
-            continue;
+    fn new(
+        core: &'find ElfCore<D, Arch, R, Tls>,
+        resolver: &'find SymbolResolver<'find, Arch>,
+        observer: &'find mut Obs,
+    ) -> Self {
+        Self {
+            core,
+            resolver,
+            symbol_cache: None,
+            split_tlsdesc: Default::default(),
+            bindings: BindingDeps::default(),
+            symbols: core.inner.exports.elf_symbols().view(),
+            observer,
         }
-
-        let mut bitmap = value >> 1;
-        while bitmap != 0 {
-            let offset = next_offset
-                .wrapping_add((bitmap.trailing_zeros() as usize).wrapping_mul(word_size));
-            update_relative_word(base + VmOffset::new(offset))?;
-            bitmap &= bitmap - 1;
-        }
-        next_offset = next_offset.wrapping_add((<L::Relr as ElfWord>::BITS - 1) * word_size);
     }
-    Ok(())
-}
 
-/// Holds parsed relocation information
-pub(crate) struct DynamicRelocation<Arch: RelocationArch = NativeArch> {
-    /// Relative relocations (REL_RELATIVE)
-    relative: RelativeRel<Arch>,
-    /// PLT relocations
-    pub(in crate::relocation) pltrel: MappedView<ElfRelType<Arch>>,
-    /// Other dynamic relocations
-    dynrel: MappedView<ElfRelType<Arch>>,
-    /// Relocations expanded from an Android packed RELA stream
-    packed_rela: Vec<ElfRelType<Arch>>,
-}
+    fn apply(mut self, tables: &DynamicRelocation<Arch>, lazy: bool) -> Result<BindingDeps> {
+        self.apply_dynamic(tables)?;
+        self.apply_plt(&tables.plt, lazy)?;
+        Ok(self.bindings)
+    }
 
-impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
-    RawDynamic<D, Arch, R, Tls>
-{
-    /// Relocate PLT (Procedure Linkage Table) entries
-    fn relocate_pltrel<Obs>(
-        &self,
-        lazy: bool,
-        helper: &mut RelocHelper<'_, D, Arch, R, Tls, Obs>,
-    ) -> Result<&Self>
-    where
-        Obs: RelocationObserver<Arch> + ?Sized,
-        <Arch::Layout as ElfLayout>::Word: ByteRepr,
-    {
-        let base = self.segments().base();
-        let reloc = self.relocation();
-
-        for rel in reloc.pltrel.as_slice() {
+    fn apply_dynamic(&mut self, tables: &DynamicRelocation<Arch>) -> Result<()> {
+        let memory = self.core.segments();
+        let base = memory.base();
+        for rel in tables.dynamic() {
             let place = base + rel.r_offset();
-            if !helper.handle_pre(rel, place)?.is_unhandled() {
+            if !self.should_apply(rel, place)? {
                 continue;
             }
-            let r_type = rel.r_type();
-            let mut failure_reason = RelocReason::Unsupported;
-
-            // Handle jump slot relocations
-            if likely(r_type == Arch::JUMP_SLOT) {
-                if relocate_jump_slot::<Arch, _>(lazy, helper.memory(), base, place)? {
-                    continue;
+            let kind = rel.r_type();
+            if kind == Arch::RELATIVE {
+                // Uncounted relative entries, including Android packed relocations.
+                Arch::apply_relative(rel, memory)?;
+            } else if kind == Arch::GOT || kind == Arch::SYMBOLIC {
+                if let Some(addr) = self.bind_symbol_addr(rel)? {
+                    let addend = rel.read_addend(memory, place)?;
+                    self.write_word(place, addr.wrapping_add_signed(addend).get())?;
+                } else {
+                    self.handle_fallback(rel, place, RelocReason::UnknownSymbol)?;
                 }
-
-                if let Some(addr) = helper.bind_symbol_addr(rel)? {
-                    let word = <Arch::Layout as ElfLayout>::Word::from_usize(addr.get());
-                    unsafe { helper.memory().write_value(place, word)? };
-                    continue;
-                }
-                failure_reason = RelocReason::UnknownSymbol;
-            } else if unlikely(Arch::IRELATIVE == Some(r_type)) {
-                let r_addend = rel.read_addend(helper.memory(), place)?;
-                let addr = base.wrapping_add_signed(r_addend);
-                let resolved = helper
-                    .core
-                    .executor()
-                    .resolve_ifunc(CodeContext::<Arch>::new(self.name(), helper.memory()), addr)?;
-                let word = <Arch::Layout as ElfLayout>::Word::from_usize(resolved.get());
-                unsafe { helper.memory().write_value(place, word)? };
-                continue;
-            } else if unlikely(Arch::is_tlsdesc(r_type)) {
-                // If the resolver cannot provide a TLSDESC binding, keep the
-                // specific TLS failure for the final error while still giving
-                // the post handler a chance.
-                match helper.handle_tls_reloc(rel, place)? {
-                    TlsRelocOutcome::Applied => continue,
-                    TlsRelocOutcome::Failed(reason) => failure_reason = reason,
-                }
-            }
-
-            helper.handle_fallback(rel, place, failure_reason)?;
-        }
-        Ok(self)
-    }
-
-    /// Perform relative relocations (REL_RELATIVE)
-    fn relocate_relative<Memory>(&self, memory: &Memory) -> Result<&Self>
-    where
-        Memory: ImageMemory,
-        <Arch::Layout as ElfLayout>::Word: ByteRepr,
-    {
-        let reloc = self.relocation();
-
-        match &reloc.relative {
-            RelativeRel::Rel(rel) => {
-                let rel = rel.as_slice();
-                assert!(rel.is_empty() || rel[0].r_type() == Arch::RELATIVE);
-                relocate_relative::<Arch, _>(rel, memory)?;
-            }
-            RelativeRel::Relr(relr) => {
-                relocate_relr::<Arch::Layout, _>(relr.as_slice(), memory)?;
-            }
-        }
-        Ok(self)
-    }
-
-    /// Perform dynamic relocations (non-PLT, non-relative)
-    fn relocate_dynrel<Obs>(
-        &self,
-        helper: &mut RelocHelper<'_, D, Arch, R, Tls, Obs>,
-    ) -> Result<&Self>
-    where
-        Obs: RelocationObserver<Arch> + ?Sized,
-        <Arch::Layout as ElfLayout>::Word: ByteRepr,
-    {
-        /*
-            Relocation formula components:
-            A = Addend used to compute the value of the relocatable field
-            B = Base address at which a shared object is loaded
-            S = Value of the symbol whose index resides in the relocation entry
-        */
-
-        let reloc = self.relocation();
-        let base = self.segments().base();
-
-        // Process each dynamic relocation entry
-        let dynrel = reloc.dynrel.as_slice();
-        for rel in dynrel.iter().chain(reloc.packed_rela.iter()) {
-            let place = base + rel.r_offset();
-            if !helper.handle_pre(rel, place)?.is_unhandled() {
-                continue;
-            }
-            let r_type = rel.r_type();
-            let mut failure_reason = RelocReason::Unsupported;
-
-            // Handle `REL_NONE` first because some architectures use `0` as a
-            // sentinel for unsupported relocation classes such as TLSDESC.
-            if r_type == Arch::NONE {
-                continue;
-            }
-
-            // Apply relative relocations outside the preprocessed prefix,
-            // including those decoded from packed streams.
-            if r_type == Arch::RELATIVE {
-                Arch::apply_relative(rel, helper.memory())?;
-                continue;
-            }
-
-            if r_type == Arch::GOT || r_type == Arch::SYMBOLIC {
-                // Handle GOT and symbolic relocations
-                if let Some(addr) = helper.bind_symbol_addr(rel)? {
-                    let r_addend = rel.read_addend(helper.memory(), place)?;
-                    let value = addr.wrapping_add_signed(r_addend);
-                    let word = <Arch::Layout as ElfLayout>::Word::from_usize(value.get());
-                    unsafe { helper.memory().write_value(place, word)? };
-                    continue;
-                }
-                failure_reason = RelocReason::UnknownSymbol;
-            } else if Arch::COPY == Some(r_type) {
-                // Handle copy relocations (typically for global data)
-                let symbol = helper.symbol_entry(rel);
-                let len = symbol.symbol().st_size();
-                if let Some((symdef, effect)) = helper.find_copy_symdef(&symbol)
-                    && let Some((symbol, source)) = symdef.definition(&**helper.core)
-                {
-                    let mut src = vec![0; len];
-                    let source_addr = source.resolve_symbol(symbol)?;
-                    unsafe {
-                        source.memory().read_bytes(source_addr, &mut src)?;
-                        helper.memory().write_bytes(place, &src)?;
-                    }
-                    helper.record_binding(effect);
-                    continue;
-                }
-                failure_reason = RelocReason::UnknownSymbol;
-            } else if Arch::IRELATIVE == Some(r_type) {
-                let r_addend = rel.read_addend(helper.memory(), place)?;
-                let addr = base.wrapping_add_signed(r_addend);
-                let resolved = helper
-                    .core
-                    .executor()
-                    .resolve_ifunc(CodeContext::<Arch>::new(self.name(), helper.memory()), addr)?;
-                let word = <Arch::Layout as ElfLayout>::Word::from_usize(resolved.get());
-                unsafe { helper.memory().write_value(place, word)? };
-                continue;
-            } else if Arch::is_tls(r_type) {
-                // Resolver-provided TLS metadata is enough for DTPMOD/DTPOFF/TPOFF.
-                // TLSDESC uses resolver hooks so custom runtimes can supply
-                // target-visible descriptors without the built-in TLS manager.
-                match helper.handle_tls_reloc(rel, place)? {
-                    TlsRelocOutcome::Applied => continue,
-                    TlsRelocOutcome::Failed(reason) => failure_reason = reason,
-                }
-            }
-
-            helper.handle_fallback(rel, place, failure_reason)?;
-        }
-        Ok(self)
-    }
-}
-
-impl<Arch: RelocationArch> DynamicRelocation<Arch> {
-    /// Create a new DynamicRelocation instance from parsed relocation data
-    #[inline]
-    pub(crate) fn new(
-        pltrel: Option<MappedView<ElfRelType<Arch>>>,
-        dynrel: Option<MappedView<ElfRelType<Arch>>>,
-        relr: Option<MappedView<ElfRelr<Arch::Layout>>>,
-        packed_rela: Vec<ElfRelType<Arch>>,
-        rela_count: Option<NonZeroUsize>,
-        pltrel_is_dynrel_tail: bool,
-    ) -> Result<Self> {
-        let pltrel = pltrel.unwrap_or_else(MappedView::empty);
-        let dynrel = dynrel.unwrap_or_else(MappedView::empty);
-
-        let (relative, dynrel) = if let Some(relr) = relr {
-            // Regular REL/RELA entries still pass through relocate_dynrel,
-            // which also handles relative entries when RELR is present.
-            (RelativeRel::Relr(relr), dynrel)
-        } else {
-            let mut nrelative = rela_count.map(|v| v.get()).unwrap_or(0);
-
-            // DT_ANDROID_RELA carries the whole table, including the relative
-            // prefix counted by DT_RELACOUNT, while the plain table is absent.
-            // bionic ignores relcount in that case; the packed entries reach
-            // the generic pass below, which applies relative types too.
-            if dynrel.is_empty() && !packed_rela.is_empty() {
-                nrelative = 0;
-            }
-
-            let Some((relative, dynrel)) = dynrel.split_at(nrelative) else {
-                return Err(RelocTableError::CountOutOfRange {
-                    tag: if Arch::Relocation::SECTION_TYPE == ElfSectionType::RELA {
-                        ElfDynamicTag::RELACOUNT
-                    } else {
-                        ElfDynamicTag::RELCOUNT
-                    },
-                    count: nrelative,
-                    available: dynrel.len(),
-                }
-                .into());
-            };
-            (RelativeRel::Rel(relative), dynrel)
-        };
-
-        // JMPREL can alias the end of the regular table, independently of
-        // whether relative relocations use REL/RELA or RELR.
-        let dynrel =
-            if pltrel_is_dynrel_tail {
-                let dynrel_len = dynrel.len().checked_sub(pltrel.len()).ok_or(
-                    RelocTableError::CountOutOfRange {
-                        tag: ElfDynamicTag::JMPREL,
-                        count: pltrel.len(),
-                        available: dynrel.len(),
-                    },
-                )?;
-                let Some((dynrel, _)) = dynrel.split_at(dynrel_len) else {
-                    unreachable!("validated dynamic relocation split");
-                };
-                dynrel
+            } else if Arch::COPY == Some(kind) {
+                self.apply_copy(rel, place)?;
             } else {
-                dynrel
-            };
+                self.apply_special(rel, place, Arch::is_tls(kind))?;
+            }
+        }
+        Ok(())
+    }
 
-        Ok(Self {
-            relative,
-            pltrel,
-            dynrel,
-            packed_rela,
+    fn apply_plt(&mut self, plt: &[ElfRelType<Arch>], lazy: bool) -> Result<()> {
+        let memory = self.core.segments();
+        let base = memory.base();
+        for rel in plt {
+            let place = base + rel.r_offset();
+            if !self.should_apply(rel, place)? {
+                continue;
+            }
+            if likely(rel.r_type() == Arch::JUMP_SLOT) {
+                if lazy {
+                    rebase_jump_slot::<Arch, _>(memory, place)?;
+                } else if let Some(addr) = self.bind_symbol_addr(rel)? {
+                    self.write_word(place, addr.get())?;
+                } else {
+                    self.handle_fallback(rel, place, RelocReason::UnknownSymbol)?;
+                }
+            } else {
+                // Only descriptor relocations belong in the PLT's TLS path.
+                self.apply_special(rel, place, Arch::is_tlsdesc(rel.r_type()))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_special(&mut self, rel: &ElfRelType<Arch>, place: VmAddr, is_tls: bool) -> Result<()> {
+        if Arch::IRELATIVE == Some(rel.r_type()) {
+            return self.apply_irelative(rel, place);
+        }
+        let reason = if is_tls {
+            match self.apply_tls(rel, place)? {
+                TlsRelocOutcome::Applied => return Ok(()),
+                TlsRelocOutcome::Failed(reason) => reason,
+            }
+        } else {
+            RelocReason::Unsupported
+        };
+        self.handle_fallback(rel, place, reason)
+    }
+
+    fn apply_irelative(&self, rel: &ElfRelType<Arch>, place: VmAddr) -> Result<()> {
+        let memory = self.core.segments();
+        let addend = rel.read_addend(memory, place)?;
+        let resolved = self
+            .core
+            .resolve_ifunc(memory.base().wrapping_add_signed(addend))?;
+        self.write_word(place, resolved.get())
+    }
+
+    #[cold]
+    fn apply_copy(&mut self, rel: &ElfRelType<Arch>, place: VmAddr) -> Result<()> {
+        let target = self.symbols.entry(rel.r_symbol());
+        if let Some((definition, effect)) = self.resolver.find_copy(&target)
+            && let Some((symbol, source)) = definition.definition(&**self.core)
+        {
+            let addr = source.resolve_symbol(symbol)?;
+            let mut bytes = vec![0; target.symbol().st_size()];
+            unsafe {
+                source.memory().read_bytes(addr, &mut bytes)?;
+                self.core.segments().write_bytes(place, &bytes)?;
+            }
+            self.bindings.record(&self.core.state, effect);
+            return Ok(());
+        }
+        self.handle_fallback(rel, place, RelocReason::UnknownSymbol)
+    }
+
+    #[inline]
+    pub(crate) fn write_word(&self, place: VmAddr, value: usize) -> Result<()> {
+        let word = <Arch::Layout as ElfLayout>::Word::from_usize(value);
+        unsafe { self.core.segments().write_value(place, word) }
+    }
+
+    #[inline]
+    fn event<'a>(
+        &'a mut self,
+        rel: &'a ElfRelType<Arch>,
+        place: VmAddr,
+    ) -> (RelocationEvent<'a, D, Arch, R, Tls>, &'a mut Obs) {
+        let event = RelocationEvent::dynamic(
+            self.core,
+            rel,
+            place,
+            self.core.segments(),
+            self.resolver,
+            &mut self.bindings,
+            self.symbols,
+        );
+        (event, self.observer)
+    }
+
+    #[inline]
+    fn should_apply(&mut self, rel: &ElfRelType<Arch>, place: VmAddr) -> Result<bool> {
+        let (mut event, observer) = self.event(rel, place);
+        Ok(observer.on_relocation_pre(&mut event)?.is_unhandled() && rel.r_type() != Arch::NONE)
+    }
+
+    pub(crate) fn relocate_custom_tlsdesc(
+        &mut self,
+        rel: &ElfRelType<Arch>,
+        place: VmAddr,
+        desc: &TlsDescBinding,
+    ) -> Result<TlsRelocOutcome> {
+        let (mut event, _) = self.event(rel, place);
+        event.tls_descriptor = Some(desc);
+        Ok(match Arch::relocate_custom(&mut event)? {
+            HandleResult::Handled => TlsRelocOutcome::Applied,
+            HandleResult::Unhandled => TlsRelocOutcome::Failed(RelocReason::Unsupported),
         })
     }
 
     #[inline]
-    pub(crate) fn pltrel(&self) -> &[ElfRelType<Arch>] {
-        self.pltrel.as_slice()
+    fn handle_fallback(
+        &mut self,
+        rel: &ElfRelType<Arch>,
+        place: VmAddr,
+        reason: RelocReason,
+    ) -> Result<()> {
+        let (mut event, observer) = self.event(rel, place);
+        if matches!(reason, RelocReason::Unsupported)
+            && !Arch::is_tlsdesc(rel.r_type())
+            && !Arch::relocate_custom(&mut event)?.is_unhandled()
+        {
+            return Ok(());
+        }
+        if observer.on_relocation_post(&mut event)?.is_unhandled() {
+            return Err(self.reloc_error(rel, reason));
+        }
+        Ok(())
     }
 
-    /// Check if there are no relocations to process
+    #[cold]
+    fn reloc_error(&self, rel: &ElfRelType<Arch>, reason: RelocReason) -> Error {
+        let name = (rel.r_symbol() != 0).then(|| self.symbols.entry(rel.r_symbol()).name());
+        relocate_context_error(
+            self.core.name(),
+            Arch::rel_type_to_str(rel.r_type()),
+            name,
+            reason,
+        )
+    }
+
     #[inline]
-    fn is_empty(&self) -> bool {
-        self.relative.is_empty()
-            && self.dynrel.is_empty()
-            && self.pltrel.is_empty()
-            && self.packed_rela.is_empty()
+    fn bind_symbol_addr(&mut self, rel: &ElfRelType<Arch>) -> Result<Option<VmAddr>> {
+        // Cache only ordinary bindings within this module's fixed lookup scope.
+        // The definition depends on the symbol, not the relocation type.
+        // COPY and TLS lookups use their separate paths. Keep the definition,
+        // not its address: IFUNC and custom address resolvers still run per site.
+        if self
+            .symbol_cache
+            .as_ref()
+            .is_none_or(|cached| cached.index != rel.r_symbol())
+        {
+            self.symbol_cache = Some(
+                self.resolver
+                    .lookup(self.core, self.symbols, rel.r_symbol()),
+            );
+        }
+        let cached = self.symbol_cache.as_ref().unwrap();
+        let (resolved, effect) = cached.resolve(&**self.core)?;
+        let mut event = SymbolBindingEvent::new(
+            self.core,
+            Some(rel),
+            cached.symbol,
+            cached.name,
+            resolved,
+            effect,
+        );
+        self.observer.on_symbol_binding(&mut event)?;
+        Ok(event.finish(&mut self.bindings))
     }
 }

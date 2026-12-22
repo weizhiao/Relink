@@ -46,6 +46,8 @@ pub use defs::{
 };
 pub use dtv::{DtvLookup, ThreadDtv};
 pub use manager::DefaultTlsResolver;
+#[cfg(target_arch = "x86")]
+pub(crate) use manager::i386_tls_entry;
 pub use module::{TlsModule, TlsRegistration};
 pub use registry::{TlsContext, TlsOwner, TlsRegistry, TlsRegistryEntry};
 pub(crate) use relocation::TlsRelocOutcome;

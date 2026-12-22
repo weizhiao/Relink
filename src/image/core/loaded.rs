@@ -4,8 +4,9 @@ use crate::{
     arch::NativeArch,
     elf::ElfSymbol,
     image::{ExportTable, Module, ModuleHandle, ModuleScope, ModuleSearch, ModuleState},
+    logging,
     memory::{HostRegion, ImageMemory, RegionAccess, VmAddr},
-    relocation::RelocationArch,
+    relocation::{BindingDeps, RelocationArch},
     sync::{Arc, arc_unsize},
     tls::{TlsModule, TlsResolver},
 };
@@ -86,9 +87,25 @@ impl<
     Tls: TlsResolver<Arch> + 'static,
 > LoadedCore<D, Arch, R, Tls>
 {
+    /// Install eager bindings before either immediate or deferred initialization.
     #[inline]
-    pub(crate) fn from_relocated(core: ElfCore<D, Arch, R, Tls>, scope: ModuleScope<Arch>) -> Self {
-        Self { core, scope }
+    pub(crate) fn finish_relocation(
+        core: ElfCore<D, Arch, R, Tls>,
+        scope: ModuleScope<Arch>,
+        bindings: BindingDeps,
+        run_init: bool,
+    ) -> Result<Self> {
+        let loaded = Self { core, scope };
+        loaded.state().install_bindings(bindings);
+        if run_init {
+            logging::trace!(
+                "[{}] Executing init functions",
+                loaded.name().escape_ascii()
+            );
+            loaded.initialize()?;
+        }
+        logging::info!("Relocation completed for {}", loaded.name().escape_ascii());
+        Ok(loaded)
     }
 
     /// Runs constructors deferred by [`crate::Relocator::defer_init`] at most once.

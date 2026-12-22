@@ -4,7 +4,7 @@ use crate::{
         ElfLayout, ElfRelEntry, ElfRelType, ElfSectionId, ElfSectionType, Lifecycle,
         SymbolTableView,
     },
-    image::{CoreRuntimeModule, GlobalScope, LoadedCore, Module, ModuleScope, RawObject},
+    image::{GlobalScope, LoadedCore, ModuleScope, RawObject},
     lazy::LazyBinder,
     logging,
     memory::{ImageMemory, RegionAccess, VmAddr},
@@ -83,15 +83,7 @@ where
         *core.object_init.lock() = Some(Box::new(init));
         core.set_lifecycle(lifecycle);
 
-        if run_init {
-            logging::trace!("[{}] Executing init functions", core.name().escape_ascii());
-            core.initialize()?;
-        }
-
-        logging::info!("Relocation completed for {}", core.name().escape_ascii());
-
-        bindings.install(core.state());
-        Ok(LoadedCore::from_relocated(core, scope))
+        LoadedCore::finish_relocation(core, scope, bindings, run_init)
     }
 
     fn apply_relocations<Obs: RelocationObserver<Arch> + ?Sized>(

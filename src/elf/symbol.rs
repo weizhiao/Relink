@@ -701,6 +701,7 @@ impl<'symtab, L: ElfLayout> SymbolTableView<'symtab, L> {
     }
 
     /// Returns the symbol table entry for the given index.
+    #[inline]
     pub(crate) fn entry(&self, index: usize) -> SymbolEntry<'symtab, L> {
         let symbol = &self.symbols[index];
         SymbolEntry::new(

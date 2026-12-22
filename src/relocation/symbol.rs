@@ -2,13 +2,17 @@ use super::LookupOrder;
 use super::traits::RelocationArch;
 use crate::{
     Result,
-    elf::{ElfSymbol, ElfSymbolBind, SymbolEntry},
+    elf::{ElfSymbol, ElfSymbolBind, SymbolEntry, SymbolTableView},
     entity::push_unique,
     hint::unlikely,
-    image::{ExportTable, Module, ModuleHandle, ModuleInstanceId, ModuleScope, SymbolLookup},
+    image::{
+        ElfCore, ExportTable, Module, ModuleHandle, ModuleInstanceId, ModuleScope, ModuleState,
+        SymbolLookup,
+    },
     logging,
-    memory::VmAddr,
+    memory::{RegionAccess, VmAddr},
     sync::{Arc, Weak},
+    tls::TlsResolver,
 };
 use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use spin::Mutex;
@@ -94,6 +98,64 @@ impl BindingEffect {
     }
 }
 
+/// Providers and pins in first-seen order, each without duplicates.
+#[derive(Default)]
+pub(crate) struct BindingDeps {
+    providers: Vec<ModuleInstanceId>,
+    pins: Vec<ModuleInstanceId>,
+}
+
+impl BindingDeps {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.providers.is_empty() && self.pins.is_empty()
+    }
+
+    pub(crate) fn providers(&self) -> &[ModuleInstanceId] {
+        &self.providers
+    }
+
+    pub(crate) fn pins(&self) -> &[ModuleInstanceId] {
+        &self.pins
+    }
+
+    pub(crate) fn pin(&mut self, id: ModuleInstanceId) {
+        push_unique(&mut self.pins, id);
+    }
+
+    #[inline]
+    pub(crate) fn record(&mut self, local: &ModuleState, effect: BindingEffect) {
+        if let Some(provider) = effect.provider
+            && provider != local.instance_id()
+        {
+            push_unique(&mut self.providers, provider);
+        }
+        // GNU unique symbols can pin the requester itself.
+        if let Some(pin) = effect.pin {
+            self.pin(pin);
+        }
+    }
+
+    pub(crate) fn merge(&mut self, other: Self) {
+        fn merge_unique(dst: &mut Vec<ModuleInstanceId>, src: Vec<ModuleInstanceId>) {
+            if dst.is_empty() {
+                *dst = src;
+                return;
+            }
+
+            // The incoming IDs are unique, so only the original prefix can overlap.
+            let existing = dst.len();
+            for id in src {
+                if !dst[..existing].contains(&id) {
+                    dst.push(id);
+                }
+            }
+        }
+
+        merge_unique(&mut self.providers, other.providers);
+        merge_unique(&mut self.pins, other.pins);
+    }
+}
+
 /// A symbol definition found during relocation.
 ///
 /// Local definitions are relative to the resolver's requesting module.
@@ -173,6 +235,33 @@ impl<'lib, Arch: RelocationArch> SymDef<'lib, Arch> {
     }
 }
 
+enum BindingDefinition<'find, Arch: RelocationArch> {
+    Symbol(Option<SymDef<'find, Arch>>),
+    TlsEntry(VmAddr),
+}
+
+pub(crate) struct SymbolBinding<'find, Arch: RelocationArch> {
+    pub(super) index: usize,
+    pub(super) symbol: &'find ElfSymbol<Arch::Layout>,
+    pub(super) name: &'find [u8],
+    definition: BindingDefinition<'find, Arch>,
+}
+
+impl<'find, Arch: RelocationArch> SymbolBinding<'find, Arch> {
+    pub(crate) fn resolve(
+        &self,
+        local: &impl Module<Arch>,
+    ) -> Result<(Option<VmAddr>, BindingEffect)> {
+        match &self.definition {
+            BindingDefinition::TlsEntry(addr) => Ok((Some(*addr), BindingEffect::default())),
+            BindingDefinition::Symbol(Some(definition)) => {
+                Ok((Some(definition.resolve(local)?), definition.effect(local)))
+            }
+            BindingDefinition::Symbol(None) => Ok((None, BindingEffect::default())),
+        }
+    }
+}
+
 /// Resolves symbols through a fixed, ordered set of borrowed module exports.
 pub(crate) struct SymbolResolver<'lib, Arch: RelocationArch> {
     source: &'lib ModuleHandle<Arch>,
@@ -231,6 +320,27 @@ where
     ) -> Option<SymDef<'find, Arch>> {
         self.search
             .find_in(entry, self.modules.iter().copied(), || Some(self.source))
+    }
+
+    /// Shared by ordinary relocations and explicit observer lookups. Only
+    /// the relocation loop caches the result, and only for its fixed scope.
+    pub(crate) fn lookup<'a, D: Send + Sync + 'static, R: RegionAccess, Tls: TlsResolver<Arch>>(
+        &'a self,
+        core: &ElfCore<D, Arch, R, Tls>,
+        symbols: SymbolTableView<'a, Arch::Layout>,
+        index: usize,
+    ) -> SymbolBinding<'a, Arch> {
+        let entry = symbols.entry(index);
+        let definition = match core.tls_entry_override(entry.name()) {
+            Some(addr) => BindingDefinition::TlsEntry(addr),
+            None => BindingDefinition::Symbol(self.find(&entry)),
+        };
+        SymbolBinding {
+            index,
+            symbol: entry.symbol(),
+            name: entry.name(),
+            definition,
+        }
     }
 
     #[cold]

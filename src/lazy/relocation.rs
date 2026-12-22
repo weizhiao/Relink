@@ -1,68 +1,88 @@
 //! Internal installation and relocation of lazy PLT entries.
 
-use super::{LazyPlacement, LazyRuntime, LazySetup};
+use super::{LazyBinder, LazyPlacement, LazyRuntime, LazySetup};
 use crate::{
     ByteRepr, LazyBindingError, RelocationError, Result,
-    elf::{ElfLayout, ElfWord},
-    image::RawDynamic,
+    elf::{ElfLayout, ElfRelEntry, ElfWord},
+    image::{ModuleScope, RawDynamic},
+    logging,
     memory::{ImageMemory, ImageMemoryExt, RegionAccess, VmAddr, VmOffset},
-    relocation::RelocationArch,
+    relocation::{BindingMode, RelocateArgs, RelocationArch},
     tls::TlsResolver,
 };
 use core::mem::size_of;
 
-pub(crate) fn install_plt<Arch, D, R, Tls>(
-    setup: &LazySetup,
-    image: &RawDynamic<D, Arch, R, Tls>,
-) -> Result<()>
-where
-    Arch: RelocationArch,
-    D: Send + Sync + 'static,
-    R: RegionAccess,
-    Tls: TlsResolver<Arch>,
+impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
+    RawDynamic<D, Arch, R, Tls>
 {
-    let placement = Arch::LAZY_BINDING;
-    let runtime = LazyRuntime::<Arch>::new(&image.inner.runtime);
-
-    if let LazyPlacement::Slots { context, resolver } = placement {
-        let values = setup.values();
-        let word_size = size_of::<<Arch::Layout as ElfLayout>::Word>();
-        let got_plt = image.got_plt().ok_or(RelocationError::LazyBinding(
-            LazyBindingError::MissingGotPlt,
-        ))?;
-        let context_slot = got_plt + VmOffset::new(context * word_size);
-        let resolver_slot = got_plt + VmOffset::new(resolver * word_size);
-        let context = <Arch::Layout as ElfLayout>::Word::from_usize(values.context().get());
-        let resolver = <Arch::Layout as ElfLayout>::Word::from_usize(values.resolver().get());
-        unsafe {
-            runtime.memory().write_value(context_slot, context)?;
-            runtime.memory().write_value(resolver_slot, resolver)?;
+    pub(crate) fn prepare_lazy_binding<B: LazyBinder<Arch> + ?Sized>(
+        &self,
+        args: &RelocateArgs<'_, Arch, B>,
+        scope: &ModuleScope<Arch>,
+    ) -> Result<bool> {
+        let plt = &self.relocation().plt;
+        match args.binding {
+            BindingMode::Eager => return Ok(false),
+            BindingMode::Default if !self.allows_lazy_binding() || plt.is_empty() => {
+                return Ok(false);
+            }
+            _ => {}
         }
+        let setup = args
+            .lazy_binder
+            .prepare(LazyRuntime::new(&self.inner.runtime))?;
+        // Explicit lazy binding always requires a compatible binder, even
+        // when this image has no jump slots and can keep full RELRO.
+        args.binding.check_lazy_support(setup.is_some())?;
+        let Some(setup) = setup else { return Ok(false) };
+        if !plt.iter().any(|rel| rel.r_type() == Arch::JUMP_SLOT) {
+            return Ok(false);
+        }
+
+        logging::debug!("Using lazy binding for {}", self.name().escape_ascii());
+        self.install_plt(&setup)?;
+        // Relocation callbacks and constructors may already call through the PLT.
+        self.inner.runtime.set_lazy(
+            setup,
+            scope.downgrade(args.global.as_ref()),
+            args.symbols.as_ref(),
+            args.lookup_order,
+        );
+        Ok(true)
     }
-    Ok(())
+
+    fn install_plt(&self, setup: &LazySetup) -> Result<()> {
+        if let LazyPlacement::Slots { context, resolver } = Arch::LAZY_BINDING {
+            let values = setup.values();
+            let word_size = size_of::<<Arch::Layout as ElfLayout>::Word>();
+            let got_plt = self.got_plt().ok_or(RelocationError::LazyBinding(
+                LazyBindingError::MissingGotPlt,
+            ))?;
+            let context_slot = got_plt + VmOffset::new(context * word_size);
+            let resolver_slot = got_plt + VmOffset::new(resolver * word_size);
+            let context = <Arch::Layout as ElfLayout>::Word::from_usize(values.context().get());
+            let resolver = <Arch::Layout as ElfLayout>::Word::from_usize(values.resolver().get());
+            unsafe {
+                self.segments().write_value(context_slot, context)?;
+                self.segments().write_value(resolver_slot, resolver)?;
+            }
+        }
+        Ok(())
+    }
 }
 
-pub(crate) fn relocate_jump_slot<Arch, Memory>(
-    lazy: bool,
-    memory: &Memory,
-    base: VmAddr,
-    place: VmAddr,
-) -> Result<bool>
+pub(crate) fn rebase_jump_slot<Arch, Memory>(memory: &Memory, place: VmAddr) -> Result<()>
 where
     Arch: RelocationArch,
     Memory: ImageMemory,
     <Arch::Layout as ElfLayout>::Word: ByteRepr,
 {
-    if !lazy {
-        return Ok(false);
-    }
-
+    let base = memory.base();
     unsafe {
         memory.update_value(place, |word: <Arch::Layout as ElfLayout>::Word| {
             <Arch::Layout as ElfLayout>::Word::from_usize(
                 (base + VmOffset::new(word.to_usize())).get(),
             )
-        })?
-    };
-    Ok(true)
+        })
+    }
 }

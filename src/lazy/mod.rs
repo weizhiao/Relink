@@ -16,6 +16,6 @@ pub use defs::{LazyPlacement, LazySetup, LazyValues};
 pub use native::NativeLazyBinder;
 #[cfg(feature = "lazy-binding")]
 pub(crate) use native::dl_fixup;
-pub(crate) use relocation::{install_plt, relocate_jump_slot};
+pub(crate) use relocation::rebase_jump_slot;
 pub use runtime::{LazyPltReloc, LazyRuntime};
 pub use traits::LazyBinder;

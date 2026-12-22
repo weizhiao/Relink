@@ -9,7 +9,7 @@ use crate::{
     memory::{HostRegion, ImageMemory, MappedView, RegionAccess, VmAddr, VmOffset},
     observer::LifecycleHandlers,
     relocation::{LookupOrder, RelocationArch, SymbolRegistry, SymbolSearch},
-    runtime::{CodeContext, CodeExecutor, Domain, DomainId},
+    runtime::{CodeContext, Domain, DomainId},
     segment::ElfSegments,
     sync::{Arc, OnceCell, Weak},
     tls::{ImageTlsState, TLS_GET_ADDR_SYMBOL, TlsModule, TlsResolver},
@@ -130,13 +130,8 @@ where
     Tls: TlsResolver<Arch>,
 {
     fn lookup_symbol(&self, symbol: &SymbolEntry<'_, Arch::Layout>) -> Result<Option<VmAddr>> {
-        if Tls::OVERRIDE_TLS_GET_ADDR && symbol.name() == TLS_GET_ADDR_SYMBOL {
-            return Ok(Some(
-                self.domain
-                    .id()
-                    .tls_entry()
-                    .expect("TLS entry override requires a TLS-enabled domain"),
-            ));
+        if let Some(addr) = self.tls_entry_override(symbol.name()) {
+            return Ok(Some(addr));
         }
 
         let Some(lazy) = self.runtime.lazy.get() else {
@@ -149,9 +144,8 @@ where
         let Some(lookup) = lazy.scope.upgrade_local() else {
             return Ok(None);
         };
-        let symbolic = self.dynamic_info.as_ref().is_some_and(|info| info.symbolic);
         let symbols = lazy.symbols.as_ref().and_then(Weak::upgrade);
-        let search = SymbolSearch::new(self, symbols.as_deref(), symbolic);
+        let search = SymbolSearch::new(self, symbols.as_deref(), self.symbolic());
         let Some(symdef) = search.find_lazy(symbol, &lookup, global_guard.as_deref(), lazy.order)
         else {
             return Ok(None);
@@ -159,7 +153,7 @@ where
         let value = symdef.resolve(self)?;
         let effect = symdef.effect(self);
         let pin = effect.pin();
-        self.state.install_effects(effect.provider, pin);
+        self.state.record_binding(effect);
         if let (Some(symbols), Some(pin)) = (symbols.as_ref(), pin) {
             symbols.queue_pin(pin);
         }
@@ -345,13 +339,25 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
     }
 
     #[inline]
-    pub(crate) fn executor(&self) -> &dyn CodeExecutor<Arch> {
-        self.domain.executor()
+    pub(crate) fn tls_entry_override(&self, name: &[u8]) -> Option<VmAddr> {
+        if !Tls::OVERRIDE_TLS_GET_ADDR {
+            return None;
+        }
+        #[cfg(target_arch = "x86")]
+        if Arch::SUPPORTS_NATIVE_RUNTIME && name == b"___tls_get_addr" {
+            return crate::tls::i386_tls_entry(self.domain.id().tls_entry()?);
+        }
+        (name == TLS_GET_ADDR_SYMBOL).then(|| {
+            self.domain
+                .id()
+                .tls_entry()
+                .expect("TLS entry override requires a TLS-enabled domain")
+        })
     }
 
     #[cold]
     #[inline(never)]
-    fn resolve_ifunc(&self, resolver: VmAddr) -> Result<VmAddr> {
+    pub(crate) fn resolve_ifunc(&self, resolver: VmAddr) -> Result<VmAddr> {
         self.domain.executor().resolve_ifunc(
             CodeContext::<Arch>::new(self.search.name(), &self.segments),
             resolver,

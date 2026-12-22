@@ -5,7 +5,7 @@ use crate::{
     image::Module,
     memory::{ImageMemoryExt, RegionAccess, VmAddr},
     observer::RelocationObserver,
-    relocation::{BindingEffect, RelocHelper, RelocationArch},
+    relocation::{BindingEffect, DynamicRelocator, RelocationArch},
     tls::TlsResolver,
 };
 
@@ -25,7 +25,7 @@ struct TlsDef {
     effect: BindingEffect,
 }
 
-impl<'find, D, Arch, R, Tls, Obs> RelocHelper<'find, D, Arch, R, Tls, Obs>
+impl<'find, D, Arch, R, Tls, Obs> DynamicRelocator<'find, D, Arch, R, Tls, Obs>
 where
     D: Send + Sync + 'static,
     Arch: RelocationArch,
@@ -36,8 +36,8 @@ where
 {
     #[inline]
     fn tls_symbol(&self, rel: &ElfRelType<Arch>) -> core::result::Result<TlsSymbol, RelocReason> {
-        let symbol = self.symbol_entry(rel);
-        let Some(symdef) = self.find_symdef(&symbol) else {
+        let symbol = self.symbols.entry(rel.r_symbol());
+        let Some(symdef) = self.resolver.find(&symbol) else {
             return Err(RelocReason::UnknownSymbol);
         };
         if symdef.is_weak_undef() {
@@ -58,14 +58,14 @@ where
         }
     }
 
-    pub(crate) fn handle_tls_reloc(
+    pub(crate) fn apply_tls(
         &mut self,
         rel: &ElfRelType<Arch>,
         place: VmAddr,
     ) -> Result<TlsRelocOutcome> {
         let r_type = rel.r_type();
         let r_sym = rel.r_symbol();
-        let memory = self.memory();
+        let memory = self.core.segments();
         let r_addend = rel.read_addend(memory, place)?;
 
         let is_descriptor = Arch::is_tlsdesc(r_type);
@@ -102,24 +102,13 @@ where
                     .wrapping_add_signed(r_addend)
                     .get()
                     .wrapping_sub(Arch::TLS_DTV_OFFSET);
-                unsafe {
-                    memory.write_value(
-                        place,
-                        <Arch::Layout as ElfLayout>::Word::from_usize(tls_val),
-                    )?;
-                }
+                self.write_word(place, tls_val)?;
             }
             value if Arch::DTPMOD == Some(value) => {
                 let Some(module) = module else {
                     return Ok(TlsRelocOutcome::Failed(RelocReason::MissingTlsModuleId));
                 };
-                let mod_id = module.mod_id();
-                unsafe {
-                    memory.write_value(
-                        place,
-                        <Arch::Layout as ElfLayout>::Word::from_usize(mod_id.get()),
-                    )?;
-                }
+                self.write_word(place, module.mod_id().get())?;
             }
             value if Arch::TPOFF == value => {
                 let Some(tp_offset) = module.and_then(TlsModule::tp_offset) else {
@@ -128,12 +117,7 @@ where
                 let tls_val =
                     VmAddr::new(tp_offset.get().wrapping_add(symbol_value as isize) as usize)
                         .wrapping_add_signed(r_addend);
-                unsafe {
-                    memory.write_value(
-                        place,
-                        <Arch::Layout as ElfLayout>::Word::from_usize(tls_val.get()),
-                    )?;
-                }
+                self.write_word(place, tls_val.get())?;
             }
             _ if is_descriptor => {
                 let request = if matches!(symbol, Some(TlsSymbol::UndefinedWeak)) {
@@ -155,16 +139,16 @@ where
                 self.core.retain_tls_descriptor(state);
                 if is_split {
                     self.split_tlsdesc.insert(key, desc);
-                    self.record_binding(effect);
+                    self.bindings.record(&self.core.state, effect);
                     return self.relocate_custom_tlsdesc(rel, place, &desc);
                 }
                 type Word<A> = <<A as RelocationArch>::Layout as ElfLayout>::Word;
                 let pair = [desc.resolver().get(), desc.arg()].map(Word::<Arch>::from_usize);
                 unsafe { memory.write_value(place, pair)? };
             }
-            _ => unreachable!("handle_tls_reloc called with a non-TLS relocation"),
+            _ => unreachable!("apply_tls called with a non-TLS relocation"),
         }
-        self.record_binding(effect);
+        self.bindings.record(&self.core.state, effect);
         Ok(TlsRelocOutcome::Applied)
     }
 }

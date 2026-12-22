@@ -151,7 +151,8 @@ pub enum BindingMode {
     /// Follow the image's binding policy, using eager binding if no binder is available.
     #[default]
     Default,
-    /// Force eager binding.
+    /// Force eager binding. GNU RELRO protection takes effect before
+    /// constructors run, including when initialization is deferred.
     Eager,
     /// Require lazy binding. Static images, relocatable objects, and dynamic
     /// images without a compatible binder return [`LazyBindingError::Unsupported`].

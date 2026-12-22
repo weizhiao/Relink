@@ -57,7 +57,9 @@ pub trait LoadObserver<D: Send + Sync + 'static = (), Arch: RelocationArch = Nat
 /// module loading, or keep external debugger state without Relink owning those
 /// structures.
 pub trait RelocationObserver<Arch: RelocationArch = NativeArch> {
-    /// Called before built-in relocation handling.
+    /// Called before built-in handling of each ordinary or PLT relocation.
+    /// Dynamic RELR entries and counted REL/RELA relative prefixes are applied
+    /// in bulk before this hook runs.
     #[inline]
     fn on_relocation_pre<D: Send + Sync + 'static, R: RegionAccess, Tls: TlsResolver<Arch>>(
         &mut self,

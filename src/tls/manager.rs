@@ -260,6 +260,26 @@ cfg_if::cfg_if! {
     }
 }
 
+// i386 ELF calls ___tls_get_addr with the index in EAX. Keep the ordinary
+// C entry for direct executor calls and adapt only this resolver's PLT symbol.
+#[cfg(target_arch = "x86")]
+pub(crate) fn i386_tls_entry(entry: VmAddr) -> Option<VmAddr> {
+    #[unsafe(naked)]
+    unsafe extern "C" fn regparm_entry() {
+        core::arch::naked_asm!(
+            "sub esp, 8",
+            "push eax",
+            "call {entry}",
+            "add esp, 12",
+            "ret",
+            entry = sym tls_get_addr,
+        );
+    }
+
+    (entry == VmAddr::from_ptr(tls_get_addr as *const ()))
+        .then(|| VmAddr::from_ptr(regparm_entry as *const ()))
+}
+
 // Matching the non-unwinding C ABI allows the DTV-hit entry to tail-call this
 // helper. The entry already checked its cache; the provider handles stale or
 // uncached storage, including the pthread fallback, without repeating that check.
