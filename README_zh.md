@@ -33,35 +33,37 @@ Relink 是用 Rust 编写的 ELF 加载器与运行时链接器，面向插件�
 
 ## 基准测试
 
-在本次 10 个系统库与 `libloading` 0.9.0（glibc）的对照中，Relink 在 **9 个库上的加载耗时减少约 6–33%**，PCRE2 约慢 0.3%；全部 10 个库的**符号命中耗时约为 1/3**。
+与 `libloading` 0.9.1（glibc）相比，Relink 在本次测试的 **10 个系统库上均缩短了加载时间**，各库平均耗时降低 **4.3–41.1%**。
+符号命中耗时为 `libloading` 的 **29–35%**。
 图中为平均耗时和 95% 置信区间，越低越好。
 
 **加载与卸载 · µs**
 
 ![Relink 与 libloading 的加载和卸载耗时对比](https://raw.githubusercontent.com/weizhiao/Relink/main/benches/figures/load-teardown.svg)
 
-卸载耗时整体相近。不计入 context 创建、销毁及宿主导入。
+两种加载器在每个库上的平均卸载耗时相差不到 5%。计时不含上下文的创建、销毁和宿主模块的导入。
 
 **符号查找 · ns**
 
 ![Relink 与 libloading 的符号命中和未命中耗时对比](https://raw.githubusercontent.com/weizhiao/Relink/main/benches/figures/symbol-lookup.svg)
 
-符号查找比较的是公开 API：Relink 搜索根库导出，`dlsym` 还可能搜索依赖；未命中包含各自的错误处理成本。
+符号查找测试使用两者的公开 API。Relink 搜索根库导出的符号，`dlsym` 还可能搜索依赖库。未命中耗时包含各自的错误处理成本。
 
-复现：`taskset -c 2 bash ci/bench.sh`。依赖与测量口径见[基准指南](https://github.com/weizhiao/Relink/blob/main/benches/README.md)。
+运行 `taskset -c 2 bash ci/bench.sh` 即可复现。依赖与测量口径见[基准指南](https://github.com/weizhiao/Relink/blob/main/benches/README.md)。
 
 **透明大页优化**
 
-与 `libloading`（glibc）相比，启用 `ThpPolicy::Collapse` 的 Relink 将 **Clang 的平均执行耗时缩短了 4.49%**（从 482.7 ms 降至 461.0 ms），**LLVM 缩短了 2.35%**（从 827.8 ms 降至 808.3 ms）。
-两项负载的指令 TLB 未命中次数也均减少约 **99.95%**。
+与 `libloading`（glibc）相比，Relink 启用 `ThpPolicy::Collapse` 后，
+Clang 的平均执行耗时从 477.2 ms 降至 454.3 ms，**缩短 4.81%**。
+LLVM 的平均执行耗时从 811.4 ms 降至 794.2 ms，**缩短 2.12%**。
+两项负载的指令 TLB 未命中次数分别减少 **99.92%** 和 **99.95%**。
 
-![Clang 和 LLVM 在默认 Relink、启用 THP 的 Relink 和 libloading（glibc）下的执行耗时和指令 TLB miss](https://raw.githubusercontent.com/weizhiao/Relink/main/benches/figures/thp-execution.svg)
+![Clang 和 LLVM 在默认 Relink、启用 THP 的 Relink 和 libloading（glibc）下的执行耗时和指令 TLB 未命中次数](https://raw.githubusercontent.com/weizhiao/Relink/main/benches/figures/thp-execution.svg)
 
-执行耗时展示均值和 95% 置信区间，不含加载、大页合并、准备与校验。
-iTLB 为整进程用户态计数，包含这些阶段；图中为两次计数的均值，越低越好。
+执行耗时不含加载、大页合并、准备、校验和卸载。指令 TLB 未命中次数覆盖整个进程的用户态执行，包括上述阶段，图中取两次测量的均值。
 
-测试于 2026-11-07，commit `e5a5b92`；环境为 Ryzen 9 7945HX、Linux 7.0.11 x86_64、
-glibc 2.43、Rust 1.96.0，固定 CPU 2，使用热文件缓存。
+以上测试于 2026-12-23 使用提交 `b3a4876` 完成。测试环境为 Ryzen 9 7945HX、Linux 7.0.11 x86_64、
+glibc 2.43 和 Rust 1.96.0。测试固定在 CPU 2 上运行，使用热文件缓存。
 采样设置、THP 配置、内存开销与复现步骤见[基准指南](https://github.com/weizhiao/Relink/blob/main/benches/README.md#thp-figure)。
 
 ## 快速开始

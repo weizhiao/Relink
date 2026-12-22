@@ -33,23 +33,23 @@ Relink is a Rust ELF loader and runtime linker for plugins, JITs, and custom run
 
 ## Benchmarks
 
-Across the 10 system libraries in this run, Relink used **6–33% less load time in
-9 libraries**, with PCRE2 about 0.3% slower, compared with `libloading` 0.9.0 (glibc).
-Symbol-hit time was **about one-third** of `libloading` across all 10 libraries.
-Figures show means and 95% confidence intervals; lower is better.
+In this run, Relink took **4.3–41.1% less time to load each of the 10 system libraries**
+than `libloading` 0.9.1 (glibc). Symbol hits took **29–35%** of the time required by `libloading`.
+The charts show means and 95% confidence intervals. Lower is better.
 
 **Load & teardown · µs**
 
 ![Relink and libloading load and teardown times](https://raw.githubusercontent.com/weizhiao/Relink/main/benches/figures/load-teardown.svg)
 
-Teardown times are similar overall. Context creation/destruction and host imports are outside timing.
+Mean teardown times differed by less than 5% for each library. Timings exclude
+context creation, context destruction and host imports.
 
 **Symbol lookup · ns**
 
 ![Relink and libloading symbol lookup hit and miss times](https://raw.githubusercontent.com/weizhiao/Relink/main/benches/figures/symbol-lookup.svg)
 
-Symbol lookup compares public APIs: Relink searches root exports, while `dlsym` may also
-search dependencies. Misses include each API's error handling.
+The lookup benchmark compares public APIs. Relink searches root exports, while
+`dlsym` may also search dependencies. Misses include each API's error handling.
 
 Reproduce with `taskset -c 2 bash ci/bench.sh`. See the [benchmark guide](https://github.com/weizhiao/Relink/blob/main/benches/README.md)
 for dependencies and measurement scope.
@@ -57,17 +57,17 @@ for dependencies and measurement scope.
 **Transparent Huge Page Optimization**
 
 Compared with `libloading` (glibc), Relink with `ThpPolicy::Collapse` reduced mean execution time
-by **4.49% for Clang** (482.7 to 461.0 ms) and **2.35% for LLVM** (827.8 to 808.3 ms).
-Both workloads also recorded about **99.95% fewer instruction TLB misses**.
+by **4.81% for Clang** (477.2 to 454.3 ms) and **2.12% for LLVM** (811.4 to 794.2 ms).
+Instruction TLB misses fell by **99.92% for Clang** and **99.95% for LLVM**.
 
 ![Clang and LLVM execution time and instruction TLB misses for Relink, Relink with THP, and libloading (glibc)](https://raw.githubusercontent.com/weizhiao/Relink/main/benches/figures/thp-execution.svg)
 
 Execution shows means and 95% confidence intervals, excluding loading, page
-collapse, setup and validation. iTLB counts cover the whole user-mode worker,
+collapse, setup, validation and teardown. iTLB counts cover the whole user-mode worker,
 including those stages, and show means of two runs. Lower is better.
 
-Tested on 2026-11-07 at `e5a5b92`: Ryzen 9 7945HX, Linux 7.0.11 x86_64,
-glibc 2.43 and Rust 1.96.0; pinned to CPU 2 with a warm file cache.
+We tested commit `b3a4876` on 2026-12-23 using a Ryzen 9 7945HX, Linux 7.0.11 x86_64,
+glibc 2.43 and Rust 1.96.0. All runs used CPU 2 and a warm file cache.
 See the [benchmark guide](https://github.com/weizhiao/Relink/blob/main/benches/README.md#thp-figure)
 for sampling settings, THP configuration, memory costs and reproduction steps.
 

@@ -146,10 +146,11 @@ huge pages. Regenerate baselines from versions where `with_thp` affected files o
 
 ### THP figure
 
-The README figure uses measurements from commit `e5a5b92`,
-collected on 2026-11-07: Ryzen 9 7945HX, Linux 7.0.11, glibc 2.43, Rust 1.96.0,
-CPU 2, system THP `always`, defrag `madvise`. The CPU governor remained `powersave`
-with `balance_performance`; no system settings or caches were reset.
+The README benchmarks ran on 2026-12-23 at commit `b3a4876` with
+`libloading` 0.9.1. All runs used CPU 2 of a Ryzen 9 7945HX with Linux 7.0.11,
+glibc 2.43 and Rust 1.96.0. System THP was set to `always` and defrag to
+`madvise`. The CPU governor remained `powersave` with `balance_performance`.
+No system settings or caches were reset.
 Libclang/libLLVM 21.1.8 process simdjson 3.12.3. Each backend/workload received
 one functional warmup before measurement, sharing a warm file cache.
 
