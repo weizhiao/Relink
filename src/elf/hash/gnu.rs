@@ -6,7 +6,7 @@
 
 use crate::{
     ParseDynamicError, Result,
-    elf::{ElfLayout, ElfSymbol, ElfWord, SymbolLookup, SymbolTableView},
+    elf::{ElfLayout, ElfSymbol, ElfWord, SymbolEntry, SymbolLookup, SymbolTableView},
     memory::{ImageMemory, MappedView, RegionAccess, VmAddr, VmOffset},
     segment::ElfSegments,
 };
@@ -197,24 +197,20 @@ impl<L: ElfLayout> ElfGnuHash<L> {
 impl<L: ElfLayout> ElfGnuHash<L> {
     /// Reuses a relocation's own definition when no earlier chain candidate
     /// can win. Equal hashes fall back to ordinary name/version lookup.
-    fn lookup_known_symbol<'sym>(
+    #[inline(always)]
+    pub(crate) fn lookup_known_symbol<'sym>(
         &self,
         table: SymbolTableView<'sym, L>,
-        lookup: &SymbolLookup<'_>,
+        entry: &SymbolEntry<'_, L>,
     ) -> Option<&'sym ElfSymbol<L>> {
-        let address = lookup.symbol_hint()?;
-        let offset = address.checked_sub(table.symbols.as_ptr() as usize)?;
-        let entry_size = size_of::<ElfSymbol<L>>();
-        if entry_size == 0 || !offset.is_multiple_of(entry_size) {
-            return None;
-        }
-        let symbol_index = offset / entry_size;
+        let symbol_index = entry.index;
+        // Only reuse an entry from this exact symbol table.
         let symbol = table.get_raw(symbol_index)?;
-        if !symbol.is_exported() {
+        if !core::ptr::eq(symbol, entry.symbol()) || !symbol.is_exported() {
             return None;
         }
         #[cfg(feature = "version")]
-        if !table.check_match(symbol_index, lookup.version()) {
+        if !table.check_match(symbol_index, entry.info().version()) {
             return None;
         }
 
@@ -261,10 +257,6 @@ impl<L: ElfLayout> ElfGnuHash<L> {
         table: SymbolTableView<'sym, L>,
         lookup: &mut SymbolLookup<'_>,
     ) -> Option<&'sym ElfSymbol<L>> {
-        if let Some(symbol) = self.lookup_known_symbol(table, lookup) {
-            return Some(symbol);
-        }
-        // Get precomputed hash values
         let hash = lookup.gnu_hash();
         let word_bits = L::Word::BITS;
         let fofs = hash as usize / word_bits;

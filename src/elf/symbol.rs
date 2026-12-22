@@ -549,9 +549,6 @@ impl<'symtab> SymbolInfo<'symtab> {
 pub struct SymbolLookup<'symbol> {
     info: SymbolInfo<'symbol>,
     precompute: PreCompute,
-    // Only relocation lookups in the requesting module carry this hint.
-    // Store an address for membership checks, never for dereferencing.
-    symbol_hint: usize,
 }
 
 impl<'symbol> SymbolLookup<'symbol> {
@@ -580,22 +577,10 @@ impl<'symbol> SymbolLookup<'symbol> {
 
     #[inline]
     pub(crate) fn from_info(info: SymbolInfo<'symbol>) -> Self {
-        let precompute = PreCompute::new();
         Self {
             info,
-            precompute,
-            symbol_hint: 0,
+            precompute: PreCompute::new(),
         }
-    }
-
-    #[inline]
-    pub(crate) fn set_symbol_hint(&mut self, address: Option<usize>) {
-        self.symbol_hint = address.unwrap_or(0);
-    }
-
-    #[inline]
-    pub(crate) fn symbol_hint(&self) -> Option<usize> {
-        (self.symbol_hint != 0).then_some(self.symbol_hint)
     }
 
     /// Returns the requested symbol name as bytes without a trailing NUL.
@@ -647,16 +632,12 @@ impl<'symbol> SymbolLookup<'symbol> {
 
 /// Symbol table entry plus its lookup metadata.
 pub struct SymbolEntry<'symtab, L: ElfLayout> {
+    pub(crate) index: usize,
     symbol: &'symtab ElfSymbol<L>,
     info: SymbolInfo<'symtab>,
 }
 
 impl<'symtab, L: ElfLayout> SymbolEntry<'symtab, L> {
-    #[inline]
-    pub(crate) const fn new(symbol: &'symtab ElfSymbol<L>, info: SymbolInfo<'symtab>) -> Self {
-        Self { symbol, info }
-    }
-
     /// Returns the raw ELF symbol table entry.
     #[inline]
     pub const fn symbol(&self) -> &'symtab ElfSymbol<L> {
@@ -711,13 +692,14 @@ impl<'symtab, L: ElfLayout> SymbolTableView<'symtab, L> {
     #[inline(always)]
     pub(crate) fn entry(&self, index: usize) -> SymbolEntry<'symtab, L> {
         let symbol = &self.symbols[index];
-        SymbolEntry::new(
+        SymbolEntry {
+            index,
             symbol,
-            SymbolInfo {
+            info: SymbolInfo {
                 name: self.strtab.get_cstr(symbol.st_name()).to_bytes(),
                 #[cfg(feature = "version")]
                 version: self.get_requirement(index),
             },
-        )
+        }
     }
 }

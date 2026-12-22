@@ -3,7 +3,7 @@
 use super::{SymbolLookup, SymbolName};
 use crate::elf::{
     ElfLayout, ElfSectionIndex, ElfSymbol, ElfSymbolBind, ElfSymbolType, NativeElfLayout,
-    SymbolTable,
+    SymbolEntry, SymbolTable,
 };
 #[cfg(feature = "object")]
 use crate::sync::OnceCell;
@@ -264,6 +264,25 @@ impl<L: ElfLayout> ExportTable<L> {
             ExportStorage::Object(slot) => slot.get().expect("exports not yet installed"),
             ExportStorage::Elf(_) => unreachable!("symbol map required"),
         }
+    }
+
+    /// Reuse a verified definition only when the search reaches its own module.
+    #[inline(always)]
+    pub(crate) fn lookup_relocation(
+        &self,
+        lookup: &mut SymbolLookup<'_>,
+        entry: &SymbolEntry<'_, L>,
+        is_source: bool,
+    ) -> Option<&ElfSymbol<L>> {
+        if is_source
+            && !entry.symbol().is_undef()
+            && let ExportStorage::Elf(table) = &self.storage
+            && let crate::elf::HashTable::Gnu(hash) = &table.hashtab
+            && let Some(symbol) = hash.lookup_known_symbol(table.view(), entry)
+        {
+            return Some(symbol);
+        }
+        self.lookup(lookup).filter(|symbol| symbol.is_exported())
     }
 
     /// Looks up a symbol by name and optional version.

@@ -417,6 +417,8 @@ impl<'lib, Arch: RelocationArch> SymbolSearch<'lib, Arch> {
         })
     }
 
+    // Keep the source-module shortcut in the binding loop.
+    #[inline(always)]
     fn lookup_in_scope<'find>(
         &self,
         entry: &SymbolEntry<'find, Arch::Layout>,
@@ -424,16 +426,10 @@ impl<'lib, Arch: RelocationArch> SymbolSearch<'lib, Arch> {
     ) -> Option<(&'lib ElfSymbol<Arch::Layout>, LookupModule<'lib, Arch>)> {
         let mut lookup = SymbolLookup::from_info(entry.info().clone());
         for module in modules {
-            // Definition hints apply only to the exact requesting module.
-            lookup.set_symbol_hint(
+            if let Some(symbol) =
                 module
-                    .is_source
-                    .then_some(entry.symbol() as *const ElfSymbol<Arch::Layout> as usize),
-            );
-            if let Some(symbol) = module
-                .exports
-                .lookup(&mut lookup)
-                .filter(|symbol| symbol.is_exported())
+                    .exports
+                    .lookup_relocation(&mut lookup, entry, module.is_source)
             {
                 logging::trace!(
                     "binding file [{}] to [{}]: symbol [{}]",
