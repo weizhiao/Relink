@@ -1,4 +1,4 @@
-use super::{TlsBinding, TlsIndex, TlsModuleId, TlsTemplate, TlsTpOffset};
+use super::{TlsBinding, TlsIndex, TlsModuleId, TlsResolver, TlsTemplate, TlsTpOffset};
 use crate::{
     Result, TlsError,
     memory::{MappedView, VmAddr},
@@ -159,10 +159,15 @@ impl ImageTlsState {
         self.registration.as_ref().map(|tls| tls.owner.module())
     }
 
-    /// Copies only the initialized bytes, after relocation has finished.
-    pub(crate) fn template(&self) -> Result<TlsTemplate> {
-        let tls = self.registration.as_ref().ok_or(TlsError::MissingModule)?;
-        Ok(TlsTemplate::new(tls.image))
+    /// Publishes the initialized bytes after relocation, if the image has TLS.
+    pub(crate) fn publish<Arch: RelocationArch>(
+        &self,
+        resolver: &impl TlsResolver<Arch>,
+    ) -> Result<()> {
+        let Some(tls) = &self.registration else {
+            return Ok(());
+        };
+        resolver.publish(TlsTemplate::new(tls.image), tls.owner.module().mod_id())
     }
 
     pub(crate) fn retain_descriptor(&self, state: Option<Box<dyn Send + Sync>>) {

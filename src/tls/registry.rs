@@ -194,11 +194,10 @@ impl TlsRegistry {
         Some(entry.owner)
     }
 
-    /// Returns a bound entry for use after releasing the registry lock.
-    pub fn lookup(&self, mod_id: TlsModuleId) -> Result<TlsRegistryEntry> {
-        self.entry(mod_id)
-            .cloned()
-            .ok_or_else(|| TlsError::InvalidModuleId { mod_id }.into())
+    /// Clones a live entry for use after releasing the registry lock.
+    /// Returns `None` for an invalid or stale module ID.
+    pub fn lookup(&self, mod_id: TlsModuleId) -> Option<TlsRegistryEntry> {
+        self.entry(mod_id).cloned()
     }
 
     /// Returns whether the module is still registered.

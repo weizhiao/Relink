@@ -108,9 +108,9 @@ impl<Arch: RelocationArch> DsoBuilder<Arch> {
 
         let is_64 = is_64::<Arch::Layout>();
         let word_size = if is_64 { 8 } else { 4 };
-        let ehdr_size: usize = if is_64 { 64 } else { 52 };
-        let phdr_size: usize = if is_64 { 56 } else { 32 };
-        let phnum = 2usize;
+        let ehdr_size: u16 = if is_64 { 64 } else { 52 };
+        let phdr_size: u16 = if is_64 { 56 } else { 32 };
+        let phnum = 2u16;
 
         let mut dynstr = StringTable::new();
         let soname_offset = dynstr.add(&self.soname);
@@ -125,7 +125,7 @@ impl<Arch: RelocationArch> DsoBuilder<Arch> {
         let dynamic_count = self.dynamic_entry_count();
         let dynamic_size = checked_mul(dynamic_count, dyn_size(is_64), "dynamic size")?;
 
-        let mut cursor = checked_add(ehdr_size, phdr_size * phnum, "header size")?;
+        let mut cursor = usize::from(ehdr_size + phdr_size * phnum);
         cursor = align_up_checked(cursor, word_size)?;
         let dynstr_off = cursor;
         cursor = checked_add(cursor, dynstr.len(), "dynstr size")?;
@@ -148,7 +148,7 @@ impl<Arch: RelocationArch> DsoBuilder<Arch> {
         let mut bytes = vec![0; file_size];
 
         let mut out = Writer::new(&mut bytes);
-        out.write_ehdr::<Arch::Layout>(Arch::MACHINE, self.e_flags, ehdr_size, phdr_size, phnum)?;
+        out.write_ehdr::<Arch::Layout>(Arch::MACHINE, self.e_flags, ehdr_size, phdr_size, phnum);
         out.write_phdr::<Arch::Layout>(PhdrWrite {
             p_type: PT_LOAD,
             p_flags: PF_R | PF_X,
@@ -173,11 +173,12 @@ impl<Arch: RelocationArch> DsoBuilder<Arch> {
         bytes[dynstr_off..dynstr_off + dynstr.len()].copy_from_slice(dynstr.as_slice());
 
         let mut out = Writer::new(&mut bytes);
-        out.seek(dynsym_off);
-        out.write_null_symbol::<Arch::Layout>()?;
+        // The zero-filled first entry is the reserved null symbol.
+        out.seek(dynsym_off + sym_size(is_64));
         let mut layouts = Vec::with_capacity(self.exports.len());
         for (export, name_offset) in self.exports.iter().zip(name_offsets) {
-            let value = checked_add(text_off, export.text_offset, "symbol value")?;
+            // validate_exports bounds the offset within the checked text range.
+            let value = text_off + export.text_offset;
             out.write_symbol::<Arch::Layout>(
                 name_offset,
                 symbol_info(export.bind, export.kind),

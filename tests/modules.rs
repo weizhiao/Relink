@@ -354,7 +354,7 @@ fn global_visibility_follows_module_lifetime() -> Result<()> {
     let stale = root.id();
     context.release(provider)?;
     context.release(root)?;
-    assert!(!context.contains_module(stale)?);
+    assert!(!context.contains_module(stale));
     assert!(context.global_scope().modules().is_empty());
     let new = SyntheticModule::new(context.domain(), "new", []);
     let lease = context.insert(ModuleSpec::new("new", new))?;

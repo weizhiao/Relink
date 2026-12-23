@@ -321,14 +321,9 @@ impl RawFile {
 
 impl Drop for RawFile {
     fn drop(&mut self) {
-        let res = unsafe {
-            from_ret(syscalls::raw_syscall!(Sysno::close, self.fd), |code| {
-                Error::from(IoError::Close { code })
-            })
-        };
-        debug_assert!(res.is_ok(), "failed to close ELF file");
-        if let Err(err) = res {
-            logging::error!("failed to close ELF file: {err}");
+        let result = unsafe { syscalls::raw_syscall!(Sysno::close, self.fd) };
+        if let Err(code) = from_ret(result, |code| code) {
+            logging::error!("failed to close ELF file: {code}");
         }
     }
 }

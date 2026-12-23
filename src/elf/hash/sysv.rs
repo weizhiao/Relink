@@ -6,7 +6,7 @@
 
 use crate::{
     DynamicError, Result,
-    elf::{ElfLayout, ElfSymbol, SymbolLookup, SymbolTableView},
+    elf::{ElfDynamicTag, ElfLayout, ElfSymbol, SymbolLookup, SymbolTableView},
     memory::{ImageMemory, MappedView, RegionAccess, VmAddr},
     segment::ElfSegments,
 };
@@ -68,9 +68,10 @@ impl ElfHash {
         let header = ElfHashHeader::from_bytes(bytes);
 
         if header.nbucket == 0 {
-            return Err(DynamicError::EmptyHashTable {
-                table: "DT_HASH bucket table",
-            }
+            return Err(DynamicError::malformed_table(
+                ElfDynamicTag::HASH,
+                "bucket table is empty",
+            )
             .into());
         }
 

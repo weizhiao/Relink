@@ -92,10 +92,10 @@ impl<'a> Writer<'a> {
         &mut self,
         machine: ElfMachine,
         e_flags: u32,
-        ehdr_size: usize,
-        phdr_size: usize,
-        phnum: usize,
-    ) -> Result<()> {
+        ehdr_size: u16,
+        phdr_size: u16,
+        phnum: u16,
+    ) {
         let is_64 = is_64::<L>();
         let mut ident = [0u8; EI_NIDENT];
         ident[0..4].copy_from_slice(&ELFMAGIC);
@@ -111,22 +111,21 @@ impl<'a> Writer<'a> {
         // Program headers follow the ELF header. There is no section table.
         if is_64 {
             out.u64(0);
-            out.u64(ehdr_size as u64);
+            out.u64(u64::from(ehdr_size));
             out.u64(0);
         } else {
             out.u32(0);
-            out.u32(checked_u32(ehdr_size)?);
+            out.u32(u32::from(ehdr_size));
             out.u32(0);
         }
         out.u32(e_flags);
-        out.u16(checked_u16(ehdr_size)?);
-        out.u16(checked_u16(phdr_size)?);
-        out.u16(checked_u16(phnum)?);
+        out.u16(ehdr_size);
+        out.u16(phdr_size);
+        out.u16(phnum);
         out.u16(0);
         out.u16(0);
         out.u16(0);
-        self.offset += ehdr_size;
-        Ok(())
+        self.offset += usize::from(ehdr_size);
     }
 
     pub(super) fn write_phdr<L: ElfLayout>(&mut self, phdr: PhdrWrite) -> Result<()> {
@@ -156,10 +155,6 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    pub(super) fn write_null_symbol<L: ElfLayout>(&mut self) -> Result<()> {
-        self.write_symbol::<L>(0, 0, 0, 0, 0, 0)
-    }
-
     pub(super) fn write_symbol<L: ElfLayout>(
         &mut self,
         st_name: usize,
@@ -172,15 +167,14 @@ impl<'a> Writer<'a> {
         let is_64 = is_64::<L>();
         let size = sym_size(is_64);
         let mut out = ByteWriter::new(&mut self.bytes[self.offset..]);
+        out.u32(checked_u32(st_name)?);
         if is_64 {
-            out.u32(checked_u32(st_name)?);
             out.u8(st_info);
             out.u8(st_other);
             out.u16(st_shndx);
             out.u64(st_value as u64);
             out.u64(st_size as u64);
         } else {
-            out.u32(checked_u32(st_name)?);
             out.u32(checked_u32(st_value)?);
             out.u32(checked_u32(st_size)?);
             out.u8(st_info);
@@ -205,11 +199,6 @@ impl<'a> Writer<'a> {
         self.offset += size;
         Ok(())
     }
-}
-
-#[inline]
-fn checked_u16(value: usize) -> Result<u16> {
-    u16::try_from(value).map_err(|_| DsoBuildError::OutOfRange { target: "u16" }.into())
 }
 
 #[inline]

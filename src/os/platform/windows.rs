@@ -352,7 +352,6 @@ unsafe fn unmap(addr: VmAddr, len: usize) -> Result<()> {
         .map(|end| end & !(page_size - 1))
         .ok_or(MmapError::InvalidRange)?;
     let mut cursor = addr.get();
-    let mut first_error = None;
     while cursor < end {
         let info = query_memory(cursor)?;
         if info.AllocationBase as usize != cursor || !matches!(info.Type, MEM_MAPPED | MEM_PRIVATE)
@@ -374,31 +373,23 @@ unsafe fn unmap(addr: VmAddr, len: usize) -> Result<()> {
             return Err(MmapError::InvalidRange.into());
         }
 
-        let error = if info.Type == MEM_MAPPED {
-            if unsafe {
+        let (operation, released) = if info.Type == MEM_MAPPED {
+            ("UnmapViewOfFile", unsafe {
                 Memory::UnmapViewOfFile(Memory::MEMORY_MAPPED_VIEW_ADDRESS { Value: cursor as _ })
-            } == 0
-            {
-                Some(MmapError::UnmapViewOfFile {
-                    code: unsafe { GetLastError() },
-                })
-            } else {
-                None
-            }
-        } else if unsafe { VirtualFree(cursor as _, 0, MEM_RELEASE) } == 0 {
-            Some(MmapError::VirtualFree {
-                code: unsafe { GetLastError() },
             })
         } else {
-            None
+            ("VirtualFree", unsafe {
+                VirtualFree(cursor as _, 0, MEM_RELEASE)
+            })
         };
-        // Keep cleaning up other allocations if one release fails.
-        if first_error.is_none() {
-            first_error = error;
+        // Keep releasing the other allocations even if one release fails.
+        if released == 0 {
+            let code = unsafe { GetLastError() };
+            crate::logging::error!("{operation} failed with error: {code}");
         }
         cursor = next;
     }
-    first_error.map_or(Ok(()), |error| Err(error.into()))
+    Ok(())
 }
 
 unsafe fn protect(addr: VmAddr, len: usize, prot: ProtFlags) -> Result<()> {

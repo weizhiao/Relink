@@ -177,9 +177,9 @@ impl<'a> Iterator for ElfNotes<'a> {
             return Some(self.fail(NoteError::Overflow { offset }));
         };
         if header_end > self.bytes.len() {
-            return Some(self.fail(NoteError::Header {
+            return Some(self.fail(NoteError::Truncated {
                 offset,
-                remaining: self.bytes.len().saturating_sub(offset),
+                field: "header",
             }));
         }
 
@@ -197,10 +197,9 @@ impl<'a> Iterator for ElfNotes<'a> {
             return Some(self.fail(NoteError::Overflow { offset }));
         };
         if name_end > self.bytes.len() {
-            return Some(self.fail(NoteError::Name {
+            return Some(self.fail(NoteError::Truncated {
                 offset,
-                size: name_size,
-                remaining: self.bytes.len().saturating_sub(name_start),
+                field: "name",
             }));
         }
         let name = &self.bytes[name_start..name_end];
@@ -213,10 +212,9 @@ impl<'a> Iterator for ElfNotes<'a> {
             return Some(self.fail(NoteError::Overflow { offset }));
         };
         if desc_end > self.bytes.len() {
-            return Some(self.fail(NoteError::Desc {
+            return Some(self.fail(NoteError::Truncated {
                 offset,
-                size: desc_size,
-                remaining: self.bytes.len().saturating_sub(desc_start),
+                field: "descriptor",
             }));
         }
         let desc = &self.bytes[desc_start..desc_end];

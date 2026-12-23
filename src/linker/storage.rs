@@ -322,18 +322,12 @@ where
     }
 
     #[inline]
-    pub(super) fn contains_id(&self, id: ModuleId) -> Result<bool> {
-        Ok(self.find_by_id(id)?.is_some())
+    pub(super) fn contains_id(&self, id: ModuleId) -> bool {
+        id.context == self.context && self.local_entry(id).is_some()
     }
 
     #[inline]
     pub(super) fn checked_module(&self, id: ModuleId) -> Result<&StoredEntry<Meta, Arch>> {
-        self.find_by_id(id)?
-            .ok_or_else(|| LinkerError::context(LinkContextError::StaleModuleId { id }).into())
-    }
-
-    #[inline]
-    fn find_by_id(&self, id: ModuleId) -> Result<Option<&StoredEntry<Meta, Arch>>> {
         if id.context != self.context {
             return Err(
                 LinkerError::context(LinkContextError::ModuleContextMismatch {
@@ -343,11 +337,16 @@ where
                 .into(),
             );
         }
-        Ok(self
-            .entries
+        self.local_entry(id)
+            .ok_or_else(|| LinkerError::context(LinkContextError::StaleModuleId { id }).into())
+    }
+
+    #[inline]
+    fn local_entry(&self, id: ModuleId) -> Option<&StoredEntry<Meta, Arch>> {
+        self.entries
             .get(id.slot)
             .filter(|cell| cell.generation == id.generation)
-            .and_then(|cell| cell.entry.as_ref()))
+            .and_then(|cell| cell.entry.as_ref())
     }
 
     #[inline]

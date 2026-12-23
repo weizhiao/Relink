@@ -53,11 +53,6 @@ pub enum IoError {
         /// Required byte alignment.
         align: usize,
     },
-    /// The system could not close the file.
-    Close {
-        /// Platform error code returned by the close operation.
-        code: u32,
-    },
 }
 
 /// Structured details for an out-of-bounds read.
@@ -119,7 +114,6 @@ impl Display for IoError {
             Self::UnalignedBuffer { align } => {
                 write!(f, "read buffer is not aligned to {align} bytes")
             }
-            Self::Close { code } => write!(f, "close failed with error: {code}"),
         }
     }
 }
@@ -208,12 +202,6 @@ pub enum MmapError {
         /// Windows error code returned by `VirtualQuery`.
         code: u32,
     },
-    #[cfg(windows)]
-    /// Failed to unmap a file view.
-    UnmapViewOfFile {
-        /// Windows error code returned by `UnmapViewOfFile`.
-        code: u32,
-    },
 }
 
 impl Display for MmapError {
@@ -263,10 +251,6 @@ impl Display for MmapError {
             Self::VirtualQuery { code } => {
                 write!(f, "VirtualQuery failed with error: {code}")
             }
-            #[cfg(windows)]
-            Self::UnmapViewOfFile { code } => {
-                write!(f, "UnmapViewOfFile failed with error: {code}")
-            }
         }
     }
 }
@@ -292,15 +276,11 @@ pub enum RelocTableError {
         /// Number of entries available in that portion of the table.
         available: usize,
     },
-
-    /// The packed relocation stream does not start with the `APS2` signature.
-    InvalidPackedHeader,
-    /// The packed relocation stream ends before a field is complete.
-    PackedTruncated,
-    /// A packed relocation field exceeds the supported LEB128 width.
-    PackedLeb128Overflow,
-    /// A packed relocation group exceeds the declared relocation count.
-    PackedGroupCountOverflow,
+    /// The Android packed relocation stream is malformed.
+    InvalidPackedRelocation {
+        /// Reason the stream could not be decoded.
+        detail: &'static str,
+    },
     /// The declared entry size does not match the selected ELF layout.
     InvalidEntrySize {
         /// Dynamic tag declaring the entry size.
@@ -310,6 +290,12 @@ pub enum RelocTableError {
         /// Entry size declared by the dynamic section.
         actual: usize,
     },
+}
+
+impl RelocTableError {
+    pub(crate) const fn invalid_packed(detail: &'static str) -> Self {
+        Self::InvalidPackedRelocation { detail }
+    }
 }
 
 impl Display for RelocTableError {
@@ -340,13 +326,8 @@ impl Display for RelocTableError {
                     "{tag} relocation count {count} exceeds {table} {available}"
                 )
             }
-            Self::InvalidPackedHeader => {
-                f.write_str("invalid packed relocation header: expected APS2")
-            }
-            Self::PackedTruncated => f.write_str("packed relocation truncated"),
-            Self::PackedLeb128Overflow => f.write_str("packed relocation LEB128 overflow"),
-            Self::PackedGroupCountOverflow => {
-                f.write_str("packed relocation group overflows declared count")
+            Self::InvalidPackedRelocation { detail } => {
+                write!(f, "invalid packed relocation: {detail}")
             }
             Self::InvalidEntrySize {
                 tag,
@@ -366,7 +347,7 @@ pub struct MalformedTableError {
     /// Dynamic tag identifying the table that failed validation.
     pub tag: ElfDynamicTag,
     /// Reason the table is malformed, without repeating the dynamic tag.
-    pub detail: &'static str,
+    pub detail: Cow<'static, str>,
 }
 
 /// Structured dynamic-section parsing error details.
@@ -390,26 +371,20 @@ pub enum DynamicError {
     InvalidRelocTable(Box<RelocTableError>),
     /// Neither `DT_HASH` nor `DT_GNU_HASH` is present.
     MissingHashTable,
-    /// A required dynamic hash subtable is empty.
-    EmptyHashTable {
-        /// Name of the empty hash subtable.
-        table: &'static str,
-    },
-    /// A GNU hash bucket names a symbol index before the GNU hash symbol bias.
-    InvalidGnuHashBucket {
-        /// Symbol index read from the GNU hash bucket table.
-        bucket_symbol: usize,
-        /// GNU hash symbol bias declared by the hash header.
-        symbol_bias: usize,
-    },
     /// A table described by the dynamic section is malformed.
     MalformedTable(Box<MalformedTableError>),
 }
 
 impl DynamicError {
-    #[inline]
-    pub(crate) fn malformed_table(tag: ElfDynamicTag, detail: &'static str) -> Self {
-        Self::MalformedTable(Box::new(MalformedTableError { tag, detail }))
+    #[cold]
+    pub(crate) fn malformed_table(
+        tag: ElfDynamicTag,
+        detail: impl Into<Cow<'static, str>>,
+    ) -> Self {
+        Self::MalformedTable(Box::new(MalformedTableError {
+            tag,
+            detail: detail.into(),
+        }))
     }
 }
 
@@ -434,14 +409,6 @@ impl Display for DynamicError {
             Self::MissingHashTable => {
                 f.write_str("dynamic section requires DT_HASH or DT_GNU_HASH")
             }
-            Self::EmptyHashTable { table } => write!(f, "{table} is empty"),
-            Self::InvalidGnuHashBucket {
-                bucket_symbol,
-                symbol_bias,
-            } => write!(
-                f,
-                "DT_GNU_HASH bucket symbol index {bucket_symbol} precedes symbol bias {symbol_bias}"
-            ),
             Self::MalformedTable(error) => Display::fmt(error, f),
         }
     }
@@ -455,30 +422,12 @@ pub enum NoteError {
         /// Alignment value supplied by the note section or segment.
         align: usize,
     },
-    /// The note header is truncated.
-    Header {
+    /// A note field extends beyond the available bytes.
+    Truncated {
         /// Byte offset of the note header.
         offset: usize,
-        /// Remaining bytes from `offset`.
-        remaining: usize,
-    },
-    /// The note name field is truncated.
-    Name {
-        /// Byte offset of the note header.
-        offset: usize,
-        /// Size declared by `n_namesz`.
-        size: usize,
-        /// Bytes remaining at the name field.
-        remaining: usize,
-    },
-    /// The note descriptor field is truncated.
-    Desc {
-        /// Byte offset of the note header.
-        offset: usize,
-        /// Size declared by `n_descsz`.
-        size: usize,
-        /// Bytes remaining at the descriptor field.
-        remaining: usize,
+        /// Truncated field (header, name, or descriptor).
+        field: &'static str,
     },
     /// A note field offset calculation overflowed.
     Overflow {
@@ -491,26 +440,9 @@ impl Display for NoteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidAlign { align } => write!(f, "invalid ELF note alignment {align}"),
-            Self::Header { offset, remaining } => write!(
-                f,
-                "ELF note header at offset {offset} is truncated: {remaining} bytes remaining"
-            ),
-            Self::Name {
-                offset,
-                size,
-                remaining,
-            } => write!(
-                f,
-                "ELF note at offset {offset} has invalid name size {size}: {remaining} bytes remaining"
-            ),
-            Self::Desc {
-                offset,
-                size,
-                remaining,
-            } => write!(
-                f,
-                "ELF note at offset {offset} has invalid descriptor size {size}: {remaining} bytes remaining"
-            ),
+            Self::Truncated { offset, field } => {
+                write!(f, "ELF note {field} at offset {offset} is truncated")
+            }
             Self::Overflow { offset } => {
                 write!(
                     f,
@@ -820,13 +752,11 @@ pub enum LazyBindingError {
     Unsupported,
     /// The image has no GOT/PLTGOT entry to install lazy binding state.
     MissingGotPlt,
-    /// The lazy relocation index does not exist.
-    IndexOutOfRange {
+    /// The PLT index is out of range or does not name a valid jump slot.
+    InvalidJumpSlot {
         /// Index requested in the PLT relocation table.
         index: usize,
     },
-    /// The relocation is not a valid lazy PLT relocation.
-    InvalidJumpSlot,
 }
 
 impl Display for LazyBindingError {
@@ -836,10 +766,9 @@ impl Display for LazyBindingError {
                 f.write_str("lazy binding is not supported by this image or binder")
             }
             Self::MissingGotPlt => f.write_str("missing GOT/PLTGOT entry"),
-            Self::IndexOutOfRange { index } => {
-                write!(f, "PLT relocation index {index} is out of range")
+            Self::InvalidJumpSlot { index } => {
+                write!(f, "no valid PLT jump slot at index {index}")
             }
-            Self::InvalidJumpSlot => f.write_str("invalid PLT relocation"),
         }
     }
 }
@@ -882,24 +811,6 @@ impl Display for SymbolNotFound {
             self.symbol.escape_ascii(),
             self.module.escape_ascii()
         )
-    }
-}
-
-/// An invalid attempt to initialize a module.
-#[derive(Debug)]
-pub enum LifecycleError {
-    /// A previous initialization attempt failed.
-    InitializationFailed,
-    /// The module has already been finalized.
-    Finalized,
-}
-
-impl Display for LifecycleError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InitializationFailed => f.write_str("module initialization previously failed"),
-            Self::Finalized => f.write_str("cannot initialize a finalized module"),
-        }
     }
 }
 
@@ -1225,14 +1136,17 @@ pub enum LdCacheError {
     InvalidByteOrder,
     /// A header, entry array or string table exceeds the input.
     Truncated,
-    /// A string offset points outside the declared string table.
-    InvalidStringOffset,
-    /// A string has no NUL terminator within the string table.
-    UnterminatedString,
-    /// An entry has an empty or non-SONAME key, or a non-absolute path.
-    InvalidEntry,
-    /// A cache path cannot be represented by this platform's path type.
-    InvalidPath,
+    /// A library entry or its string data is malformed.
+    Malformed {
+        /// Description of the malformed entry or string.
+        detail: &'static str,
+    },
+}
+
+impl LdCacheError {
+    pub(crate) const fn malformed(detail: &'static str) -> Self {
+        Self::Malformed { detail }
+    }
 }
 
 impl Display for LdCacheError {
@@ -1242,10 +1156,7 @@ impl Display for LdCacheError {
             Self::UnsupportedVersion => "unsupported ld.so.cache version",
             Self::InvalidByteOrder => "invalid ld.so.cache byte order",
             Self::Truncated => "truncated ld.so.cache header or table",
-            Self::InvalidStringOffset => "ld.so.cache string offset is outside the string table",
-            Self::UnterminatedString => "unterminated ld.so.cache string",
-            Self::InvalidEntry => "invalid ld.so.cache library name or path",
-            Self::InvalidPath => "ld.so.cache path is not representable on this platform",
+            Self::Malformed { detail } => detail,
         })
     }
 }
@@ -1307,9 +1218,6 @@ pub enum Error {
     /// A required symbol was not found.
     SymbolNotFound(Box<SymbolNotFound>),
 
-    /// The module cannot be initialized in its current state.
-    Lifecycle(LifecycleError),
-
     /// A shared object could not be built.
     DsoBuild(DsoBuildError),
 
@@ -1323,12 +1231,6 @@ pub enum Error {
 impl From<SymbolNotFound> for Error {
     fn from(err: SymbolNotFound) -> Self {
         Self::SymbolNotFound(Box::new(err))
-    }
-}
-
-impl From<LifecycleError> for Error {
-    fn from(err: LifecycleError) -> Self {
-        Self::Lifecycle(err)
     }
 }
 
@@ -1468,7 +1370,6 @@ impl Display for Error {
             Self::Linker(err) => write!(f, "Linker error: {err}"),
             Self::Code(err) => write!(f, "Code execution error: {err}"),
             Self::SymbolNotFound(err) => Display::fmt(err, f),
-            Self::Lifecycle(err) => write!(f, "Module lifecycle error: {err}"),
             Self::DsoBuild(err) => write!(f, "DSO build error: {err}"),
             Self::Custom(err) => write!(f, "Custom error: {err}"),
             Self::Tls(err) => write!(f, "TLS error: {err}"),
@@ -1523,7 +1424,6 @@ impl core::error::Error for RelocationError {
 impl core::error::Error for LazyBindingError {}
 impl core::error::Error for CodeError {}
 impl core::error::Error for SymbolNotFound {}
-impl core::error::Error for LifecycleError {}
 impl core::error::Error for DsoBuildError {}
 impl core::error::Error for UnresolvedDependency {}
 impl core::error::Error for LinkContextError {}
@@ -1558,7 +1458,6 @@ impl core::error::Error for Error {
             Self::Linker(err) => Some(err),
             Self::Code(err) => Some(err),
             Self::SymbolNotFound(err) => Some(err.as_ref()),
-            Self::Lifecycle(err) => Some(err),
             Self::DsoBuild(err) => Some(err),
             Self::Custom(err) => core::error::Error::source(err),
             Self::Tls(err) => Some(err),

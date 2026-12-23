@@ -438,7 +438,7 @@ fn lazy_lookup_retains_original_group() -> Result<()> {
     let plugin = context.module(root)?.direct_deps().next().unwrap();
     let lease = context.acquire(plugin)?;
     context.release(root_lease)?;
-    assert!(context.contains_module(root)?);
+    assert!(context.contains_module(root));
 
     // Both the root and the dependency export points. The root still comes first.
     let module = context.module(plugin)?;

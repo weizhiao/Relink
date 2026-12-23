@@ -75,27 +75,18 @@ impl<'a, Arch: RelocationArch> LazyRuntime<'a, Arch> {
 
     /// Borrows a validated jump slot from this image's PLT.
     ///
-    /// The index is relative to the full PLT relocation table. Entries of
-    /// other types and entries without a symbol are rejected.
-    pub fn jump_slot(&self, index: usize) -> Result<LazyPltReloc<'_, Arch>> {
-        let rel = self
-            .runtime
-            .plt()
-            .and_then(|plt| plt.as_slice().get(index))
-            .ok_or(RelocationError::LazyBinding(
-                LazyBindingError::IndexOutOfRange { index },
-            ))?;
-        if rel.r_type() != Arch::JUMP_SLOT || rel.r_symbol() == 0 {
-            return Err(RelocationError::LazyBinding(LazyBindingError::InvalidJumpSlot).into());
+    /// The index is relative to the full PLT relocation table. Returns `None`
+    /// for an out-of-range index or an entry without a valid jump slot and symbol.
+    pub fn jump_slot(&self, index: usize) -> Option<LazyPltReloc<'_, Arch>> {
+        let rel = self.runtime.plt()?.as_slice().get(index)?;
+        let symbol_index = rel.r_symbol();
+        if rel.r_type() != Arch::JUMP_SLOT || symbol_index == 0 {
+            return None;
         }
-        let symbol = self
-            .runtime
-            .module()
-            .exports()
-            .elf_symbols()
-            .view()
-            .entry(rel.r_symbol());
-        Ok(LazyPltReloc {
+        let symbols = self.runtime.module().exports().elf_symbols().view();
+        symbols.get_raw(symbol_index)?;
+        let symbol = symbols.entry(symbol_index);
+        Some(LazyPltReloc {
             runtime: *self,
             rel,
             symbol,
@@ -107,7 +98,9 @@ impl<'a, Arch: RelocationArch> LazyRuntime<'a, Arch> {
     where
         <Arch::Layout as ElfLayout>::Word: ByteRepr,
     {
-        let slot = self.jump_slot(index)?;
+        let slot = self.jump_slot(index).ok_or(RelocationError::LazyBinding(
+            LazyBindingError::InvalidJumpSlot { index },
+        ))?;
         let addr = slot.resolve()?;
         slot.write(addr)?;
         Ok(addr)

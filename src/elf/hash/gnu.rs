@@ -6,7 +6,9 @@
 
 use crate::{
     DynamicError, Result,
-    elf::{ElfLayout, ElfSymbol, ElfWord, SymbolEntry, SymbolLookup, SymbolTableView},
+    elf::{
+        ElfDynamicTag, ElfLayout, ElfSymbol, ElfWord, SymbolEntry, SymbolLookup, SymbolTableView,
+    },
     memory::{ImageMemory, MappedView, RegionAccess, VmAddr, VmOffset},
     segment::ElfSegments,
 };
@@ -96,16 +98,18 @@ impl<L: ElfLayout> ElfGnuHash<L> {
         let header = ElfGnuHeader::from_bytes(bytes);
 
         if header.nbloom == 0 {
-            return Err(DynamicError::EmptyHashTable {
-                table: "DT_GNU_HASH bloom filter",
-            }
+            return Err(DynamicError::malformed_table(
+                ElfDynamicTag::GNU_HASH,
+                "bloom filter is empty",
+            )
             .into());
         }
 
         if header.nbucket == 0 {
-            return Err(DynamicError::EmptyHashTable {
-                table: "DT_GNU_HASH bucket table",
-            }
+            return Err(DynamicError::malformed_table(
+                ElfDynamicTag::GNU_HASH,
+                "bucket table is empty",
+            )
             .into());
         }
 
@@ -164,10 +168,10 @@ impl<L: ElfLayout> ElfGnuHash<L> {
 
         let symbias = header.symbias as usize;
         if nsym < symbias {
-            return Err(DynamicError::InvalidGnuHashBucket {
-                bucket_symbol: nsym,
-                symbol_bias: symbias,
-            }
+            return Err(DynamicError::malformed_table(
+                ElfDynamicTag::GNU_HASH,
+                alloc::format!("bucket symbol index {nsym} precedes symbol bias {symbias}"),
+            )
             .into());
         }
 

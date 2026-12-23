@@ -314,7 +314,7 @@ where
             mut pins,
         } = self;
         for id in guards {
-            if !committed.contains_id(id)? {
+            if !committed.contains_id(id) {
                 return Err(LinkerError::context(LinkContextError::ModuleChanged { id }).into());
             }
         }

@@ -97,13 +97,9 @@ impl<
     }
 
     pub(crate) fn publish_tls(&self) -> Result<()> {
-        let Some(module) = self.inner.tls.module() else {
-            return Ok(());
-        };
         self.inner
-            .domain
-            .tls_resolver()
-            .publish(self.inner.tls.template()?, module.mod_id())
+            .tls
+            .publish::<Arch>(self.inner.domain.tls_resolver())
     }
 
     #[inline]

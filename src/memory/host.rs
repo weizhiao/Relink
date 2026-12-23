@@ -26,8 +26,10 @@ struct HostAllocation {
 
 impl Drop for HostRegion {
     fn drop(&mut self) {
-        if let Some(allocation) = &self.allocation {
-            let _ = unsafe { (allocation.release)(allocation.addr, allocation.len) };
+        if let Some(allocation) = &self.allocation
+            && let Err(err) = unsafe { (allocation.release)(allocation.addr, allocation.len) }
+        {
+            crate::logging::error!("failed to release mapped region: {err}");
         }
     }
 }

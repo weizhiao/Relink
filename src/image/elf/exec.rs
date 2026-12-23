@@ -175,13 +175,7 @@ where
         };
         let inner = Arc::new(inner);
 
-        if let Some(module) = inner.tls.module() {
-            inner
-                .domain
-                .tls_resolver()
-                .publish(inner.tls.template()?, module.mod_id())?;
-        }
-
+        inner.tls.publish::<Arch>(inner.domain.tls_resolver())?;
         Ok(StaticExec { inner })
     }
 }

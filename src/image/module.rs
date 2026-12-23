@@ -1,6 +1,6 @@
 use super::Module;
 use crate::{
-    LifecycleError, Result,
+    Result,
     arch::NativeArch,
     elf::SymbolLookup,
     input::ModuleSourceId,
@@ -42,7 +42,7 @@ struct InitializationGuard<'a>(&'a AtomicU8);
 
 impl Drop for InitializationGuard<'_> {
     fn drop(&mut self) {
-        // A panic must not leave the module permanently stuck in INITIALIZING.
+        // Mark the attempt as failed on both error returns and unwinding.
         self.0.store(FAILED, Ordering::Release);
     }
 }
@@ -193,35 +193,22 @@ impl ModuleState {
     /// claimed and do not run the initializer again. If the callback returns
     /// an error or unwinds, the state becomes permanently failed.
     pub(crate) fn initialize(&self, initialize: impl FnOnce() -> Result<()>) -> Result<()> {
-        let mut phase = self.phase.load(Ordering::Acquire);
-        loop {
-            match phase {
-                INITIALIZING | INITIALIZED => return Ok(()),
-                FAILED => return Err(LifecycleError::InitializationFailed.into()),
-                FINALIZED => return Err(LifecycleError::Finalized.into()),
-                _ => {}
-            }
-            match self.phase.compare_exchange_weak(
-                phase,
-                INITIALIZING,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => {
-                    // The guard covers unwinding; the explicit store below
-                    // records the callback's normal return value.
-                    let guard = InitializationGuard(&self.phase);
-                    let result = initialize();
-                    self.phase.store(
-                        if result.is_ok() { INITIALIZED } else { FAILED },
-                        Ordering::Release,
-                    );
-                    core::mem::forget(guard);
-                    return result;
-                }
-                Err(current) => phase = current,
-            }
+        match self.phase.compare_exchange(
+            UNINITIALIZED,
+            INITIALIZING,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => {}
+            Err(INITIALIZING | INITIALIZED) => return Ok(()),
+            // Only a fresh relocation or publication can request initialization.
+            Err(_) => unreachable!("cannot retry a failed or finalized module"),
         }
+        let guard = InitializationGuard(&self.phase);
+        initialize()?;
+        self.phase.store(INITIALIZED, Ordering::Release);
+        core::mem::forget(guard);
+        Ok(())
     }
 
     /// Runs the finalizer at most once after initialization was attempted.

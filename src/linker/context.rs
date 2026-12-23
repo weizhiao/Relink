@@ -105,9 +105,10 @@ where
         self.committed.is_empty()
     }
 
-    /// Returns whether the context contains the committed module `id`.
+    /// Returns whether `id` refers to a committed module in this context.
+    /// Stale IDs and IDs from other contexts return `false`.
     #[inline]
-    pub fn contains_module(&self, id: ModuleId) -> Result<bool> {
+    pub fn contains_module(&self, id: ModuleId) -> bool {
         self.committed.contains_id(id)
     }
 

@@ -97,7 +97,9 @@ impl LdCache {
                 || bytes[name.clone()].contains(&b'/')
                 || !bytes[path.clone()].starts_with(b"/")
             {
-                return Err(LdCacheError::InvalidEntry.into());
+                return Err(
+                    LdCacheError::malformed("invalid ld.so.cache library name or path").into(),
+                );
             }
             // Keep generic ELF (1) and glibc (3), excluding libc4/libc5 entries.
             // The resolver validates the actual ELF header for its chosen Arch.
@@ -106,7 +108,9 @@ impl LdCache {
             {
                 continue;
             }
-            Path::from_elf_bytes(&bytes[path.clone()]).ok_or(LdCacheError::InvalidPath)?;
+            Path::from_elf_bytes(&bytes[path.clone()]).ok_or(LdCacheError::malformed(
+                "ld.so.cache path is not representable on this platform",
+            ))?;
             entries.push(CacheEntry { name, path });
         }
         // glibc uses a numeric SONAME comparator. An independent bytewise index
@@ -226,10 +230,12 @@ impl<'a> CacheTable<'a> {
             .string_offset_base
             .checked_add(offset)
             .filter(|offset| self.strings.contains(offset))
-            .ok_or(LdCacheError::InvalidStringOffset)?;
+            .ok_or(LdCacheError::malformed(
+                "ld.so.cache string offset is outside the string table",
+            ))?;
         CStr::from_bytes_until_nul(&self.bytes[offset..self.strings.end])
             .map(|string| offset..offset + string.to_bytes().len())
-            .map_err(|_| LdCacheError::UnterminatedString.into())
+            .map_err(|_| LdCacheError::malformed("unterminated ld.so.cache string").into())
     }
 }
 

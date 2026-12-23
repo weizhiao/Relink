@@ -253,7 +253,7 @@ impl<'a> Sleb128<'a> {
             let byte = *self
                 .bytes
                 .get(self.pos)
-                .ok_or(RelocTableError::PackedTruncated)?;
+                .ok_or(RelocTableError::invalid_packed("truncated stream"))?;
             self.pos += 1;
             value |= u64::from(byte & 0x7f) << shift;
             shift += 7;
@@ -264,7 +264,7 @@ impl<'a> Sleb128<'a> {
                 return Ok(value as isize);
             }
             if shift >= 64 {
-                return Err(RelocTableError::PackedLeb128Overflow);
+                return Err(RelocTableError::invalid_packed("LEB128 overflow"));
             }
         }
     }
@@ -279,7 +279,7 @@ pub(crate) fn decode_packed_rela<L: ElfLayout, R: ElfRelEntry<L>>(
 ) -> core::result::Result<Vec<R>, RelocTableError> {
     let bytes = bytes
         .strip_prefix(PACKED_MAGIC as &[u8])
-        .ok_or(RelocTableError::InvalidPackedHeader)?;
+        .ok_or(RelocTableError::invalid_packed("expected APS2 header"))?;
     let mut reader = Sleb128::new(bytes);
     let relocation_count = reader.read()? as usize;
     let mut offset = reader.read()? as usize;
@@ -289,6 +289,11 @@ pub(crate) fn decode_packed_rela<L: ElfLayout, R: ElfRelEntry<L>>(
     while relocations.len() < relocation_count {
         // Group headers store any fields shared by all entries in the group.
         let group_size = reader.read()? as usize;
+        if group_size > relocation_count - relocations.len() {
+            return Err(RelocTableError::invalid_packed(
+                "group exceeds declared relocation count",
+            ));
+        }
         let group_flags = reader.read()? as usize;
         let group_offset_delta = if group_flags & GROUPED_BY_OFFSET_DELTA != 0 {
             Some(reader.read()? as usize)
@@ -311,9 +316,6 @@ pub(crate) fn decode_packed_rela<L: ElfLayout, R: ElfRelEntry<L>>(
 
         // Offset and addend are cumulative across group boundaries.
         for _ in 0..group_size {
-            if relocations.len() == relocation_count {
-                return Err(RelocTableError::PackedGroupCountOverflow);
-            }
             let offset_delta = match group_offset_delta {
                 Some(delta) => delta,
                 None => reader.read()? as usize,

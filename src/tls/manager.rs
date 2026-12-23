@@ -112,7 +112,7 @@ impl DefaultTlsResolver {
         if let Some(base) = get_cached(mod_id) {
             return Some(base.as_ptr());
         }
-        let entry = with_registry(|registry| registry.lookup(mod_id)).ok()?;
+        let entry = with_registry(|registry| registry.lookup(mod_id))?;
         entry.get().map(NonNull::as_ptr)
     }
 }
@@ -138,7 +138,8 @@ impl TlsResolver<NativeArch> for DefaultTlsResolver {
     }
 
     fn publish(&self, source: TlsTemplate, mod_id: TlsModuleId) -> Result<()> {
-        let entry = with_registry(|registry| registry.lookup(mod_id))?;
+        let entry = with_registry(|registry| registry.lookup(mod_id))
+            .ok_or(TlsError::InvalidModuleId { mod_id })?;
         entry.publish(source)
     }
 
@@ -149,7 +150,8 @@ impl TlsResolver<NativeArch> for DefaultTlsResolver {
 
 #[cold]
 fn resolve_slow(mod_id: TlsModuleId, offset: usize) -> Result<NonNull<u8>> {
-    let entry = with_registry(|registry| registry.lookup(mod_id))?;
+    let entry = with_registry(|registry| registry.lookup(mod_id))
+        .ok_or(TlsError::InvalidModuleId { mod_id })?;
     // Resolve a base outside registry locks and DTV borrows: providers may reenter.
     let base = entry.get_or_init()?;
     with_dtv(|dtv| {
