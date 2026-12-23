@@ -1,6 +1,6 @@
 use super::{ObjectSections, SectionLifetime, section::section_ptr, section_entries};
 use crate::{
-    ParseShdrError, RelocReason, Result,
+    RelocReason, Result, ShdrError,
     elf::{
         ElfLayout, ElfRelEntry, ElfRelType, ElfSectionId, ElfSectionType, ElfStringTable,
         ElfSymbol, ElfSymbolType, ElfWord, SymbolTableView,
@@ -45,12 +45,12 @@ impl<'a, L: ElfLayout> ObjectSymbolTable<'a, L> {
     ) -> Result<(NonNull<[ElfSymbol<L>]>, ElfStringTable<'a>)> {
         let header = sections
             .mapped_section(id)
-            .ok_or_else(|| ParseShdrError::malformed("object symbol table is not mapped"))?;
+            .ok_or_else(|| ShdrError::malformed("object symbol table is not mapped"))?;
         let strings = sections
             .mapped_section(ElfSectionId::new(header.sh_link() as usize))
             .filter(|section| section.section_type() == ElfSectionType::STRTAB)
             .ok_or_else(|| {
-                ParseShdrError::malformed("object symbol table requires a mapped string table")
+                ShdrError::malformed("object symbol table requires a mapped string table")
             })?;
         let strtab = ElfStringTable::new(section_entries(memory, strings)?);
         Ok((section_ptr(memory, header)?, strtab))
@@ -81,7 +81,7 @@ impl<'a, L: ElfLayout> ObjectSymbolTable<'a, L> {
             for rel in section_entries::<L, ElfRelType<Arch>, _>(memory, table)? {
                 if rel.r_type() != Arch::NONE && rel.r_symbol() != 0 {
                     *used.get_mut(rel.r_symbol()).ok_or_else(|| {
-                        ParseShdrError::malformed("relocation symbol index is out of range")
+                        ShdrError::malformed("relocation symbol index is out of range")
                     })? = true;
                 }
             }
@@ -170,7 +170,7 @@ impl<'a, L: ElfLayout> ObjectSymbolTable<'a, L> {
                         core.name(),
                         "object symbol",
                         Some(self.view().entry(idx).name()),
-                        RelocReason::IntConversionOutOfRange,
+                        RelocReason::ValueOutOfRange,
                     ));
                 }
                 addr.wrapping_offset_from(base).get()

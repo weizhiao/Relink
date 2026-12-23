@@ -1,4 +1,4 @@
-use crate::{ParseEhdrError, Result, elf::ElfMachine};
+use crate::{EhdrError, Result, elf::ElfMachine};
 use elf::abi::*;
 
 #[inline]
@@ -30,7 +30,7 @@ pub(super) const fn native_float_abi() -> u32 {
 
 #[cold]
 pub(crate) fn invalid_flags<T>(machine: ElfMachine, flags: u32, detail: &'static str) -> Result<T> {
-    Err(ParseEhdrError::InvalidFlags {
+    Err(EhdrError::InvalidFlags {
         machine,
         flags,
         detail,

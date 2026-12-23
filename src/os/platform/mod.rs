@@ -12,7 +12,7 @@ fn read_exact_at(
     while !bytes.is_empty() {
         let size = read_some(bytes, offset)?;
         if size == 0 {
-            return Err(IoError::FailedToFillBuffer.into());
+            return Err(IoError::UnexpectedEof.into());
         }
         offset += size;
         bytes = &mut bytes[size..];

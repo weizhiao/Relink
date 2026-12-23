@@ -4,7 +4,7 @@
 //! byte reads rather than native C struct casts, including for unaligned input.
 
 use crate::{
-    IoError, ParseLdCacheError, Result,
+    IoError, LdCacheError, Result,
     input::{ElfFile, ElfReader, ElfReaderExt, Path},
     sync::Arc,
 };
@@ -97,7 +97,7 @@ impl LdCache {
                 || bytes[name.clone()].contains(&b'/')
                 || !bytes[path.clone()].starts_with(b"/")
             {
-                return Err(ParseLdCacheError::InvalidEntry.into());
+                return Err(LdCacheError::InvalidEntry.into());
             }
             // Keep generic ELF (1) and glibc (3), excluding libc4/libc5 entries.
             // The resolver validates the actual ELF header for its chosen Arch.
@@ -106,7 +106,7 @@ impl LdCache {
             {
                 continue;
             }
-            Path::from_elf_bytes(&bytes[path.clone()]).ok_or(ParseLdCacheError::InvalidPath)?;
+            Path::from_elf_bytes(&bytes[path.clone()]).ok_or(LdCacheError::InvalidPath)?;
             entries.push(CacheEntry { name, path });
         }
         // glibc uses a numeric SONAME comparator. An independent bytewise index
@@ -151,14 +151,11 @@ impl<'a> CacheTable<'a> {
             return Self::modern(bytes, 0);
         }
         if !bytes.starts_with(OLD_MAGIC) {
-            return Err(ParseLdCacheError::InvalidMagic.into());
+            return Err(LdCacheError::InvalidMagic.into());
         }
         let count = read_u32(bytes, 12, cfg!(target_endian = "little"))? as usize;
         let entries_end = checked_table_end(OLD_HEADER_SIZE, count, OLD_ENTRY_SIZE, bytes.len())?;
-        let new_header = entries_end
-            .checked_add(7)
-            .ok_or(ParseLdCacheError::Truncated)?
-            & !7;
+        let new_header = entries_end.checked_add(7).ok_or(LdCacheError::Truncated)? & !7;
         if bytes
             .get(new_header..)
             .is_some_and(|tail| tail.starts_with(NEW_MAGIC))
@@ -179,24 +176,24 @@ impl<'a> CacheTable<'a> {
     fn modern(bytes: &'a [u8], header: usize) -> Result<Self> {
         let prefix = read_bytes::<NEW_HEADER_SIZE>(bytes, header)?;
         if &prefix[NEW_MAGIC.len()..20] != NEW_VERSION {
-            return Err(ParseLdCacheError::UnsupportedVersion.into());
+            return Err(LdCacheError::UnsupportedVersion.into());
         }
         let little_endian = match prefix[28] & 3 {
             0 => cfg!(target_endian = "little"),
             2 => true,
             3 => false,
-            _ => return Err(ParseLdCacheError::InvalidByteOrder.into()),
+            _ => return Err(LdCacheError::InvalidByteOrder.into()),
         };
         let count = read_u32(bytes, header + 20, little_endian)? as usize;
         let strings_len = read_u32(bytes, header + 24, little_endian)? as usize;
         let entries_start = header
             .checked_add(NEW_HEADER_SIZE)
-            .ok_or(ParseLdCacheError::Truncated)?;
+            .ok_or(LdCacheError::Truncated)?;
         let entries_end = checked_table_end(entries_start, count, NEW_ENTRY_SIZE, bytes.len())?;
         let strings_end = entries_end
             .checked_add(strings_len)
             .filter(|end| *end <= bytes.len())
-            .ok_or(ParseLdCacheError::Truncated)?;
+            .ok_or(LdCacheError::Truncated)?;
         // Extensions only govern specialized entries, all of which are excluded.
         // No extension offsets or strings are dereferenced by this reader.
         Ok(Self {
@@ -229,10 +226,10 @@ impl<'a> CacheTable<'a> {
             .string_offset_base
             .checked_add(offset)
             .filter(|offset| self.strings.contains(offset))
-            .ok_or(ParseLdCacheError::InvalidStringOffset)?;
+            .ok_or(LdCacheError::InvalidStringOffset)?;
         CStr::from_bytes_until_nul(&self.bytes[offset..self.strings.end])
             .map(|string| offset..offset + string.to_bytes().len())
-            .map_err(|_| ParseLdCacheError::UnterminatedString.into())
+            .map_err(|_| LdCacheError::UnterminatedString.into())
     }
 }
 
@@ -241,7 +238,7 @@ fn checked_table_end(start: usize, count: usize, stride: usize, available: usize
         .checked_mul(stride)
         .and_then(|size| start.checked_add(size))
         .filter(|end| *end <= available)
-        .ok_or_else(|| ParseLdCacheError::Truncated.into())
+        .ok_or_else(|| LdCacheError::Truncated.into())
 }
 
 fn read_bytes<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N]> {
@@ -249,7 +246,7 @@ fn read_bytes<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N]> {
         .get(offset..)
         .and_then(|tail| tail.first_chunk::<N>())
         .copied()
-        .ok_or_else(|| ParseLdCacheError::Truncated.into())
+        .ok_or_else(|| LdCacheError::Truncated.into())
 }
 
 fn read_u32(bytes: &[u8], offset: usize, little_endian: bool) -> Result<u32> {

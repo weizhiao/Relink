@@ -33,10 +33,12 @@ use windows_sys::Win32::{
     },
 };
 
+/// Windows virtual memory and file mapping backend.
 #[derive(Clone, Copy, Default)]
 pub struct DefaultMmap;
 
 impl DefaultMmap {
+    /// Creates a Windows mapping backend.
     #[inline]
     pub const fn new() -> Self {
         Self
@@ -65,7 +67,7 @@ fn region_end(info: &MEMORY_BASIC_INFORMATION) -> Result<usize> {
     (info.BaseAddress as usize)
         .checked_add(info.RegionSize)
         .filter(|end| *end > info.BaseAddress as usize)
-        .ok_or_else(|| MmapError::InvalidMappedRegionRange.into())
+        .ok_or_else(|| MmapError::InvalidRange.into())
 }
 
 /// Isolates a mapping range without releasing its address reservation.
@@ -76,7 +78,7 @@ unsafe fn prepare_placeholder(addr: VmAddr, len: usize) -> Result<()> {
     let end = start
         .checked_add(len)
         .filter(|_| len != 0 && start.is_multiple_of(page_size) && len.is_multiple_of(page_size))
-        .ok_or(MmapError::InvalidMappedRegionRange)?;
+        .ok_or(MmapError::InvalidRange)?;
     let info = query_memory(start)?;
     let base = info.AllocationBase as usize;
     let reserved_end = region_end(&info)?;
@@ -86,7 +88,7 @@ unsafe fn prepare_placeholder(addr: VmAddr, len: usize) -> Result<()> {
         || base > start
         || end > reserved_end
     {
-        return Err(MmapError::InvalidMappedRegionRange.into());
+        return Err(MmapError::InvalidRange.into());
     }
 
     // Split off the prefix first, leaving a placeholder starting at `start`.
@@ -242,8 +244,13 @@ impl Mmap for DefaultMmap {
             },
         };
         if ptr.is_null() {
-            let err_code = unsafe { GetLastError() };
-            return Err(MmapError::VirtualAlloc { code: err_code }.into());
+            let code = unsafe { GetLastError() };
+            let error = if matches!(init, SpaceInit::Reserve) {
+                MmapError::VirtualAlloc2 { code }
+            } else {
+                MmapError::VirtualAlloc { code }
+            };
+            return Err(error.into());
         }
         let offset = layout.padding_at(VmAddr::from_ptr(ptr));
         let visible = unsafe { ptr.cast::<u8>().add(offset).cast::<c_void>() };
@@ -326,7 +333,7 @@ impl Mmap for DefaultMmap {
 
         if ptr.is_null() {
             let err_code = unsafe { GetLastError() };
-            return Err(MmapError::VirtualAlloc { code: err_code }.into());
+            return Err(MmapError::VirtualAlloc2 { code: err_code }.into());
         }
         Ok(())
     }
@@ -343,14 +350,14 @@ unsafe fn unmap(addr: VmAddr, len: usize) -> Result<()> {
         .checked_add(len)
         .and_then(|end| end.checked_add(page_size - 1))
         .map(|end| end & !(page_size - 1))
-        .ok_or(MmapError::InvalidMappedRegionRange)?;
+        .ok_or(MmapError::InvalidRange)?;
     let mut cursor = addr.get();
     let mut first_error = None;
     while cursor < end {
         let info = query_memory(cursor)?;
         if info.AllocationBase as usize != cursor || !matches!(info.Type, MEM_MAPPED | MEM_PRIVATE)
         {
-            return Err(MmapError::InvalidMappedRegionRange.into());
+            return Err(MmapError::InvalidRange.into());
         }
 
         // Protection changes can split VirtualQuery regions within one
@@ -364,7 +371,7 @@ unsafe fn unmap(addr: VmAddr, len: usize) -> Result<()> {
             next = region_end(&following)?;
         }
         if next > end {
-            return Err(MmapError::InvalidMappedRegionRange.into());
+            return Err(MmapError::InvalidRange.into());
         }
 
         let error = if info.Type == MEM_MAPPED {
@@ -409,7 +416,7 @@ unsafe fn protect(addr: VmAddr, len: usize, prot: ProtFlags) -> Result<()> {
     } == 0
     {
         let err_code = unsafe { GetLastError() };
-        return Err(MmapError::Mprotect { code: err_code }.into());
+        return Err(MmapError::VirtualProtect { code: err_code }.into());
     }
     Ok(())
 }
@@ -445,7 +452,7 @@ impl RawFile {
 
         if handle == INVALID_HANDLE_VALUE {
             let err_code = unsafe { GetLastError() };
-            return Err(IoError::OpenFailed {
+            return Err(IoError::Open {
                 path: path.as_bytes().into(),
                 code: err_code,
             }
@@ -482,7 +489,7 @@ impl RawFile {
         let handle = self.fd;
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
         if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0 {
-            return Err(IoError::FileInfoFailed {
+            return Err(IoError::FileInfo {
                 code: unsafe { GetLastError() },
             }
             .into());
@@ -490,7 +497,7 @@ impl RawFile {
         let file = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
         let source_id = ModuleSourceId::file(u64::from(info.dwVolumeSerialNumber), file);
         let size = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
-        let len = usize::try_from(size).map_err(|_| IoError::ReadBufferTooLarge)?;
+        let len = usize::try_from(size).map_err(|_| IoError::BufferTooLarge)?;
         Ok((len, source_id))
     }
 }
@@ -517,7 +524,7 @@ fn win_read_at(handle: HANDLE, bytes: &mut [u8], offset: usize) -> Result<usize>
 
     if result == 0 {
         let err_code = unsafe { GetLastError() };
-        Err(IoError::ReadFailed { code: err_code }.into())
+        Err(IoError::Read { code: err_code }.into())
     } else {
         Ok(read_count as usize)
     }

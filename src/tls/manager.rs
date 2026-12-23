@@ -131,7 +131,7 @@ impl TlsResolver<NativeArch> for DefaultTlsResolver {
         let tp_offset = match request {
             TlsRequest::Dynamic => None,
             TlsRequest::Static(Some(offset)) => Some(offset),
-            TlsRequest::Static(None) => return Err(TlsError::ResolverUnsupported.into()),
+            TlsRequest::Static(None) => return Err(TlsError::NoStaticAlloc.into()),
         };
         // SAFETY: ManagedTls uses this runtime's thread cache and placement.
         unsafe { self.register_provider(info, tp_offset, ManagedTls::new()) }

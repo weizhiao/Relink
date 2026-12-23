@@ -1,6 +1,6 @@
 use super::layout::{dyn_size, is_64, sym_size};
 use crate::{
-    Result, custom_error,
+    DsoBuildError, Result,
     elf::{
         ElfLayout, ElfMachine,
         abi::{EI_CLASS, EI_DATA, EI_NIDENT, EI_VERSION, ELFMAGIC, ET_DYN, EV_CURRENT},
@@ -209,15 +209,15 @@ impl<'a> Writer<'a> {
 
 #[inline]
 fn checked_u16(value: usize) -> Result<u16> {
-    u16::try_from(value).map_err(|_| custom_error("generated DSO value exceeds u16 range"))
+    u16::try_from(value).map_err(|_| DsoBuildError::OutOfRange { target: "u16" }.into())
 }
 
 #[inline]
 fn checked_u32(value: usize) -> Result<u32> {
-    u32::try_from(value).map_err(|_| custom_error("generated DSO value exceeds u32 range"))
+    u32::try_from(value).map_err(|_| DsoBuildError::OutOfRange { target: "u32" }.into())
 }
 
 #[inline]
 fn checked_i32(value: i64) -> Result<i32> {
-    i32::try_from(value).map_err(|_| custom_error("generated DSO value exceeds i32 range"))
+    i32::try_from(value).map_err(|_| DsoBuildError::OutOfRange { target: "i32" }.into())
 }

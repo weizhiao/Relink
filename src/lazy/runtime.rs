@@ -83,10 +83,10 @@ impl<'a, Arch: RelocationArch> LazyRuntime<'a, Arch> {
             .plt()
             .and_then(|plt| plt.as_slice().get(index))
             .ok_or(RelocationError::LazyBinding(
-                LazyBindingError::RelocIndexOutOfRange,
+                LazyBindingError::IndexOutOfRange { index },
             ))?;
         if rel.r_type() != Arch::JUMP_SLOT || rel.r_symbol() == 0 {
-            return Err(RelocationError::LazyBinding(LazyBindingError::InvalidPltReloc).into());
+            return Err(RelocationError::LazyBinding(LazyBindingError::InvalidJumpSlot).into());
         }
         let symbol = self
             .runtime
@@ -140,7 +140,14 @@ impl<'a, Arch: RelocationArch> LazyPltReloc<'a, Arch> {
             .core()
             .module()
             .lookup_symbol(&self.symbol)?
-            .ok_or_else(|| RelocationError::LazyBinding(LazyBindingError::UnknownSymbol).into())
+            .ok_or_else(|| {
+                crate::relocate_context_error(
+                    self.runtime.core().module().search().name(),
+                    Arch::rel_type_to_str(self.rel.r_type()),
+                    Some(self.symbol.name()),
+                    crate::RelocReason::UnknownSymbol,
+                )
+            })
     }
 
     /// Patches this jump slot in its originating image.

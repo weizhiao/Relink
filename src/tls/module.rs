@@ -53,7 +53,7 @@ impl TlsModule {
 
     pub(crate) fn check_domain(&self, domain: DomainId) -> Result<()> {
         if Some(self.entry) != domain.tls_entry() {
-            return Err(TlsError::ModuleMismatch.into());
+            return Err(TlsError::RuntimeMismatch.into());
         }
         Ok(())
     }
@@ -161,10 +161,7 @@ impl ImageTlsState {
 
     /// Copies only the initialized bytes, after relocation has finished.
     pub(crate) fn template(&self) -> Result<TlsTemplate> {
-        let tls = self
-            .registration
-            .as_ref()
-            .ok_or(TlsError::TemplateUnavailable)?;
+        let tls = self.registration.as_ref().ok_or(TlsError::MissingModule)?;
         Ok(TlsTemplate::new(tls.image))
     }
 

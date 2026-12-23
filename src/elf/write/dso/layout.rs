@@ -1,4 +1,4 @@
-use crate::{Result, custom_error, elf::ElfLayout};
+use crate::{DsoBuildError, Result, elf::ElfLayout};
 use core::mem::size_of;
 
 pub(super) const DEFAULT_PAGE_SIZE: usize = 0x1000;
@@ -28,21 +28,26 @@ pub(super) fn align_up(value: usize, align: usize) -> usize {
 
 #[inline]
 pub(super) fn align_up_checked(value: usize, align: usize) -> Result<usize> {
-    let rounded = value
-        .checked_add(align - 1)
-        .ok_or_else(|| custom_error("generated DSO alignment overflow"))?;
+    let rounded = checked_add(value, align - 1, "alignment")?;
     Ok((rounded / align) * align)
 }
 
 #[inline]
-pub(super) fn checked_add(lhs: usize, rhs: usize, message: &'static str) -> Result<usize> {
-    lhs.checked_add(rhs).ok_or_else(|| custom_error(message))
+pub(super) fn checked_add(lhs: usize, rhs: usize, field: &'static str) -> Result<usize> {
+    lhs.checked_add(rhs)
+        .ok_or_else(|| DsoBuildError::Overflow { field }.into())
+}
+
+#[inline]
+pub(super) fn checked_mul(lhs: usize, rhs: usize, field: &'static str) -> Result<usize> {
+    lhs.checked_mul(rhs)
+        .ok_or_else(|| DsoBuildError::Overflow { field }.into())
 }
 
 #[inline]
 pub(super) fn check_word_range<L: ElfLayout>(value: usize) -> Result<()> {
     if size_of::<L::Word>() == 4 && value > u32::MAX as usize {
-        return Err(custom_error("generated DSO value exceeds ELF32 range"));
+        return Err(DsoBuildError::OutOfRange { target: "ELF32" }.into());
     }
     Ok(())
 }

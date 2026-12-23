@@ -5,7 +5,7 @@
 //! used in many ELF implementations.
 
 use crate::{
-    ParseDynamicError, Result,
+    DynamicError, Result,
     elf::{ElfLayout, ElfSymbol, SymbolLookup, SymbolTableView},
     memory::{ImageMemory, MappedView, RegionAccess, VmAddr},
     segment::ElfSegments,
@@ -62,13 +62,13 @@ impl ElfHash {
         const HEADER_SIZE: usize = size_of::<ElfHashHeader>();
         let start = addr
             .checked_offset_from(segments.base())
-            .ok_or(ParseDynamicError::AddressOverflow)?;
+            .ok_or(DynamicError::AddressOverflow)?;
         let mut bytes = [0u8; HEADER_SIZE];
         unsafe { segments.read_bytes(addr, &mut bytes)? };
         let header = ElfHashHeader::from_bytes(bytes);
 
         if header.nbucket == 0 {
-            return Err(ParseDynamicError::EmptyHashTable {
+            return Err(DynamicError::EmptyHashTable {
                 table: "DT_HASH bucket table",
             }
             .into());
@@ -76,18 +76,18 @@ impl ElfHash {
 
         let bucket_size = (header.nbucket as usize)
             .checked_mul(size_of::<u32>())
-            .ok_or(ParseDynamicError::AddressOverflow)?;
+            .ok_or(DynamicError::AddressOverflow)?;
 
         let buckets_off = start
             .checked_add(HEADER_SIZE)
-            .ok_or(ParseDynamicError::AddressOverflow)?;
+            .ok_or(DynamicError::AddressOverflow)?;
         let chains_off = buckets_off
             .checked_add(bucket_size)
-            .ok_or(ParseDynamicError::AddressOverflow)?;
+            .ok_or(DynamicError::AddressOverflow)?;
         let buckets = segments.read_view(buckets_off, bucket_size)?;
         let chain_size = (header.nchain as usize)
             .checked_mul(size_of::<u32>())
-            .ok_or(ParseDynamicError::AddressOverflow)?;
+            .ok_or(DynamicError::AddressOverflow)?;
         let chains = segments.read_view(chains_off, chain_size)?;
 
         Ok(ElfHash {

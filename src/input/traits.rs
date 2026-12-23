@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use core::mem::{align_of, size_of};
 
-use crate::{AlignedBytes, ByteRepr, IoError, ReadBoundsError, Result, try_cast_bytes};
+use crate::{AlignedBytes, ByteRepr, IoError, Result, try_cast_bytes};
 use alloc::boxed::Box;
 
 use super::{ModuleSourceId, Path};
@@ -81,17 +81,10 @@ pub(crate) trait ElfReaderExt: ElfReader {
             return Ok(values);
         }
 
-        let Some(bytes) = scratch.resize(len) else {
-            return Err(IoError::ReadOutOfBounds(Box::new(ReadBoundsError::new(
-                offset,
-                len,
-                self.len(),
-            )))
-            .into());
-        };
+        let bytes = scratch.resize(len).ok_or(IoError::BufferTooLarge)?;
         self.read(bytes, offset)?;
         let Some(values) = try_cast_bytes::<V>(bytes) else {
-            return Err(IoError::ReadBufferNotAligned {
+            return Err(IoError::UnalignedBuffer {
                 align: align_of::<V>(),
             }
             .into());
@@ -104,7 +97,7 @@ pub(crate) trait ElfReaderExt: ElfReader {
     fn read_to_vec<T: ByteRepr>(&self, offset: usize, count: usize) -> Result<Vec<T>> {
         let byte_len = count
             .checked_mul(size_of::<T>())
-            .ok_or(IoError::ReadBufferTooLarge)?;
+            .ok_or(IoError::BufferTooLarge)?;
         super::check_read_range(offset, byte_len, self.len())?;
         let mut values = Vec::<T>::new();
         values

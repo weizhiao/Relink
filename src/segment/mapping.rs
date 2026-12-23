@@ -69,7 +69,7 @@ impl ElfSegment {
             let offset = backing
                 .offset
                 .checked_add(file_offset)
-                .ok_or(crate::IoError::ReadBufferTooLarge)?;
+                .ok_or(crate::IoError::BufferTooLarge)?;
             unsafe {
                 mapper.map_file_at(
                     self.vm_addr(space.base()),

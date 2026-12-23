@@ -1,5 +1,5 @@
 use crate::{
-    ParsePhdrError, Result,
+    PhdrError, Result,
     arch::NativeArch,
     elf::{ElfDyn, ElfHeader, ElfLayout, ElfPhdr, ElfPhdrs, ElfProgramType},
     input::{ElfReader, ModuleSourceId, PathBuf},
@@ -133,6 +133,7 @@ where
     fn parse_phdr(&mut self, phdr: &ElfPhdr<Arch::Layout>) -> Result<()> {
         match phdr.program_type() {
             ElfProgramType::DYNAMIC => {
+                ElfDyn::<Arch::Layout>::entry_count(phdr.p_filesz())?;
                 self.dynamic = Some(DynamicSection {
                     addr: self.segments.base() + phdr.p_vaddr(),
                     entries: self
@@ -156,7 +157,7 @@ where
                     self.segments
                         .host_ptr_range(self.segments.base() + phdr.p_vaddr(), phdr.p_filesz())
                         .ok_or_else(|| {
-                            ParsePhdrError::malformed(
+                            PhdrError::malformed(
                                 "PT_GNU_EH_FRAME is not directly readable from mapped segments",
                             )
                         })?,

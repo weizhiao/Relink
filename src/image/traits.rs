@@ -100,11 +100,11 @@ where
     pub unsafe fn require<T>(&self, name: impl AsRef<[u8]>) -> Result<Symbol<'_, T>> {
         let name = name.as_ref();
         unsafe { self.get(name) }?.ok_or_else(|| {
-            crate::custom_error(alloc::format!(
-                "symbol '{}' not found in '{}'",
-                name.escape_ascii(),
-                self.search().name().escape_ascii()
-            ))
+            crate::SymbolNotFound {
+                module: self.search().name().into(),
+                symbol: name.into(),
+            }
+            .into()
         })
     }
 

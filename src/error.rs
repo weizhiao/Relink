@@ -12,56 +12,64 @@ use alloc::{borrow::Cow, boxed::Box};
 use core::fmt::{self, Display};
 
 /// Structured I/O error details.
+#[derive(Debug)]
 pub enum IoError {
     /// File-backed input is unavailable on the selected platform.
     FileAccessUnsupported,
     /// The provided path contains an interior NUL byte.
     NullByteInPath,
     /// `open failed for {path} with error: {code}`
-    OpenFailed {
+    Open {
         /// Path that failed to open.
         path: Box<[u8]>,
         /// Platform error code returned by the open operation.
         code: u32,
     },
     /// `file information query failed with error: {code}`
-    FileInfoFailed {
+    FileInfo {
         /// Platform error code returned by the metadata query.
         code: u32,
     },
     /// `seek failed with error: {code}`
-    SeekFailed {
+    Seek {
         /// Platform error code returned by the seek operation.
         code: u32,
     },
     /// `read failed with error: {code}`
-    ReadFailed {
+    Read {
         /// Platform error code returned by the read operation.
         code: u32,
     },
-    /// `failed to fill buffer`
-    FailedToFillBuffer,
+    /// Input ended before the requested buffer was filled.
+    UnexpectedEof,
     /// `read buffer is too large`
-    ReadBufferTooLarge,
+    BufferTooLarge,
     /// `out of memory while allocating read buffer`
     OutOfMemory,
     /// `read offset out of bounds: offset {offset}, len {len}, available {available}`
     ReadOutOfBounds(Box<ReadBoundsError>),
     /// The temporary read buffer is not aligned for the requested view.
-    ReadBufferNotAligned {
+    UnalignedBuffer {
         /// Required byte alignment.
         align: usize,
     },
-    /// `close failed`
-    CloseFailed,
+    /// The system could not close the file.
+    Close {
+        /// Platform error code returned by the close operation.
+        code: u32,
+    },
 }
 
 /// Structured details for an out-of-bounds read.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct ReadBoundsError {
-    offset: usize,
-    len: usize,
-    available: usize,
+    /// Requested byte offset from the start of the input.
+    pub offset: usize,
+    /// Number of bytes requested.
+    pub len: usize,
+    /// Total input length in bytes.
+    pub available: usize,
 }
 
 impl ReadBoundsError {
@@ -75,6 +83,16 @@ impl ReadBoundsError {
     }
 }
 
+impl Display for ReadBoundsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "read offset out of bounds: offset {}, len {}, available {}",
+            self.offset, self.len, self.available
+        )
+    }
+}
+
 impl Display for IoError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -82,53 +100,50 @@ impl Display for IoError {
                 f.write_str("file access is unsupported on this platform")
             }
             Self::NullByteInPath => f.write_str("path contains an interior NUL byte"),
-            Self::OpenFailed { path, code } => {
+            Self::Open { path, code } => {
                 write!(
                     f,
                     "open failed for {} with error: {code}",
                     path.escape_ascii()
                 )
             }
-            Self::FileInfoFailed { code } => {
+            Self::FileInfo { code } => {
                 write!(f, "file information query failed with error: {code}")
             }
-            Self::SeekFailed { code } => write!(f, "seek failed with error: {code}"),
-            Self::ReadFailed { code } => write!(f, "read failed with error: {code}"),
-            Self::FailedToFillBuffer => f.write_str("failed to fill buffer"),
-            Self::ReadBufferTooLarge => f.write_str("read buffer is too large"),
+            Self::Seek { code } => write!(f, "seek failed with error: {code}"),
+            Self::Read { code } => write!(f, "read failed with error: {code}"),
+            Self::UnexpectedEof => f.write_str("unexpected end of file"),
+            Self::BufferTooLarge => f.write_str("read buffer is too large"),
             Self::OutOfMemory => f.write_str("out of memory while allocating read buffer"),
-            Self::ReadOutOfBounds(err) => write!(
-                f,
-                "read offset out of bounds: offset {}, len {}, available {}",
-                err.offset, err.len, err.available
-            ),
-            Self::ReadBufferNotAligned { align } => {
+            Self::ReadOutOfBounds(err) => Display::fmt(err, f),
+            Self::UnalignedBuffer { align } => {
                 write!(f, "read buffer is not aligned to {align} bytes")
             }
-            Self::CloseFailed => f.write_str("close failed"),
+            Self::Close { code } => write!(f, "close failed with error: {code}"),
         }
     }
 }
 
 /// Structured memory-mapping error details.
+#[derive(Debug)]
 pub enum MmapError {
     /// This backend does not support the requested file-mapping operation.
     FileMappingUnsupported,
     #[cfg(not(windows))]
     /// `mmap failed with error: {code}`
-    MmapFailed {
+    Mmap {
         /// Platform error code returned by `mmap`.
         code: u32,
     },
     #[cfg(not(windows))]
     /// `mmap anonymous failed with error: {code}`
-    MmapAnonymousFailed {
+    MmapAnonymous {
         /// Platform error code returned by anonymous `mmap`.
         code: u32,
     },
     #[cfg(not(windows))]
     /// `munmap failed with error: {code}`
-    MunmapFailed {
+    Munmap {
         /// Platform error code returned by `munmap`.
         code: u32,
     },
@@ -144,6 +159,19 @@ pub enum MmapError {
         /// Windows error code returned by `VirtualAlloc`.
         code: u32,
     },
+    #[cfg(windows)]
+    /// A call to `VirtualAlloc2` failed.
+    VirtualAlloc2 {
+        /// Windows error code returned by `VirtualAlloc2`.
+        code: u32,
+    },
+    #[cfg(windows)]
+    /// A call to `VirtualProtect` failed.
+    VirtualProtect {
+        /// Windows error code returned by `VirtualProtect`.
+        code: u32,
+    },
+    #[cfg(not(windows))]
     /// `mprotect failed with error: {code}`
     Mprotect {
         /// Platform error code returned by memory protection changes.
@@ -154,8 +182,10 @@ pub enum MmapError {
         /// Platform error code returned by `madvise`.
         code: u32,
     },
+    /// The module has no backing image to read or write.
+    NoImage,
     /// A mapped-region byte range is outside the region bounds.
-    InvalidMappedRegionRange,
+    InvalidRange,
     /// The mapped bytes cannot form a slice of the requested element type.
     InvalidViewLayout,
     /// The mapped region cannot expose a host-accessible pointer.
@@ -193,13 +223,13 @@ impl Display for MmapError {
                 f.write_str("the requested file-mapping operation is unsupported by this backend")
             }
             #[cfg(not(windows))]
-            Self::MmapFailed { code } => write!(f, "mmap failed with error: {code}"),
+            Self::Mmap { code } => write!(f, "mmap failed with error: {code}"),
             #[cfg(not(windows))]
-            Self::MmapAnonymousFailed { code } => {
+            Self::MmapAnonymous { code } => {
                 write!(f, "mmap anonymous failed with error: {code}")
             }
             #[cfg(not(windows))]
-            Self::MunmapFailed { code } => write!(f, "munmap failed with error: {code}"),
+            Self::Munmap { code } => write!(f, "munmap failed with error: {code}"),
             #[cfg(windows)]
             Self::MapViewOfFile3 { code } => {
                 write!(f, "MapViewOfFile3 failed with error: {code}")
@@ -208,9 +238,15 @@ impl Display for MmapError {
             Self::VirtualAlloc { code } => {
                 write!(f, "VirtualAlloc failed with error: {code}")
             }
+            #[cfg(windows)]
+            Self::VirtualAlloc2 { code } => write!(f, "VirtualAlloc2 failed with error: {code}"),
+            #[cfg(windows)]
+            Self::VirtualProtect { code } => write!(f, "VirtualProtect failed with error: {code}"),
+            #[cfg(not(windows))]
             Self::Mprotect { code } => write!(f, "mprotect failed with error: {code}"),
             Self::Madvise { code } => write!(f, "madvise failed with error: {code}"),
-            Self::InvalidMappedRegionRange => f.write_str("mapped region range is out of bounds"),
+            Self::NoImage => f.write_str("module has no backing image"),
+            Self::InvalidRange => f.write_str("mapped region range is out of bounds"),
             Self::InvalidViewLayout => {
                 f.write_str("mapped bytes have an invalid size or alignment for the requested type")
             }
@@ -236,7 +272,17 @@ impl Display for MmapError {
 }
 
 /// Structured relocation-table parsing error details.
+#[derive(Debug)]
 pub enum RelocTableError {
+    /// A dynamic relocation table uses a format incompatible with the target.
+    FormatMismatch {
+        /// Tag declaring the format.
+        tag: ElfDynamicTag,
+        /// Format required by the target.
+        expected: ElfDynamicTag,
+        /// Format declared by the image.
+        actual: ElfDynamicTag,
+    },
     /// A relocation count exceeds the available portion of the dynamic table.
     CountOutOfRange {
         /// Dynamic tag identifying the count or relocation table.
@@ -269,6 +315,16 @@ pub enum RelocTableError {
 impl Display for RelocTableError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::FormatMismatch {
+                tag,
+                expected,
+                actual,
+            } => {
+                if tag != actual {
+                    write!(f, "{tag}: ")?;
+                }
+                write!(f, "expected {expected} relocations, found {actual}")
+            }
             Self::CountOutOfRange {
                 tag,
                 count,
@@ -314,33 +370,33 @@ pub struct MalformedTableError {
 }
 
 /// Structured dynamic-section parsing error details.
-pub enum ParseDynamicError {
+#[derive(Debug)]
+pub enum DynamicError {
     /// `{tag}` is required by the ABI but missing from the dynamic section.
-    MissingRequiredTag {
+    MissingTag {
         /// Required dynamic tag.
         tag: ElfDynamicTag,
     },
     /// A dynamic-section address calculation overflowed.
     AddressOverflow,
     /// The dynamic table byte size is not a multiple of an `ElfDyn` entry.
-    InvalidDynamicTableSize {
+    InvalidTableSize {
         /// Byte size declared by `PT_DYNAMIC.p_filesz`.
         size: usize,
         /// Size of one dynamic-table entry for the selected ELF layout.
         entry_size: usize,
     },
     /// A relocation table described by the dynamic section is invalid.
-    InvalidRelocTable {
-        /// Structured reason why the relocation table is malformed.
-        reason: Box<RelocTableError>,
-    },
+    InvalidRelocTable(Box<RelocTableError>),
+    /// Neither `DT_HASH` nor `DT_GNU_HASH` is present.
+    MissingHashTable,
     /// A required dynamic hash subtable is empty.
     EmptyHashTable {
         /// Name of the empty hash subtable.
         table: &'static str,
     },
     /// A GNU hash bucket names a symbol index before the GNU hash symbol bias.
-    GnuHashBucketBeforeSymbolBias {
+    InvalidGnuHashBucket {
         /// Symbol index read from the GNU hash bucket table.
         bucket_symbol: usize,
         /// GNU hash symbol bias declared by the hash header.
@@ -350,40 +406,50 @@ pub enum ParseDynamicError {
     MalformedTable(Box<MalformedTableError>),
 }
 
-impl ParseDynamicError {
+impl DynamicError {
     #[inline]
     pub(crate) fn malformed_table(tag: ElfDynamicTag, detail: &'static str) -> Self {
         Self::MalformedTable(Box::new(MalformedTableError { tag, detail }))
     }
 }
 
-impl Display for ParseDynamicError {
+impl Display for MalformedTableError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.tag, self.detail)
+    }
+}
+
+impl Display for DynamicError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MissingRequiredTag { tag } => {
+            Self::MissingTag { tag } => {
                 write!(f, "dynamic section is missing required tag {tag}")
             }
             Self::AddressOverflow => f.write_str("dynamic section address calculation overflowed"),
-            Self::InvalidDynamicTableSize { size, entry_size } => write!(
+            Self::InvalidTableSize { size, entry_size } => write!(
                 f,
                 "dynamic table size {size} is not a multiple of entry size {entry_size}"
             ),
-            Self::InvalidRelocTable { reason } => Display::fmt(reason, f),
+            Self::InvalidRelocTable(reason) => Display::fmt(reason, f),
+            Self::MissingHashTable => {
+                f.write_str("dynamic section requires DT_HASH or DT_GNU_HASH")
+            }
             Self::EmptyHashTable { table } => write!(f, "{table} is empty"),
-            Self::GnuHashBucketBeforeSymbolBias {
+            Self::InvalidGnuHashBucket {
                 bucket_symbol,
                 symbol_bias,
             } => write!(
                 f,
                 "DT_GNU_HASH bucket symbol index {bucket_symbol} precedes symbol bias {symbol_bias}"
             ),
-            Self::MalformedTable(error) => write!(f, "{}: {}", error.tag, error.detail),
+            Self::MalformedTable(error) => Display::fmt(error, f),
         }
     }
 }
 
 /// Structured ELF note parsing error details.
-pub enum ParseNoteError {
+#[derive(Debug)]
+pub enum NoteError {
     /// The note alignment is not supported.
     InvalidAlign {
         /// Alignment value supplied by the note section or segment.
@@ -421,7 +487,7 @@ pub enum ParseNoteError {
     },
 }
 
-impl Display for ParseNoteError {
+impl Display for NoteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidAlign { align } => write!(f, "invalid ELF note alignment {align}"),
@@ -456,7 +522,8 @@ impl Display for ParseNoteError {
 }
 
 /// Structured ELF header parsing error details.
-pub enum ParseEhdrError {
+#[derive(Debug)]
+pub enum EhdrError {
     /// The ELF magic bytes do not match `0x7fELF`.
     InvalidMagic,
     /// `invalid ELF class: {found}`
@@ -470,14 +537,14 @@ pub enum ParseEhdrError {
         found: ElfDataEncoding,
     },
     /// `file class mismatch: expected {expected}, found {found}`
-    FileClassMismatch {
+    ClassMismatch {
         /// ELF class expected by the selected loader configuration.
         expected: ElfClass,
         /// ELF class found in the file header.
         found: ElfClass,
     },
     /// `file endian mismatch: expected {expected}, found {found}`
-    FileEndianMismatch {
+    EndianMismatch {
         /// ELF data encoding expected by this build.
         expected: ElfDataEncoding,
         /// ELF data encoding found in the file header.
@@ -486,7 +553,7 @@ pub enum ParseEhdrError {
     /// The ELF version is not `EV_CURRENT`.
     InvalidVersion,
     /// `file arch mismatch: expected {expected}, found {found}`
-    FileArchMismatch {
+    ArchMismatch {
         /// Machine type expected by the selected target architecture.
         expected: ElfMachine,
         /// Machine type found in the file header.
@@ -509,10 +576,10 @@ pub enum ParseEhdrError {
         found: ElfFileType,
     },
     /// Relocatable object support is disabled for this build.
-    RelocatableObjectsDisabled,
+    ObjectDisabled,
 }
 
-impl Display for ParseEhdrError {
+impl Display for EhdrError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidMagic => f.write_str("invalid ELF magic"),
@@ -520,15 +587,15 @@ impl Display for ParseEhdrError {
             Self::InvalidDataEncoding { found } => {
                 write!(f, "invalid ELF data encoding: {found}")
             }
-            Self::FileClassMismatch { expected, found } => {
+            Self::ClassMismatch { expected, found } => {
                 write!(f, "file class mismatch: expected {expected}, found {found}")
             }
-            Self::FileEndianMismatch { expected, found } => write!(
+            Self::EndianMismatch { expected, found } => write!(
                 f,
                 "file endian mismatch: expected {expected}, found {found}"
             ),
             Self::InvalidVersion => f.write_str("invalid ELF version"),
-            Self::FileArchMismatch { expected, found } => write!(
+            Self::ArchMismatch { expected, found } => write!(
                 f,
                 "file arch mismatch: expected {}, found {}",
                 expected, found,
@@ -551,7 +618,7 @@ impl Display for ParseEhdrError {
                 }
                 write!(f, ", found {found}")
             }
-            Self::RelocatableObjectsDisabled => {
+            Self::ObjectDisabled => {
                 f.write_str("file type ET_REL requires enabling the `object` feature")
             }
         }
@@ -559,9 +626,12 @@ impl Display for ParseEhdrError {
 }
 
 /// Structured section-header parsing error details.
-pub enum ParseShdrError {
+#[derive(Debug)]
+pub enum ShdrError {
     /// A section-header table was required but not present.
     MissingSectionHeaders,
+    /// A relocatable object has no symbol table.
+    MissingSymbolTable,
     /// The section header entry size does not match the selected ELF layout.
     InvalidEntrySize {
         /// Entry size required by the selected ELF layout.
@@ -576,7 +646,7 @@ pub enum ParseShdrError {
     },
 }
 
-impl ParseShdrError {
+impl ShdrError {
     #[inline]
     #[cfg_attr(not(feature = "object"), allow(dead_code))]
     pub(crate) const fn malformed(detail: &'static str) -> Self {
@@ -584,9 +654,10 @@ impl ParseShdrError {
     }
 }
 
-impl Display for ParseShdrError {
+impl Display for ShdrError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::MissingSymbolTable => f.write_str("object file is missing a symbol table"),
             Self::MissingSectionHeaders => f.write_str("section header table is missing"),
             Self::InvalidEntrySize { expected, found } => write!(
                 f,
@@ -598,7 +669,8 @@ impl Display for ParseShdrError {
 }
 
 /// Structured program-header parsing error details.
-pub enum ParsePhdrError {
+#[derive(Debug)]
+pub enum PhdrError {
     /// The program header entry size does not match the selected ELF layout.
     InvalidEntrySize {
         /// Entry size required by the selected ELF layout.
@@ -620,14 +692,14 @@ pub enum ParsePhdrError {
     MissingDynamicSection,
 }
 
-impl ParsePhdrError {
+impl PhdrError {
     #[inline]
     pub(crate) const fn malformed(detail: &'static str) -> Self {
         Self::Malformed { detail }
     }
 }
 
-impl Display for ParsePhdrError {
+impl Display for PhdrError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidEntrySize { expected, found } => write!(
@@ -644,14 +716,22 @@ impl Display for ParsePhdrError {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum RelocReason {
+/// Why a [`RelocationFailure`] occurred.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RelocReason {
+    /// The referenced symbol could not be resolved.
     UnknownSymbol,
+    /// The relocation type is unsupported.
     Unsupported,
+    /// The TLS module ID is unavailable.
     MissingTlsModuleId,
+    /// The TLS offset from the thread pointer is unavailable.
     MissingTlsTpOffset,
+    /// The value does not fit in the target field.
     #[cfg(feature = "object")]
-    IntConversionOutOfRange,
+    ValueOutOfRange,
+    /// The symbol is defined in a section that was not mapped.
     #[cfg(feature = "object")]
     UnmappedSection,
 }
@@ -666,63 +746,58 @@ impl Display for RelocReason {
             #[cfg(feature = "object")]
             Self::UnmappedSection => f.write_str("symbol is defined in an unmapped section"),
             #[cfg(feature = "object")]
-            Self::IntConversionOutOfRange => {
-                f.write_str("out of range integral type conversion attempted")
-            }
+            Self::ValueOutOfRange => f.write_str("out of range integral type conversion attempted"),
         }
     }
 }
 
-/// Detailed relocation failure carried separately so the top-level [`Error`] stays compact.
+/// Details of a failed relocation or object symbol resolution.
+#[derive(Debug)]
+#[non_exhaustive]
 pub struct RelocationFailure {
-    file: Box<[u8]>,
-    r_type: &'static str,
-    symbol: Option<Box<[u8]>>,
-    reason: RelocReason,
-}
-
-impl RelocationFailure {
-    #[inline]
-    pub(crate) fn new(
-        file: &[u8],
-        r_type: &'static str,
-        symbol: Option<&[u8]>,
-        reason: RelocReason,
-    ) -> Self {
-        Self {
-            file: file.into(),
-            r_type,
-            symbol: symbol.map(Into::into),
-            reason,
-        }
-    }
+    /// Name of the image being relocated.
+    pub file: Box<[u8]>,
+    /// Relocation type name or `"object symbol"` during object symbol resolution.
+    pub r_type: &'static str,
+    /// Name of the referenced symbol, if any.
+    pub symbol: Option<Box<[u8]>>,
+    /// Cause of the failure.
+    pub reason: RelocReason,
 }
 
 impl Display for RelocationFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "file: {}, relocation type: {}, ",
+            "{} ({}): {}",
             self.file.escape_ascii(),
-            self.r_type
+            self.r_type,
+            self.reason
         )?;
         if let Some(symbol) = &self.symbol {
-            write!(f, "symbol name: {}, ", symbol.escape_ascii())?;
-        } else {
-            f.write_str("no symbol, ")?;
+            write!(f, " '{}'", symbol.escape_ascii())?;
         }
-        write!(f, "error: {}", self.reason)
+        Ok(())
     }
 }
 
 /// Structured relocation error details.
+#[derive(Debug)]
 pub enum RelocationError {
     /// Detailed relocation context, formatted lazily in `Display`.
     Context(Box<RelocationFailure>),
     /// Lazy binding setup or runtime binding failed.
     LazyBinding(LazyBindingError),
-    /// `object file missing symbol table`
-    MissingSymbolTable,
+    /// No GOT slot was reserved for this object symbol.
+    MissingGotSlot {
+        /// Symbol table index.
+        index: usize,
+    },
+    /// No PLT entry was reserved for this object symbol.
+    MissingPltEntry {
+        /// Symbol table index.
+        index: usize,
+    },
 }
 
 impl Display for RelocationError {
@@ -732,23 +807,26 @@ impl Display for RelocationError {
             Self::LazyBinding(err) => {
                 write!(f, "lazy binding failed: {err}")
             }
-            Self::MissingSymbolTable => f.write_str("object file missing symbol table"),
+            Self::MissingGotSlot { index } => write!(f, "no GOT slot for symbol {index}"),
+            Self::MissingPltEntry { index } => write!(f, "no PLT entry for symbol {index}"),
         }
     }
 }
 
 /// Structured lazy binding failure details.
+#[derive(Debug)]
 pub enum LazyBindingError {
     /// The image or configured binder does not support lazy binding.
     Unsupported,
     /// The image has no GOT/PLTGOT entry to install lazy binding state.
     MissingGotPlt,
     /// The lazy relocation index does not exist.
-    RelocIndexOutOfRange,
+    IndexOutOfRange {
+        /// Index requested in the PLT relocation table.
+        index: usize,
+    },
     /// The relocation is not a valid lazy PLT relocation.
-    InvalidPltReloc,
-    /// The referenced symbol could not be resolved.
-    UnknownSymbol,
+    InvalidJumpSlot,
 }
 
 impl Display for LazyBindingError {
@@ -758,17 +836,21 @@ impl Display for LazyBindingError {
                 f.write_str("lazy binding is not supported by this image or binder")
             }
             Self::MissingGotPlt => f.write_str("missing GOT/PLTGOT entry"),
-            Self::RelocIndexOutOfRange => f.write_str("relocation index is out of range"),
-            Self::InvalidPltReloc => f.write_str("invalid PLT relocation"),
-            Self::UnknownSymbol => f.write_str("unknown symbol"),
+            Self::IndexOutOfRange { index } => {
+                write!(f, "PLT relocation index {index} is out of range")
+            }
+            Self::InvalidJumpSlot => f.write_str("invalid PLT relocation"),
         }
     }
 }
 
 /// Structured runtime code execution error details.
+#[derive(Debug)]
 pub enum CodeError {
     /// Native code execution is not supported for this target architecture.
     NativeUnsupported,
+    /// The module or executor does not support GNU IFUNC resolution.
+    IfuncUnsupported,
 }
 
 impl Display for CodeError {
@@ -777,11 +859,100 @@ impl Display for CodeError {
             Self::NativeUnsupported => {
                 f.write_str("native code execution is not supported for this target architecture")
             }
+            Self::IfuncUnsupported => f.write_str("GNU IFUNC resolution is unsupported"),
+        }
+    }
+}
+
+/// A required symbol was not exported by a module.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct SymbolNotFound {
+    /// Name of the module searched.
+    pub module: Box<[u8]>,
+    /// Requested symbol name.
+    pub symbol: Box<[u8]>,
+}
+
+impl Display for SymbolNotFound {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "symbol '{}' not found in '{}'",
+            self.symbol.escape_ascii(),
+            self.module.escape_ascii()
+        )
+    }
+}
+
+/// An invalid attempt to initialize a module.
+#[derive(Debug)]
+pub enum LifecycleError {
+    /// A previous initialization attempt failed.
+    InitializationFailed,
+    /// The module has already been finalized.
+    Finalized,
+}
+
+impl Display for LifecycleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InitializationFailed => f.write_str("module initialization previously failed"),
+            Self::Finalized => f.write_str("cannot initialize a finalized module"),
+        }
+    }
+}
+
+/// An invalid input or layout encountered while building a shared object.
+#[derive(Debug)]
+pub enum DsoBuildError {
+    /// The page size must be a nonzero power of two.
+    InvalidPageSize {
+        /// Supplied page size.
+        size: usize,
+    },
+    /// An export name is empty or contains a NUL byte.
+    InvalidExportName {
+        /// Zero-based position in the export list.
+        index: usize,
+    },
+    /// The export extends past the end of the text section.
+    ExportOutOfBounds {
+        /// Zero-based position in the export list.
+        index: usize,
+    },
+    /// A layout calculation overflowed.
+    Overflow {
+        /// Value being computed.
+        field: &'static str,
+    },
+    /// A value cannot be encoded in the destination format.
+    OutOfRange {
+        /// Required ELF class or integer type.
+        target: &'static str,
+    },
+}
+
+impl Display for DsoBuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidPageSize { size } => {
+                write!(f, "page size {size} must be a nonzero power of two")
+            }
+            Self::InvalidExportName { index } => {
+                write!(f, "export {index} has an empty name or contains a NUL byte")
+            }
+            Self::ExportOutOfBounds { index } => {
+                write!(f, "export {index} exceeds the text section")
+            }
+            Self::Overflow { field } => write!(f, "{field} overflow"),
+            Self::OutOfRange { target } => write!(f, "value exceeds the {target} range"),
         }
     }
 }
 
 /// Structured user-defined error details.
+#[derive(Debug)]
 pub enum CustomError {
     /// A plain message supplied by the caller.
     Message(Cow<'static, str>),
@@ -831,10 +1002,14 @@ impl core::error::Error for CustomError {
     }
 }
 
-/// Unresolved dependency details carried separately so the top-level [`Error`] stays compact.
+/// A dependency that the linker could not resolve.
+#[derive(Debug)]
+#[non_exhaustive]
 pub struct UnresolvedDependency {
-    owner: Box<[u8]>,
-    dependency: Box<[u8]>,
+    /// Name of the module that requested the dependency.
+    pub owner: Box<[u8]>,
+    /// Dependency name from the module's `DT_NEEDED` entry.
+    pub dependency: Box<[u8]>,
 }
 
 impl UnresolvedDependency {
@@ -859,6 +1034,7 @@ impl Display for UnresolvedDependency {
 }
 
 /// Structured linker-context failure details.
+#[derive(Debug)]
 pub enum LinkContextError {
     /// A load transaction was used with a different context.
     ContextMismatch {
@@ -874,7 +1050,7 @@ pub enum LinkContextError {
         /// The context that received the module id.
         expected: ContextId,
     },
-    /// A module id refers to an earlier incarnation of its slot.
+    /// The module ID no longer identifies a loaded module in this context.
     StaleModuleId {
         /// The stale module id.
         id: ModuleId,
@@ -889,13 +1065,18 @@ pub enum LinkContextError {
         /// Identity of the conflicting source.
         source: ModuleSourceId,
     },
+    /// The external module has not completed initialization.
+    NotInitialized {
+        /// Instance being registered.
+        id: ModuleInstanceId,
+    },
     /// An externally managed image with lazy binding cannot join a link context.
     LazyBindingImport {
         /// The image that uses lazy binding.
         id: ModuleInstanceId,
     },
     /// A graph dependency does not identify an available module instance.
-    DependencyMissing {
+    MissingDependency {
         /// Missing module instance.
         id: ModuleInstanceId,
     },
@@ -924,10 +1105,11 @@ impl Display for LinkContextError {
                     "module source {source:?} is occupied by another instance"
                 )
             }
+            Self::NotInitialized { id } => write!(f, "external module {id:?} is not initialized"),
             Self::LazyBindingImport { id } => {
                 write!(f, "cannot share module {id:?} because it uses lazy binding")
             }
-            Self::DependencyMissing { id } => {
+            Self::MissingDependency { id } => {
                 write!(f, "module dependency {id:?} is not available")
             }
         }
@@ -935,24 +1117,23 @@ impl Display for LinkContextError {
 }
 
 /// Structured linker error details.
+#[derive(Debug)]
 pub enum LinkerError {
     /// A dependency could not be resolved by the resolver callback.
     UnresolvedDependency(Box<UnresolvedDependency>),
     /// The root module could not be found by the resolver.
-    RootNotFound,
-    /// Committed linker context state rejected an operation.
-    Context {
-        /// Structured context failure reason.
-        reason: Box<LinkContextError>,
+    RootNotFound {
+        /// Root key supplied to the resolver.
+        key: Box<[u8]>,
     },
+    /// Committed linker context state rejected an operation.
+    Context(Box<LinkContextError>),
 }
 
 impl LinkerError {
     #[inline]
     pub(crate) fn context(reason: LinkContextError) -> Self {
-        Self::Context {
-            reason: Box::new(reason),
-        }
+        Self::Context(Box::new(reason))
     }
 }
 
@@ -960,21 +1141,38 @@ impl Display for LinkerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnresolvedDependency(err) => Display::fmt(err, f),
-            Self::RootNotFound => f.write_str("root module was not found by resolver"),
-            Self::Context { reason } => Display::fmt(reason, f),
+            Self::RootNotFound { key } => {
+                write!(f, "root module '{}' was not found", key.escape_ascii())
+            }
+            Self::Context(reason) => Display::fmt(reason, f),
         }
     }
 }
 
 /// Structured TLS error details.
+#[derive(Debug)]
 pub enum TlsError {
-    /// The current resolver does not support the requested TLS operation.
-    ResolverUnsupported,
+    /// TLS is disabled in this domain.
+    Disabled,
+    /// The resolver cannot allocate a new static TLS block.
+    NoStaticAlloc,
+    /// The resolver cannot bind TLS descriptors for the target runtime.
+    NoTlsDesc,
+    /// The default resolver has no thread storage backend for this build.
+    NoThreadStorage,
+    /// The registry ran out of module IDs or exhausted its generation counter.
+    RegistryExhausted,
     /// The platform could not create or install thread-local storage.
     ThreadStorageFailed {
         /// Error code returned by the platform thread-storage operation.
         code: i32,
     },
+    /// The image has no registered TLS module.
+    MissingModule,
+    /// The provider cannot accept an initialization template.
+    PublishUnsupported,
+    /// The module was registered with a different TLS runtime.
+    RuntimeMismatch,
     /// The TLS image source can no longer provide template bytes.
     TemplateUnavailable,
     /// The TLS module ID is not registered.
@@ -991,12 +1189,19 @@ pub enum TlsError {
 impl Display for TlsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::ResolverUnsupported => {
-                f.write_str("TLS operation is not supported by the configured resolver")
-            }
+            Self::Disabled => f.write_str("TLS is disabled in this domain"),
+            Self::NoStaticAlloc => f.write_str("the resolver cannot allocate static TLS"),
+            Self::NoTlsDesc => f.write_str("TLS descriptor binding is unsupported"),
+            Self::NoThreadStorage => f.write_str("managed TLS requires std on Linux or Android"),
+            Self::RegistryExhausted => f.write_str("TLS registry capacity exhausted"),
             Self::ThreadStorageFailed { code } => {
                 write!(f, "TLS thread storage operation failed with error: {code}")
             }
+            Self::MissingModule => f.write_str("image has no registered TLS module"),
+            Self::PublishUnsupported => {
+                f.write_str("TLS provider does not support template publication")
+            }
+            Self::RuntimeMismatch => f.write_str("TLS module belongs to a different runtime"),
             Self::TemplateUnavailable => f.write_str("TLS template image is no longer available"),
             Self::InvalidModuleId { mod_id } => {
                 write!(f, "TLS module ID {mod_id} is not registered")
@@ -1010,8 +1215,8 @@ impl Display for TlsError {
 }
 
 /// Invalid or unsupported glibc dynamic-linker cache data.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ParseLdCacheError {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LdCacheError {
     /// Neither supported cache magic was found.
     InvalidMagic,
     /// The modern cache does not use format version 1.1.
@@ -1030,7 +1235,7 @@ pub enum ParseLdCacheError {
     InvalidPath,
 }
 
-impl Display for ParseLdCacheError {
+impl Display for LdCacheError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::InvalidMagic => "unrecognized ld.so.cache magic",
@@ -1057,6 +1262,7 @@ pub struct DomainMismatchError {
 /// Error types used throughout the `elf_loader` library.
 /// These errors represent various failure conditions that can occur during
 /// ELF file loading, parsing, and relocation operations.
+#[derive(Debug)]
 pub enum Error {
     /// An error occurred while importing a native host library.
     #[cfg(relink_host)]
@@ -1075,22 +1281,22 @@ pub enum Error {
     Relocation(RelocationError),
 
     /// An error occurred while parsing the dynamic section.
-    ParseDynamic(ParseDynamicError),
+    Dynamic(DynamicError),
 
     /// An error occurred while parsing the ELF header.
-    ParseEhdr(ParseEhdrError),
+    Ehdr(EhdrError),
 
     /// An error occurred while parsing a dynamic-linker cache.
-    ParseLdCache(ParseLdCacheError),
+    LdCache(LdCacheError),
 
     /// An error occurred while parsing section headers.
-    ParseShdr(ParseShdrError),
+    Shdr(ShdrError),
 
     /// An error occurred while parsing program headers.
-    ParsePhdr(ParsePhdrError),
+    Phdr(PhdrError),
 
     /// An error occurred while parsing ELF notes.
-    ParseNote(ParseNoteError),
+    Note(NoteError),
 
     /// An error occurred while resolving or publishing a module group.
     Linker(LinkerError),
@@ -1098,11 +1304,38 @@ pub enum Error {
     /// An error occurred while executing mapped code.
     Code(CodeError),
 
+    /// A required symbol was not found.
+    SymbolNotFound(Box<SymbolNotFound>),
+
+    /// The module cannot be initialized in its current state.
+    Lifecycle(LifecycleError),
+
+    /// A shared object could not be built.
+    DsoBuild(DsoBuildError),
+
     /// An error occurred in a user-defined callback or handler.
     Custom(CustomError),
 
     /// An error occurred during TLS (Thread Local Storage) processing.
     Tls(TlsError),
+}
+
+impl From<SymbolNotFound> for Error {
+    fn from(err: SymbolNotFound) -> Self {
+        Self::SymbolNotFound(Box::new(err))
+    }
+}
+
+impl From<LifecycleError> for Error {
+    fn from(err: LifecycleError) -> Self {
+        Self::Lifecycle(err)
+    }
+}
+
+impl From<DsoBuildError> for Error {
+    fn from(err: DsoBuildError) -> Self {
+        Self::DsoBuild(err)
+    }
 }
 
 impl From<IoError> for Error {
@@ -1135,53 +1368,51 @@ impl From<RelocationFailure> for Error {
     }
 }
 
-impl From<RelocTableError> for ParseDynamicError {
+impl From<RelocTableError> for DynamicError {
     fn from(reason: RelocTableError) -> Self {
-        Self::InvalidRelocTable {
-            reason: Box::new(reason),
-        }
+        Self::InvalidRelocTable(Box::new(reason))
     }
 }
 
 impl From<RelocTableError> for Error {
     fn from(err: RelocTableError) -> Self {
-        ParseDynamicError::from(err).into()
+        DynamicError::from(err).into()
     }
 }
 
-impl From<ParseDynamicError> for Error {
-    fn from(err: ParseDynamicError) -> Self {
-        Self::ParseDynamic(err)
+impl From<DynamicError> for Error {
+    fn from(err: DynamicError) -> Self {
+        Self::Dynamic(err)
     }
 }
 
-impl From<ParseLdCacheError> for Error {
-    fn from(err: ParseLdCacheError) -> Self {
-        Self::ParseLdCache(err)
+impl From<LdCacheError> for Error {
+    fn from(err: LdCacheError) -> Self {
+        Self::LdCache(err)
     }
 }
 
-impl From<ParseEhdrError> for Error {
-    fn from(err: ParseEhdrError) -> Self {
-        Self::ParseEhdr(err)
+impl From<EhdrError> for Error {
+    fn from(err: EhdrError) -> Self {
+        Self::Ehdr(err)
     }
 }
 
-impl From<ParseShdrError> for Error {
-    fn from(err: ParseShdrError) -> Self {
-        Self::ParseShdr(err)
+impl From<ShdrError> for Error {
+    fn from(err: ShdrError) -> Self {
+        Self::Shdr(err)
     }
 }
 
-impl From<ParsePhdrError> for Error {
-    fn from(err: ParsePhdrError) -> Self {
-        Self::ParsePhdr(err)
+impl From<PhdrError> for Error {
+    fn from(err: PhdrError) -> Self {
+        Self::Phdr(err)
     }
 }
 
-impl From<ParseNoteError> for Error {
-    fn from(err: ParseNoteError) -> Self {
-        Self::ParseNote(err)
+impl From<NoteError> for Error {
+    fn from(err: NoteError) -> Self {
+        Self::Note(err)
     }
 }
 
@@ -1209,80 +1440,131 @@ impl From<TlsError> for Error {
     }
 }
 
+impl Display for DomainMismatchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "runtime domain {} cannot be linked into runtime domain {}",
+            self.actual, self.expected
+        )
+    }
+}
+
 impl Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::DomainMismatch(err) => write!(
-                f,
-                "runtime domain {} cannot be linked into runtime domain {}",
-                err.actual, err.expected
-            ),
+            Self::DomainMismatch(err) => Display::fmt(err, f),
             #[cfg(relink_host)]
             Self::Host(err) => write!(f, "Host library error: {err}"),
             Self::Io(err) => write!(f, "I/O error: {err}"),
             Self::Mmap(err) => write!(f, "Memory mapping error: {err}"),
             Self::Relocation(err) => write!(f, "Relocation error: {err}"),
-            Self::ParseDynamic(err) => write!(f, "Dynamic section parsing error: {err}"),
-            Self::ParseEhdr(err) => write!(f, "ELF header parsing error: {err}"),
-            Self::ParseLdCache(err) => write!(f, "Dynamic-linker cache parsing error: {err}"),
-            Self::ParseShdr(err) => write!(f, "Section header parsing error: {err}"),
-            Self::ParsePhdr(err) => write!(f, "Program header parsing error: {err}"),
-            Self::ParseNote(err) => write!(f, "ELF note parsing error: {err}"),
+            Self::Dynamic(err) => write!(f, "Dynamic section parsing error: {err}"),
+            Self::Ehdr(err) => write!(f, "ELF header parsing error: {err}"),
+            Self::LdCache(err) => write!(f, "Dynamic-linker cache parsing error: {err}"),
+            Self::Shdr(err) => write!(f, "Section header parsing error: {err}"),
+            Self::Phdr(err) => write!(f, "Program header parsing error: {err}"),
+            Self::Note(err) => write!(f, "ELF note parsing error: {err}"),
             Self::Linker(err) => write!(f, "Linker error: {err}"),
             Self::Code(err) => write!(f, "Code execution error: {err}"),
+            Self::SymbolNotFound(err) => Display::fmt(err, f),
+            Self::Lifecycle(err) => write!(f, "Module lifecycle error: {err}"),
+            Self::DsoBuild(err) => write!(f, "DSO build error: {err}"),
             Self::Custom(err) => write!(f, "Custom error: {err}"),
             Self::Tls(err) => write!(f, "TLS error: {err}"),
         }
     }
 }
 
-impl core::error::Error for Error {
-    #[inline]
+impl core::error::Error for IoError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
-            #[cfg(relink_host)]
-            Self::Host(error) => Some(error.as_ref()),
-            Self::Custom(error) => core::error::Error::source(error),
+            Self::ReadOutOfBounds(err) => Some(err.as_ref()),
             _ => None,
         }
     }
 }
 
-macro_rules! debug_as_display {
-    ($($ty:ty),* $(,)?) => {
-        $(
-            impl fmt::Debug for $ty {
-                #[inline]
-                fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                    Display::fmt(self, f)
-                }
-            }
-        )*
-    };
+impl core::error::Error for ReadBoundsError {}
+impl core::error::Error for MmapError {}
+impl core::error::Error for RelocTableError {}
+impl core::error::Error for MalformedTableError {}
+impl core::error::Error for DynamicError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::InvalidRelocTable(err) => Some(err.as_ref()),
+            Self::MalformedTable(err) => Some(err.as_ref()),
+            _ => None,
+        }
+    }
 }
 
-debug_as_display!(
-    IoError,
-    MmapError,
-    RelocTableError,
-    ParseDynamicError,
-    ParseEhdrError,
-    ParseLdCacheError,
-    ParseShdrError,
-    ParsePhdrError,
-    ParseNoteError,
-    RelocReason,
-    RelocationFailure,
-    RelocationError,
-    LazyBindingError,
-    CodeError,
-    CustomError,
-    UnresolvedDependency,
-    LinkerError,
-    LinkContextError,
-    TlsError,
-    Error,
-);
+impl core::error::Error for NoteError {}
+impl core::error::Error for EhdrError {}
+impl core::error::Error for ShdrError {}
+impl core::error::Error for PhdrError {}
+impl core::error::Error for RelocReason {}
+impl core::error::Error for RelocationFailure {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        Some(&self.reason)
+    }
+}
+
+impl core::error::Error for RelocationError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Context(err) => Some(err.as_ref()),
+            Self::LazyBinding(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl core::error::Error for LazyBindingError {}
+impl core::error::Error for CodeError {}
+impl core::error::Error for SymbolNotFound {}
+impl core::error::Error for LifecycleError {}
+impl core::error::Error for DsoBuildError {}
+impl core::error::Error for UnresolvedDependency {}
+impl core::error::Error for LinkContextError {}
+impl core::error::Error for LinkerError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::UnresolvedDependency(err) => Some(err.as_ref()),
+            Self::Context(err) => Some(err.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+impl core::error::Error for TlsError {}
+impl core::error::Error for LdCacheError {}
+impl core::error::Error for DomainMismatchError {}
+impl core::error::Error for Error {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            #[cfg(relink_host)]
+            Self::Host(err) => Some(err.as_ref()),
+            Self::DomainMismatch(err) => Some(err.as_ref()),
+            Self::Io(err) => Some(err),
+            Self::Mmap(err) => Some(err),
+            Self::Relocation(err) => Some(err),
+            Self::Dynamic(err) => Some(err),
+            Self::Ehdr(err) => Some(err),
+            Self::LdCache(err) => Some(err),
+            Self::Shdr(err) => Some(err),
+            Self::Phdr(err) => Some(err),
+            Self::Note(err) => Some(err),
+            Self::Linker(err) => Some(err),
+            Self::Code(err) => Some(err),
+            Self::SymbolNotFound(err) => Some(err.as_ref()),
+            Self::Lifecycle(err) => Some(err),
+            Self::DsoBuild(err) => Some(err),
+            Self::Custom(err) => core::error::Error::source(err),
+            Self::Tls(err) => Some(err),
+        }
+    }
+}
 
 #[cold]
 #[inline(never)]
@@ -1292,13 +1574,11 @@ pub(crate) fn relocate_context_error(
     symbol: Option<&[u8]>,
     reason: RelocReason,
 ) -> Error {
-    Error::Relocation(RelocationError::Context(Box::new(RelocationFailure::new(
-        file, r_type, symbol, reason,
-    ))))
-}
-
-#[cold]
-#[inline(never)]
-pub(crate) fn custom_error(msg: impl Into<Cow<'static, str>>) -> Error {
-    Error::Custom(CustomError::message(msg))
+    RelocationFailure {
+        file: file.into(),
+        r_type,
+        symbol: symbol.map(Into::into),
+        reason,
+    }
+    .into()
 }

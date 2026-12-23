@@ -20,7 +20,7 @@ impl HostMemory {
                 let addr = base + header.p_vaddr();
                 let limit = addr
                     .checked_add(VmOffset::new(header.p_memsz()))
-                    .ok_or(MmapError::InvalidMappedRegionRange)?;
+                    .ok_or(MmapError::InvalidRange)?;
                 start = start.min(addr);
                 end = end.max(limit);
             }
@@ -59,7 +59,7 @@ impl ImageMemory for HostMemory {
         if !dst.is_empty() {
             let src = self
                 .host_ptr_range(addr, dst.len())
-                .ok_or(MmapError::InvalidMappedRegionRange)?;
+                .ok_or(MmapError::InvalidRange)?;
             unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr(), dst.len()) };
         }
         Ok(())
@@ -69,7 +69,7 @@ impl ImageMemory for HostMemory {
         if !src.is_empty() {
             let dst = self
                 .host_ptr_range(addr, src.len())
-                .ok_or(MmapError::InvalidMappedRegionRange)?;
+                .ok_or(MmapError::InvalidRange)?;
             unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_ptr(), src.len()) };
         }
         Ok(())

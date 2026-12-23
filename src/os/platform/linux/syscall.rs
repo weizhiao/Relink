@@ -132,7 +132,7 @@ struct Statx {
 pub(super) unsafe fn unmap(addr: VmAddr, len: usize) -> Result<()> {
     from_ret(
         unsafe { syscalls::raw_syscall!(Sysno::munmap, addr.as_mut_ptr::<c_void>(), len) },
-        |code| Error::from(MmapError::MunmapFailed { code }),
+        |code| Error::from(MmapError::Munmap { code }),
     )
     .map(|_| ())
 }
@@ -262,7 +262,7 @@ impl RawFile {
             syscalls::raw_syscall!(Sysno::openat, AT_FDCWD, c_path.as_ptr(), RDONLY, 0)
         };
         let fd = from_ret(result, |code| {
-            Error::from(IoError::OpenFailed {
+            Error::from(IoError::Open {
                 path: path.as_bytes().into(),
                 code,
             })
@@ -297,7 +297,7 @@ impl RawFile {
                 source_id = Some(ModuleSourceId::file(volume, stat.inode));
             }
             if stat.mask & STATX_SIZE != 0 {
-                let len = usize::try_from(stat.size).map_err(|_| IoError::ReadBufferTooLarge)?;
+                let len = usize::try_from(stat.size).map_err(|_| IoError::BufferTooLarge)?;
                 return Ok((len, source_id.unwrap_or_else(ModuleSourceId::fresh)));
             }
         }
@@ -305,7 +305,7 @@ impl RawFile {
         let len = unsafe {
             from_ret(
                 syscalls::raw_syscall!(Sysno::lseek, fd, 0, SEEK_END),
-                |code| Error::from(IoError::SeekFailed { code }),
+                |code| Error::from(IoError::Seek { code }),
             )
         }?;
         Ok((len, source_id.unwrap_or_else(ModuleSourceId::fresh)))
@@ -314,7 +314,7 @@ impl RawFile {
     pub(super) fn read_some(&self, bytes: &mut [u8], offset: usize) -> Result<usize> {
         from_ret(
             unsafe { pread64(self.fd, bytes.as_mut_ptr(), bytes.len(), offset) },
-            |code| Error::from(IoError::ReadFailed { code }),
+            |code| Error::from(IoError::Read { code }),
         )
     }
 }
@@ -322,8 +322,8 @@ impl RawFile {
 impl Drop for RawFile {
     fn drop(&mut self) {
         let res = unsafe {
-            from_ret(syscalls::raw_syscall!(Sysno::close, self.fd), |_code| {
-                Error::from(IoError::CloseFailed)
+            from_ret(syscalls::raw_syscall!(Sysno::close, self.fd), |code| {
+                Error::from(IoError::Close { code })
             })
         };
         debug_assert!(res.is_ok(), "failed to close ELF file");

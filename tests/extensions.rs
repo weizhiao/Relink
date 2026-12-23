@@ -362,7 +362,7 @@ fn late_host_symbol() -> Result<()> {
     // Resolving all slots does not make an external lazy image shareable.
     assert!(matches!(
         ExternalModule::try_from(plugin),
-        Err(Error::Linker(LinkerError::Context { reason }))
+        Err(Error::Linker(LinkerError::Context(reason)))
             if matches!(*reason, LinkContextError::LazyBindingImport { .. })
     ));
     context.release(lease)?;

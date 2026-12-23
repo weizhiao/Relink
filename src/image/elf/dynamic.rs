@@ -2,7 +2,7 @@ use crate::arch::NativeArch;
 #[cfg(feature = "version")]
 use crate::elf::version::ELFVersion;
 use crate::{
-    ByteRepr, ParseDynamicError, ParsePhdrError, Result,
+    ByteRepr, DynamicError, PhdrError, Result,
     elf::{
         ElfDyn, ElfDynamic, ElfDynamicTag, ElfLayout, ElfPhdr, ElfPhdrs, ElfStringTable, ElfSymbol,
         HashTable, LifecycleSpec, SymbolTable,
@@ -40,21 +40,16 @@ impl<L: ElfLayout> SymbolTable<L> {
         let symtab_off = dynamic
             .symtab
             .checked_offset_from(segments.base())
-            .ok_or(ParseDynamicError::AddressOverflow)?;
+            .ok_or(DynamicError::AddressOverflow)?;
         let symbols = segments
             .read_tail_view::<ElfSymbol<L>>(symtab_off)?
             .as_slice();
 
-        let strtab_size = dynamic
-            .strtab_size
-            .ok_or(ParseDynamicError::MissingRequiredTag {
-                tag: ElfDynamicTag::STRSZ,
-            })?;
         let strtab_off = dynamic
             .strtab
             .checked_offset_from(segments.base())
-            .ok_or(ParseDynamicError::AddressOverflow)?;
-        let strtab = segments.read_view::<u8>(strtab_off, strtab_size.get())?;
+            .ok_or(DynamicError::AddressOverflow)?;
+        let strtab = segments.read_view::<u8>(strtab_off, dynamic.strtab_size)?;
         let strtab = ElfStringTable::new(strtab.as_slice());
 
         #[cfg(feature = "version")]
@@ -273,7 +268,7 @@ where
         search_paths: Option<&mut SearchPathPool>,
     ) -> Result<RawDynamic<D, Arch, R, Tls>> {
         let phdrs = self.create_phdrs(phdrs)?;
-        let dynamic = self.dynamic.ok_or(ParsePhdrError::MissingDynamicSection)?;
+        let dynamic = self.dynamic.ok_or(PhdrError::MissingDynamicSection)?;
         let dynamic_addr = dynamic.addr;
         let mut dynamic = ElfDynamic::<Arch>::new(dynamic.entries, dynamic_addr, &self.segments)?;
 

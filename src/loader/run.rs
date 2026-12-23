@@ -1,7 +1,7 @@
 #[cfg(feature = "object")]
 use crate::object::SectionGroups;
 use crate::{
-    ParseEhdrError, ParsePhdrError, Result,
+    EhdrError, PhdrError, Result,
     arch::NativeArch,
     elf::{ElfFileType, ElfHeader, ElfPhdr, ElfShdr},
     image::{RawDynamic, RawElf, ScannedElf, ScannedLoadParts, SearchPathPool},
@@ -165,7 +165,7 @@ where
                 #[cfg(not(feature = "object"))]
                 {
                     let _ = object;
-                    Err(ParseEhdrError::RelocatableObjectsDisabled.into())
+                    Err(EhdrError::ObjectDisabled.into())
                 }
             }
             ElfFileType::EXEC | ElfFileType::DYN => {
@@ -186,7 +186,7 @@ where
                     self.search_paths.as_deref_mut(),
                 )
             }
-            other => Err(ParseEhdrError::UnexpectedFileType {
+            other => Err(EhdrError::UnexpectedFileType {
                 expected: &[ElfFileType::EXEC, ElfFileType::DYN],
                 found: other,
             }
@@ -249,7 +249,7 @@ where
             BeforeLoadEvent::new(object, &ehdr, LoadHeaders::Program(phdrs), &mut user_data);
         observer.on_before_load(event)?;
         if require_dynamic && !crate::elf::has_dynamic_phdr(phdrs) {
-            return Err(ParsePhdrError::MissingDynamicSection.into());
+            return Err(PhdrError::MissingDynamicSection.into());
         }
 
         let page_size = loader.mapper().page_size().bytes();

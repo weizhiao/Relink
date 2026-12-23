@@ -119,7 +119,7 @@ impl<A: RelocationArch> ObjectBackend<A> for RiscVObject {
             R_RISCV_32 => {
                 let sym = helper.symbol_addr(rel.r_symbol());
                 let value = u32::try_from(sym.wrapping_add_signed(addend).get())
-                    .map_err(|_| helper.reloc_error(rel, RelocReason::IntConversionOutOfRange))?;
+                    .map_err(|_| helper.reloc_error(rel, RelocReason::ValueOutOfRange))?;
                 unsafe { helper.memory().write_value(place, value)? };
             }
             R_RISCV_32_PCREL => {
@@ -127,7 +127,7 @@ impl<A: RelocationArch> ObjectBackend<A> for RiscVObject {
                 let value = i32::try_from(
                     sym.wrapping_add_signed(addend).get() as i128 - place.get() as i128,
                 )
-                .map_err(|_| helper.reloc_error(rel, RelocReason::IntConversionOutOfRange))?;
+                .map_err(|_| helper.reloc_error(rel, RelocReason::ValueOutOfRange))?;
                 unsafe { helper.memory().write_value(place, value)? };
             }
             R_RISCV_BRANCH => {
@@ -158,7 +158,7 @@ impl<A: RelocationArch> ObjectBackend<A> for RiscVObject {
 
                 let off = signed_offset(target, addend, place);
                 if !(-(1i64 << 31)..(1i64 << 31)).contains(&off) {
-                    return Err(helper.reloc_error(rel, RelocReason::IntConversionOutOfRange));
+                    return Err(helper.reloc_error(rel, RelocReason::ValueOutOfRange));
                 }
                 Self::write_auipc_pair(helper.memory(), place, off)?;
             }
@@ -483,7 +483,7 @@ fn branch_offset<A: RelocationArch>(
     let sym = helper.symbol_addr(rel.r_symbol());
     let off = signed_offset(sym, addend, place);
     if off & 1 != 0 || off < -range || off >= range {
-        return Err(helper.reloc_error(rel, RelocReason::IntConversionOutOfRange));
+        return Err(helper.reloc_error(rel, RelocReason::ValueOutOfRange));
     }
     Ok(off)
 }

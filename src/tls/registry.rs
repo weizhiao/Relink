@@ -73,7 +73,7 @@ impl TlsRegistryEntry {
     /// Repeated publication may panic.
     pub fn publish(&self, source: TlsTemplate) -> Result<()> {
         if source.len() != self.context.info().filesz {
-            return Err(TlsError::InvalidInfo.into());
+            return Err(TlsError::ModuleMismatch.into());
         }
         // SAFETY: Registry construction binds this context to this provider.
         unsafe { self.owner.0.publish(&self.context, source) }
@@ -147,16 +147,18 @@ impl TlsRegistry {
         owner: &TlsOwner,
     ) -> Result<TlsBinding> {
         info.validate()?;
-        let generation = self
-            .generation
-            .checked_add(1)
-            .ok_or(TlsError::ResolverUnsupported)?;
+        // Reserve one increment for every future unregister, including this one.
+        // Retired slots count conservatively toward this upper bound.
+        let occupied = self.slots.len() - self.free_slots.len();
+        if usize::MAX - self.generation < occupied + 2 {
+            return Err(TlsError::RegistryExhausted.into());
+        }
         let index = if let Some(index) = self.free_slots.pop() {
             index
         } else {
             let index = self.slots.len();
             if index == TlsModuleId::SLOT_MASK {
-                return Err(TlsError::ResolverUnsupported.into());
+                return Err(TlsError::RegistryExhausted.into());
             }
             self.slots.push(RegistrySlot {
                 id: TlsModuleId::new(index + 1),
@@ -170,7 +172,7 @@ impl TlsRegistry {
             context: TlsContext { info, binding },
             owner: owner.clone(),
         });
-        self.generation = generation;
+        self.generation += 1;
         Ok(binding)
     }
 
@@ -181,12 +183,6 @@ impl TlsRegistry {
         if slot.id != mod_id || slot.entry.is_none() {
             return None;
         }
-        // Finish fallible work before detaching an owner: unwinding must not
-        // destroy a provider while the caller still holds the registry lock.
-        let generation = self
-            .generation
-            .checked_add(1)
-            .expect("TLS generation exhausted");
         if let Some(next_id) = mod_id.next_incarnation() {
             // Grow the free list before detaching the owner, so allocation
             // failure cannot destroy a provider while the registry is locked.
@@ -194,7 +190,7 @@ impl TlsRegistry {
             slot.id = next_id;
         }
         let entry = slot.entry.take().expect("checked occupied slot");
-        self.generation = generation;
+        self.generation += 1;
         Some(entry.owner)
     }
 

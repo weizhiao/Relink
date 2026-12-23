@@ -1,6 +1,6 @@
 use super::{ObjectBackend, ObjectSections, SlotKind};
 use crate::{
-    AlignedBytes, ParseShdrError, Result,
+    AlignedBytes, Result, ShdrError,
     elf::{ElfLayout, ElfRelEntry, ElfSectionFlags, ElfSectionId, ElfShdr, ElfWord},
     input::{ElfReader, ElfReaderExt},
     memory::{ImageMemory, ImageMemoryExt, VmAddr, VmOffset},
@@ -112,7 +112,7 @@ impl RelocationSlots {
         let &slot = self
             .got
             .get(&index)
-            .ok_or_else(|| crate::custom_error("no GOT slot for symbol"))?;
+            .ok_or(crate::RelocationError::MissingGotSlot { index })?;
         type Word<A> = <<A as RelocationArch>::Layout as ElfLayout>::Word;
         let addr = self.got_base + VmOffset::new(slot * size_of::<Word<A>>());
         let value = symbols.object_symbol_addr(memory.base(), index);
@@ -124,7 +124,7 @@ impl RelocationSlots {
         let &slot = self
             .plt
             .get(&index)
-            .ok_or_else(|| crate::custom_error("no PLT entry for symbol"))?;
+            .ok_or(crate::RelocationError::MissingPltEntry { index })?;
         Ok(self.plt_base + VmOffset::new(slot * A::ObjectBackend::PLT_ENTRY_SIZE))
     }
 }
@@ -143,7 +143,7 @@ fn add_slot_section<L: ElfLayout>(
     let size = count
         .checked_mul(entry_size)
         .filter(|&size| size != 0 && L::Word::from_usize(size).to_usize() == size)
-        .ok_or_else(|| ParseShdrError::malformed("invalid relocation slot section size"))?;
+        .ok_or_else(|| ShdrError::malformed("invalid relocation slot section size"))?;
     let header = ElfShdr::nobits(ElfSectionFlags::ALLOC | flags, size, alignment, entry_size);
     Ok(Some(sections.push_section(name, header)))
 }

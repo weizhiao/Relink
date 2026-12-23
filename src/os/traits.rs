@@ -27,7 +27,7 @@ impl SpaceLayout {
     pub(crate) fn reservation_len(self, page_size: usize) -> Result<usize> {
         self.len
             .checked_add(self.align - page_size)
-            .ok_or(MmapError::InvalidMappedRegionRange.into())
+            .ok_or(MmapError::InvalidRange.into())
     }
 
     #[inline]

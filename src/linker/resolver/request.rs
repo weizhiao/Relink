@@ -106,9 +106,15 @@ impl<'a, Root> ResolveRequest<'a, Root> {
     }
 
     /// Creates the standard not-found error for this request.
-    pub fn unresolved(&self) -> Error {
+    ///
+    /// `root_key` extracts the name only for a missing root, so successful
+    /// resolutions need no extra copy of the input.
+    pub fn unresolved(&self, root_key: impl FnOnce(&Root) -> &[u8]) -> Error {
         match self.input() {
-            ResolveInput::Root { .. } => LinkerError::RootNotFound.into(),
+            ResolveInput::Root { root } => LinkerError::RootNotFound {
+                key: root_key(root).into(),
+            }
+            .into(),
             ResolveInput::Dependency { needed } => LinkerError::UnresolvedDependency(Box::new(
                 UnresolvedDependency::new(self.search.name(), needed),
             ))

@@ -27,7 +27,7 @@ pub(super) fn section_ptr<L: ElfLayout, T: ByteRepr, M: ImageMemory + ?Sized>(
         .host_ptr_range(VmAddr::new(shdr.sh_addr()), len * size_of::<T>())
         .ok_or(MmapError::HostPointerUnavailable)?;
     if !ptr.cast::<T>().as_ptr().is_aligned() {
-        return Err(IoError::ReadBufferNotAligned {
+        return Err(IoError::UnalignedBuffer {
             align: align_of::<T>(),
         }
         .into());

@@ -1,6 +1,6 @@
 use super::{KeyResolver, LdCache, LoaderVisitor, ResolveInput, ResolveRequest, ResolvedKey};
 use crate::{
-    Error, IoError, ParseEhdrError, Result,
+    EhdrError, Error, IoError, Result,
     image::{
         ModuleSearch, PathTokens, SearchPathPool, SharedDir, library_path_components, normalize_dir,
     },
@@ -211,7 +211,7 @@ impl SearchPathResolver {
     /// Uses a custom opener for every candidate, preserving search order and ELF validation.
     /// Disables filesystem fallback and directory-existence caching.
     ///
-    /// Return [`crate::error::IoError::OpenFailed`] to skip an unavailable candidate.
+    /// Return [`crate::error::IoError::Open`] to skip an unavailable candidate.
     /// Other errors stop the search. Direct-path errors are always returned.
     pub fn with_opener<F>(mut self, opener: F) -> Self
     where
@@ -335,11 +335,11 @@ impl SearchPathResolver {
     fn is_incompatible(err: &Error) -> bool {
         matches!(
             err,
-            Error::ParseEhdr(
-                ParseEhdrError::FileClassMismatch { .. }
-                    | ParseEhdrError::FileEndianMismatch { .. }
-                    | ParseEhdrError::FileArchMismatch { .. }
-                    | ParseEhdrError::InvalidFlags { .. }
+            Error::Ehdr(
+                EhdrError::ClassMismatch { .. }
+                    | EhdrError::EndianMismatch { .. }
+                    | EhdrError::ArchMismatch { .. }
+                    | EhdrError::InvalidFlags { .. }
             )
         )
     }
@@ -367,7 +367,7 @@ impl SearchPathResolver {
                 }
                 file
             }
-            Err(err @ Error::Io(IoError::OpenFailed { .. })) => {
+            Err(err @ Error::Io(IoError::Open { .. })) => {
                 if !skip_incompatible {
                     return Err(err);
                 }
@@ -451,10 +451,11 @@ impl SearchPathResolver {
         req: ResolveRequest<'_, PathBuf>,
         validate: &impl Fn(&dyn ElfReader) -> Result<T>,
     ) -> Result<(Box<dyn ElfReader>, T)> {
+        let unresolved = || req.unresolved(PathBuf::as_bytes);
         let requested = match req.input() {
             ResolveInput::Root { root } => root.as_path(),
             ResolveInput::Dependency { needed } => {
-                Path::from_elf_bytes(needed).ok_or_else(|| req.unresolved())?
+                Path::from_elf_bytes(needed).ok_or_else(unresolved)?
             }
         };
         let mut request = CandidateRequest {
@@ -465,7 +466,7 @@ impl SearchPathResolver {
 
         let expanded;
         if requested.as_bytes().contains(&b'$') {
-            expanded = request.expand(requested).ok_or_else(|| req.unresolved())?;
+            expanded = request.expand(requested).ok_or_else(unresolved)?;
             request.requested = expanded.as_path();
         }
         let requested = request.requested();
@@ -473,7 +474,7 @@ impl SearchPathResolver {
         if requested.has_dir_separator() {
             return self
                 .try_candidate(requested, None, false, &mut incompatible, validate)?
-                .ok_or_else(|| req.unresolved());
+                .ok_or_else(unresolved);
         }
 
         let mut provided = Vec::new();
@@ -561,7 +562,7 @@ impl SearchPathResolver {
             }
         }
 
-        Err(incompatible.unwrap_or_else(|| req.unresolved()))
+        Err(incompatible.unwrap_or_else(unresolved))
     }
 }
 

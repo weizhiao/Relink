@@ -5,7 +5,7 @@
 //! to the traditional SYSV hash table.
 
 use crate::{
-    ParseDynamicError, Result,
+    DynamicError, Result,
     elf::{ElfLayout, ElfSymbol, ElfWord, SymbolEntry, SymbolLookup, SymbolTableView},
     memory::{ImageMemory, MappedView, RegionAccess, VmAddr, VmOffset},
     segment::ElfSegments,
@@ -90,20 +90,20 @@ impl<L: ElfLayout> ElfGnuHash<L> {
         const HEADER_SIZE: usize = size_of::<ElfGnuHeader>();
         let start = addr
             .checked_offset_from(segments.base())
-            .ok_or(ParseDynamicError::AddressOverflow)?;
+            .ok_or(DynamicError::AddressOverflow)?;
         let mut bytes = [0u8; HEADER_SIZE];
         unsafe { segments.read_bytes(addr, &mut bytes)? };
         let header = ElfGnuHeader::from_bytes(bytes);
 
         if header.nbloom == 0 {
-            return Err(ParseDynamicError::EmptyHashTable {
+            return Err(DynamicError::EmptyHashTable {
                 table: "DT_GNU_HASH bloom filter",
             }
             .into());
         }
 
         if header.nbucket == 0 {
-            return Err(ParseDynamicError::EmptyHashTable {
+            return Err(DynamicError::EmptyHashTable {
                 table: "DT_GNU_HASH bucket table",
             }
             .into());
@@ -111,27 +111,27 @@ impl<L: ElfLayout> ElfGnuHash<L> {
 
         let bloom_size = (header.nbloom as usize)
             .checked_mul(size_of::<L::Word>())
-            .ok_or(ParseDynamicError::AddressOverflow)?;
+            .ok_or(DynamicError::AddressOverflow)?;
         let bucket_size = (header.nbucket as usize)
             .checked_mul(size_of::<u32>())
-            .ok_or(ParseDynamicError::AddressOverflow)?;
+            .ok_or(DynamicError::AddressOverflow)?;
 
         let blooms_off = start
             .checked_add(HEADER_SIZE)
-            .ok_or(ParseDynamicError::AddressOverflow)?;
+            .ok_or(DynamicError::AddressOverflow)?;
         let buckets_off = blooms_off
             .checked_add(bloom_size)
-            .ok_or(ParseDynamicError::AddressOverflow)?;
+            .ok_or(DynamicError::AddressOverflow)?;
         let chains_off = buckets_off
             .checked_add(bucket_size)
-            .ok_or(ParseDynamicError::AddressOverflow)?;
+            .ok_or(DynamicError::AddressOverflow)?;
 
         let blooms = segments.read_view(blooms_off, bloom_size)?;
         let buckets = segments.read_view(buckets_off, bucket_size)?;
         let chain_count = Self::count_chain_entries(segments, chains_off, &header, &buckets)?;
         let chain_size = chain_count
             .checked_mul(size_of::<u32>())
-            .ok_or(ParseDynamicError::AddressOverflow)?;
+            .ok_or(DynamicError::AddressOverflow)?;
         let chains = segments.read_view(chains_off, chain_size)?;
 
         Ok(Self {
@@ -164,7 +164,7 @@ impl<L: ElfLayout> ElfGnuHash<L> {
 
         let symbias = header.symbias as usize;
         if nsym < symbias {
-            return Err(ParseDynamicError::GnuHashBucketBeforeSymbolBias {
+            return Err(DynamicError::InvalidGnuHashBucket {
                 bucket_symbol: nsym,
                 symbol_bias: symbias,
             }
@@ -175,21 +175,17 @@ impl<L: ElfLayout> ElfGnuHash<L> {
         loop {
             let offset = idx
                 .checked_mul(size_of::<u32>())
-                .ok_or(ParseDynamicError::AddressOverflow)?;
+                .ok_or(DynamicError::AddressOverflow)?;
             let offset = chains_off
                 .checked_add(offset)
-                .ok_or(ParseDynamicError::AddressOverflow)?;
+                .ok_or(DynamicError::AddressOverflow)?;
             let mut bytes = [0u8; size_of::<u32>()];
             unsafe { segments.read_bytes(segments.base() + offset, &mut bytes)? };
             let value = u32::from_ne_bytes(bytes);
             if value & 1 != 0 {
-                return Ok(idx
-                    .checked_add(1)
-                    .ok_or(ParseDynamicError::AddressOverflow)?);
+                return Ok(idx.checked_add(1).ok_or(DynamicError::AddressOverflow)?);
             }
-            idx = idx
-                .checked_add(1)
-                .ok_or(ParseDynamicError::AddressOverflow)?;
+            idx = idx.checked_add(1).ok_or(DynamicError::AddressOverflow)?;
         }
     }
 }

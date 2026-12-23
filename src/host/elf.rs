@@ -1,7 +1,7 @@
 //! Read native ELF metadata through program headers.
 use super::{error::metadata, memory::HostMemory};
 use crate::{
-    ByteRepr, IoError, ParsePhdrError, Result,
+    ByteRepr, IoError, PhdrError, Result,
     elf::{
         ElfDyn, ElfDynamicTag, ElfGnuHeader, ElfPhdr, ElfProgramType, ElfSymbol, ElfSymbolType,
         abi, parse_dynamic_entries,
@@ -23,15 +23,11 @@ pub(super) struct HostDynamic {
 impl HostMemory {
     pub(super) fn dynamic(&self, path: &Path, phdrs: &[ElfPhdr]) -> Result<HostDynamic> {
         let entries = self.read_dynamic_entries(phdrs)?;
-        let dynamic =
-            parse_dynamic_entries(entries.iter().map(|entry| (entry.tag(), entry.value())));
-        let string_size = dynamic
-            .strtab_size
-            .ok_or_else(|| metadata("missing DT_STRSZ"))?
-            .get();
-        let strings = self.read_array::<u8>(dynamic.strtab_off, string_size)?;
+        let dynamic = parse_dynamic_entries::<crate::arch::NativeArch>(&entries)?;
+        let (strtab, string_size) = dynamic.strtab()?;
+        let strings = self.read_array::<u8>(strtab, string_size)?;
         let symbol_count = self.symbol_count(dynamic.elf_hash_off, dynamic.gnu_hash_off)?;
-        let symbols = self.read_array::<ElfSymbol>(dynamic.symtab_off, symbol_count)?;
+        let symbols = self.read_array::<ElfSymbol>(dynamic.symtab()?, symbol_count)?;
         let version_ids = dynamic
             .version_ids_off
             .map(|address| self.read_array::<u16>(address.get(), symbol_count))
@@ -65,14 +61,14 @@ impl HostMemory {
         let header = phdrs
             .iter()
             .find(|header| header.program_type() == ElfProgramType::DYNAMIC)
-            .ok_or(ParsePhdrError::MissingDynamicSection)?;
-        let count = header.p_filesz() / size_of::<ElfDyn>();
+            .ok_or(PhdrError::MissingDynamicSection)?;
+        let count = ElfDyn::<crate::elf::NativeElfLayout>::entry_count(header.p_filesz())?;
         let mut entries = self.read_array::<ElfDyn>(header.p_vaddr().get(), count)?;
         if let Some(end) = entries
             .iter()
             .position(|entry| entry.tag() == ElfDynamicTag::NULL)
         {
-            entries.truncate(end);
+            entries.truncate(end + 1);
         }
         // Some native loaders rewrite these pointer tags to absolute addresses in place.
         for entry in &mut entries {
@@ -101,7 +97,7 @@ impl HostMemory {
         } else if let Some(address) = gnu_hash {
             self.gnu_symbol_count(address)
         } else {
-            Err(metadata("missing dynamic symbol hash table"))
+            Err(crate::DynamicError::MissingHashTable.into())
         }
     }
 
@@ -168,7 +164,7 @@ impl HostMemory {
         }
         let len = count
             .checked_mul(size_of::<T>())
-            .ok_or(IoError::ReadBufferTooLarge)?;
+            .ok_or(IoError::BufferTooLarge)?;
         let ptr = self
             .host_ptr_range(self.base() + VmOffset::new(address), len)
             .ok_or_else(|| metadata("ELF table outside image span"))?

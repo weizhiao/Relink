@@ -21,10 +21,10 @@ pub(crate) fn has_dynamic_phdr<L: ElfLayout>(phdrs: &[ElfPhdr<L>]) -> bool {
 
 pub(crate) fn parse_interp(bytes: &[u8]) -> crate::Result<&[u8]> {
     let path = core::ffi::CStr::from_bytes_until_nul(bytes)
-        .map_err(|_| crate::ParsePhdrError::malformed("PT_INTERP is missing a NUL terminator"))?
+        .map_err(|_| crate::PhdrError::malformed("PT_INTERP is missing a NUL terminator"))?
         .to_bytes();
     if path.is_empty() {
-        return Err(crate::ParsePhdrError::malformed("PT_INTERP is empty").into());
+        return Err(crate::PhdrError::malformed("PT_INTERP is empty").into());
     }
     Ok(path)
 }

@@ -513,7 +513,7 @@ cfg_if::cfg_if! {
         }
 
         pub(super) fn ensure_thread_storage() -> Result<()> {
-            Err(TlsError::ResolverUnsupported.into())
+            Err(TlsError::NoThreadStorage.into())
         }
 
         pub(super) fn lookup_dtv(

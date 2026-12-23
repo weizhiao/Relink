@@ -1,5 +1,5 @@
-use super::{layout::checked_add, writer::ByteWriter};
-use crate::{Result, custom_error, elf::hash::sysv_hash};
+use super::writer::ByteWriter;
+use crate::{DsoBuildError, Result, elf::hash::sysv_hash};
 use alloc::vec;
 
 #[inline]
@@ -17,20 +17,16 @@ pub(super) fn dynsym_bucket_count(symbol_count: usize) -> usize {
 
 #[inline]
 pub(super) fn sysv_hash_table_size(symbol_count: usize, bucket_count: usize) -> Result<usize> {
-    checked_add(
-        2usize,
-        checked_add(
-            bucket_count,
-            symbol_count,
-            "generated DSO hash table overflow",
-        )?,
-        "generated DSO hash table overflow",
-    )
-    .and_then(|words| {
-        words
-            .checked_mul(4)
-            .ok_or_else(|| custom_error("generated DSO hash table overflow"))
-    })
+    bucket_count
+        .checked_add(symbol_count)
+        .and_then(|words| words.checked_add(2))
+        .and_then(|words| words.checked_mul(4))
+        .ok_or_else(|| {
+            DsoBuildError::Overflow {
+                field: "hash table",
+            }
+            .into()
+        })
 }
 
 pub(super) fn write_sysv_hash_table<'a>(

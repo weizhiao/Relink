@@ -28,7 +28,7 @@ impl AllocMmap {
 
     fn allocation_layout(&self, len: usize) -> Result<Layout> {
         Layout::from_size_align(len, self.page_size().bytes())
-            .map_err(|_| MmapError::InvalidMappedRegionRange.into())
+            .map_err(|_| MmapError::InvalidRange.into())
     }
 }
 
@@ -46,7 +46,7 @@ impl Mmap for AllocMmap {
         }
         if let Some(addr) = layout.addr.filter(|addr| *addr != VmAddr::null()) {
             if !layout.is_aligned(addr) {
-                return Err(MmapError::InvalidMappedRegionRange.into());
+                return Err(MmapError::InvalidRange.into());
             }
             if matches!(init, SpaceInit::Zeroed) {
                 unsafe { core::ptr::write_bytes(addr.as_mut_ptr::<u8>(), 0, layout.len) };

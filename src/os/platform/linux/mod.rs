@@ -70,7 +70,7 @@ impl Mmap for DefaultMmap {
     ) -> Result<()> {
         unsafe { backend::map(addr, len, prot, flags, fd, offset) }
             .map(|_| ())
-            .map_err(|code| MmapError::MmapFailed { code }.into())
+            .map_err(|code| MmapError::Mmap { code }.into())
     }
 
     unsafe fn map_zero_at(
@@ -82,7 +82,7 @@ impl Mmap for DefaultMmap {
     ) -> Result<()> {
         unsafe { backend::map(addr, len, prot, flags | MapFlags::MAP_ANONYMOUS, -1, 0) }
             .map(|_| ())
-            .map_err(|code| MmapError::MmapAnonymousFailed { code }.into())
+            .map_err(|code| MmapError::MmapAnonymous { code }.into())
     }
 
     unsafe fn madvise(&self, addr: VmAddr, len: usize, behavior: MadviseAdvice) -> Result<()> {
@@ -134,8 +134,8 @@ unsafe fn create_space(
             )
         }
         .map_err(|code| match init {
-            SpaceInit::File { .. } => MmapError::MmapFailed { code },
-            SpaceInit::Reserve | SpaceInit::Zeroed => MmapError::MmapAnonymousFailed { code },
+            SpaceInit::File { .. } => MmapError::Mmap { code },
+            SpaceInit::Reserve | SpaceInit::Zeroed => MmapError::MmapAnonymous { code },
         })?;
         // SAFETY: the successful mapping transfers ownership of this range.
         return Ok(unsafe { owned_region(start, layout.len) });
@@ -152,7 +152,7 @@ unsafe fn create_space(
             0,
         )
     }
-    .map_err(|code| MmapError::MmapAnonymousFailed { code })?;
+    .map_err(|code| MmapError::MmapAnonymous { code })?;
     let mut owned_len = reserved_len;
     let result = (|| -> Result<VmAddr> {
         let prefix = layout.padding_at(owned_start);
@@ -172,7 +172,7 @@ unsafe fn create_space(
                         offset,
                     )
                 }
-                .map_err(|code| MmapError::MmapFailed { code })?;
+                .map_err(|code| MmapError::Mmap { code })?;
             }
             SpaceInit::Zeroed if prot.bits() != ProtFlags::PROT_NONE.bits() => {
                 // The anonymous reservation already supplies zero pages.

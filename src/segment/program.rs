@@ -1,5 +1,5 @@
 use crate::{
-    Error, MmapError, ParsePhdrError, Result,
+    Error, MmapError, PhdrError, Result,
     elf::{ElfLayout, ElfPhdr, ElfProgramFlags, ElfProgramType},
     input::{ElfReader, FileBacking, check_read_range},
     memory::{RegionAccess, VmAddr, VmOffset, rounddown, roundup},
@@ -143,7 +143,7 @@ fn map_file_segments<M: Mmap + ?Sized>(
     let offset = backing
         .offset
         .checked_add(initial_file_offset)
-        .ok_or(crate::IoError::ReadBufferTooLarge)?;
+        .ok_or(crate::IoError::BufferTooLarge)?;
     let initial_prot = segment_prot(first.flags());
     // SAFETY: LOAD ranges were validated against the reader before this call.
     // No bytes are accessed until their file offset and permissions are fixed;
@@ -206,19 +206,19 @@ pub(crate) fn parse_segments(
         if phdr.program_type() == ElfProgramType::LOAD {
             let vaddr_start = phdr.p_vaddr();
             if vaddr_start.get() % page_size != phdr.p_offset() % page_size {
-                return Err(ParsePhdrError::PageAlignmentMismatch { page_size }.into());
+                return Err(PhdrError::PageAlignmentMismatch { page_size }.into());
             }
 
             has_load_segment = true;
             alignment = alignment.max(phdr.p_align());
             if phdr.p_filesz() > phdr.p_memsz() {
-                return Err(ParsePhdrError::malformed("PT_LOAD p_filesz exceeds p_memsz").into());
+                return Err(PhdrError::malformed("PT_LOAD p_filesz exceeds p_memsz").into());
             }
 
             let vaddr_end = vaddr_start
                 .checked_add(phdr.p_memsz())
                 .map(VmOffset::get)
-                .ok_or(ParsePhdrError::malformed(
+                .ok_or(PhdrError::malformed(
                     "PT_LOAD virtual address range overflows",
                 ))?;
             let vaddr_start = vaddr_start.get();
@@ -232,10 +232,10 @@ pub(crate) fn parse_segments(
     }
 
     if !has_load_segment {
-        return Err(ParsePhdrError::malformed("program headers do not contain PT_LOAD").into());
+        return Err(PhdrError::malformed("program headers do not contain PT_LOAD").into());
     }
     if !alignment.is_power_of_two() {
-        return Err(ParsePhdrError::malformed("PT_LOAD alignment is not a power of two").into());
+        return Err(PhdrError::malformed("PT_LOAD alignment is not a power of two").into());
     }
 
     // Align addresses to page boundaries
@@ -244,7 +244,7 @@ pub(crate) fn parse_segments(
     let total_size = max_vaddr
         .checked_sub(min_vaddr)
         .filter(|size| *size != 0)
-        .ok_or(ParsePhdrError::malformed(
+        .ok_or(PhdrError::malformed(
             "PT_LOAD virtual address range is empty or inverted",
         ))?;
 

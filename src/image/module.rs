@@ -1,8 +1,7 @@
 use super::Module;
 use crate::{
-    Result,
+    LifecycleError, Result,
     arch::NativeArch,
-    custom_error,
     elf::SymbolLookup,
     input::ModuleSourceId,
     memory::VmAddr,
@@ -198,8 +197,8 @@ impl ModuleState {
         loop {
             match phase {
                 INITIALIZING | INITIALIZED => return Ok(()),
-                FAILED => return Err(custom_error("cannot initialize a failed module")),
-                FINALIZED => return Err(custom_error("cannot initialize a finalized module")),
+                FAILED => return Err(LifecycleError::InitializationFailed.into()),
+                FINALIZED => return Err(LifecycleError::Finalized.into()),
                 _ => {}
             }
             match self.phase.compare_exchange_weak(

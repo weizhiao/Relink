@@ -2,7 +2,7 @@
 use crate::{
     ByteRepr, Result,
     elf::{ElfDynamicTag, ElfLayout, ElfRelEntry, ElfRelType, ElfRelr, ElfSectionType, ElfWord},
-    error::{ParseDynamicError, RelocTableError},
+    error::{DynamicError, RelocTableError},
     memory::{ImageMemory, ImageMemoryExt, MappedView, VmOffset},
     relocation::RelocationArch,
 };
@@ -52,7 +52,7 @@ impl<Arch: RelocationArch> DynamicRelocation<Arch> {
             .first()
             .is_some_and(|r| r.r_type() != Arch::RELATIVE)
         {
-            return Err(ParseDynamicError::malformed_table(
+            return Err(DynamicError::malformed_table(
                 tag,
                 "relative prefix starts with a non-relative relocation",
             )

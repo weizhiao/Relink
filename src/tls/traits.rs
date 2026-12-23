@@ -38,7 +38,7 @@ pub unsafe trait TlsProvider: Send + Sync + 'static {
     /// The entry may have since been removed; retained provider resources must
     /// remain usable, or the operation must report unavailable storage.
     unsafe fn publish(&self, _context: &TlsContext, _source: TlsTemplate) -> Result<()> {
-        Err(TlsError::ModuleMismatch.into())
+        Err(TlsError::PublishUnsupported.into())
     }
 
     /// Returns the current thread's block base, allocating storage if needed.
@@ -103,9 +103,9 @@ pub trait TlsResolver<Arch: RelocationArch>: Clone + Send + Sync + 'static {
     #[inline]
     fn bind_tlsdesc(&self, request: TlsDescRequest) -> Result<TlsDescSetup> {
         if !Arch::SUPPORTS_NATIVE_RUNTIME {
-            return Err(TlsError::ResolverUnsupported.into());
+            return Err(TlsError::NoTlsDesc.into());
         }
-        let resolvers = Arch::TLSDESC_RESOLVERS.ok_or(TlsError::ResolverUnsupported)?;
+        let resolvers = Arch::TLSDESC_RESOLVERS.ok_or(TlsError::NoTlsDesc)?;
         match request {
             TlsDescRequest::Defined { module, offset } => {
                 if let (Some(tp_offset), Some(resolver)) =
@@ -140,14 +140,14 @@ pub trait TlsResolver<Arch: RelocationArch>: Clone + Send + Sync + 'static {
 
 impl<Arch: RelocationArch> TlsResolver<Arch> for () {
     fn register(&self, _info: TlsInfo, _request: TlsRequest) -> Result<TlsRegistration> {
-        Err(TlsError::ResolverUnsupported.into())
+        Err(TlsError::Disabled.into())
     }
 
     fn publish(&self, _source: TlsTemplate, _mod_id: TlsModuleId) -> Result<()> {
-        Err(TlsError::ResolverUnsupported.into())
+        Err(TlsError::Disabled.into())
     }
 
     fn bind_tls_get_addr(&self) -> Result<VmAddr> {
-        Err(TlsError::ResolverUnsupported.into())
+        Err(TlsError::Disabled.into())
     }
 }

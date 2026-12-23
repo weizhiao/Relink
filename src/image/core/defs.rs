@@ -342,14 +342,11 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
 
     #[inline(never)]
     fn resolve_tls_symbol(&self, offset: usize) -> Result<VmAddr> {
-        self.tls
-            .module()
-            .ok_or(TlsError::TemplateUnavailable)?
-            .resolve(
-                self.domain.executor(),
-                CodeContext::new(self.name(), &self.segments),
-                offset,
-            )
+        self.tls.module().ok_or(TlsError::MissingModule)?.resolve(
+            self.domain.executor(),
+            CodeContext::new(self.name(), &self.segments),
+            offset,
+        )
     }
 
     #[cold]

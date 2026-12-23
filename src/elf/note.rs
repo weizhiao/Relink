@@ -1,6 +1,6 @@
 //! ELF note header and note payload views.
 
-use crate::{ParseNoteError, Result};
+use crate::{NoteError, Result};
 use core::mem::size_of;
 
 const NOTE_ALIGN: usize = 4;
@@ -148,7 +148,7 @@ impl<'a> ElfNotes<'a> {
         let align = match align {
             0..=NOTE_ALIGN => NOTE_ALIGN,
             NOTE_ALIGN_64 => NOTE_ALIGN_64,
-            _ => return Err(ParseNoteError::InvalidAlign { align }.into()),
+            _ => return Err(NoteError::InvalidAlign { align }.into()),
         };
         Ok(Self {
             bytes,
@@ -158,7 +158,7 @@ impl<'a> ElfNotes<'a> {
     }
 
     #[inline]
-    fn fail(&mut self, err: ParseNoteError) -> Result<ElfNote<'a>> {
+    fn fail(&mut self, err: NoteError) -> Result<ElfNote<'a>> {
         self.offset = self.bytes.len();
         Err(err.into())
     }
@@ -174,10 +174,10 @@ impl<'a> Iterator for ElfNotes<'a> {
         }
 
         let Some(header_end) = offset.checked_add(size_of::<ElfNhdr>()) else {
-            return Some(self.fail(ParseNoteError::Overflow { offset }));
+            return Some(self.fail(NoteError::Overflow { offset }));
         };
         if header_end > self.bytes.len() {
-            return Some(self.fail(ParseNoteError::Header {
+            return Some(self.fail(NoteError::Header {
                 offset,
                 remaining: self.bytes.len().saturating_sub(offset),
             }));
@@ -194,10 +194,10 @@ impl<'a> Iterator for ElfNotes<'a> {
         let name_start = header_end;
         let name_size = header.n_namesz() as usize;
         let Some(name_end) = name_start.checked_add(name_size) else {
-            return Some(self.fail(ParseNoteError::Overflow { offset }));
+            return Some(self.fail(NoteError::Overflow { offset }));
         };
         if name_end > self.bytes.len() {
-            return Some(self.fail(ParseNoteError::Name {
+            return Some(self.fail(NoteError::Name {
                 offset,
                 size: name_size,
                 remaining: self.bytes.len().saturating_sub(name_start),
@@ -206,14 +206,14 @@ impl<'a> Iterator for ElfNotes<'a> {
         let name = &self.bytes[name_start..name_end];
 
         let Some(desc_start) = align_note(name_end, self.align) else {
-            return Some(self.fail(ParseNoteError::Overflow { offset }));
+            return Some(self.fail(NoteError::Overflow { offset }));
         };
         let desc_size = header.n_descsz() as usize;
         let Some(desc_end) = desc_start.checked_add(desc_size) else {
-            return Some(self.fail(ParseNoteError::Overflow { offset }));
+            return Some(self.fail(NoteError::Overflow { offset }));
         };
         if desc_end > self.bytes.len() {
-            return Some(self.fail(ParseNoteError::Desc {
+            return Some(self.fail(NoteError::Desc {
                 offset,
                 size: desc_size,
                 remaining: self.bytes.len().saturating_sub(desc_start),
@@ -222,7 +222,7 @@ impl<'a> Iterator for ElfNotes<'a> {
         let desc = &self.bytes[desc_start..desc_end];
 
         let Some(next) = align_note(desc_end, self.align) else {
-            return Some(self.fail(ParseNoteError::Overflow { offset }));
+            return Some(self.fail(NoteError::Overflow { offset }));
         };
         self.offset = next.min(self.bytes.len());
 

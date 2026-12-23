@@ -1,7 +1,6 @@
 use crate::{
     Error, LinkContextError, LinkerError, Result,
     arch::NativeArch,
-    custom_error,
     image::{LoadedCore, Module, ModuleHandle, ResolveHook, SyntheticModule},
     memory::RegionAccess,
     relocation::RelocationArch,
@@ -58,9 +57,10 @@ impl<Arch: RelocationArch> ExternalModule<Arch> {
 
     pub(super) fn ensure_initialized(module: &ModuleHandle<Arch>) -> Result<()> {
         if !module.state().is_initialized() {
-            return Err(custom_error(
-                "external modules must be initialized before registration",
-            ));
+            return Err(LinkerError::context(LinkContextError::NotInitialized {
+                id: module.state().instance_id(),
+            })
+            .into());
         }
         Ok(())
     }

@@ -3,7 +3,7 @@ use super::{
     layout::{SectionGroups, SectionSegments},
 };
 use crate::{
-    ParseShdrError, RelocationError, Result,
+    Result, ShdrError,
     elf::{
         ElfFileType, ElfHeader, ElfLayout, ElfRelEntry, ElfRelType, ElfSectionId, ElfSectionType,
         ElfShdr,
@@ -71,8 +71,7 @@ where
         object: impl ElfReader,
         ehdr: ElfHeader<Arch::Layout>,
     ) -> Result<RawObject<D, Arch, M::Region, Tls>> {
-        let shdrs =
-            read_object_shdrs(&ehdr, &object)?.ok_or(ParseShdrError::MissingSectionHeaders)?;
+        let shdrs = read_object_shdrs(&ehdr, &object)?.ok_or(ShdrError::MissingSectionHeaders)?;
         let symtab_id = validate_object_shdrs::<Arch>(&ehdr, &shdrs, &object)?;
         let shstrtab = read_section_name_table(&ehdr, &shdrs, &object)?;
         let mut sections = ObjectSections::new(shdrs, shstrtab);
@@ -146,18 +145,16 @@ where
 {
     let first = &shdrs[0];
     if first.section_type() != ElfSectionType::NULL || first.sh_size() != 0 {
-        return Err(
-            ParseShdrError::malformed("section 0 must be an empty SHT_NULL section").into(),
-        );
+        return Err(ShdrError::malformed("section 0 must be an empty SHT_NULL section").into());
     }
 
     let mut symtab = None;
     let shstrtab = shdrs
         .get(ehdr.e_shstrndx())
-        .ok_or_else(|| ParseShdrError::malformed("e_shstrndx is out of range"))?;
+        .ok_or_else(|| ShdrError::malformed("e_shstrndx is out of range"))?;
     let shstrtab_size = shstrtab.sh_size();
     if shstrtab_size == 0 {
-        return Err(ParseShdrError::malformed("section name string table is empty").into());
+        return Err(ShdrError::malformed("section name string table is empty").into());
     }
     for (index, shdr) in shdrs.iter().enumerate() {
         match shdr.section_type() {
@@ -171,7 +168,7 @@ where
         }
 
         if shdr.sh_name() as usize >= shstrtab_size {
-            return Err(ParseShdrError::malformed(
+            return Err(ShdrError::malformed(
                 "section name offset exceeds section name string table",
             )
             .into());
@@ -186,25 +183,23 @@ where
         let end = shdr
             .sh_offset()
             .checked_add(shdr.sh_size())
-            .ok_or_else(|| ParseShdrError::malformed("section content range overflows"))?;
+            .ok_or_else(|| ShdrError::malformed("section content range overflows"))?;
         if end > object_len {
-            return Err(ParseShdrError::malformed("section content exceeds object length").into());
+            return Err(ShdrError::malformed("section content exceeds object length").into());
         }
     }
 
     let last = shstrtab
         .sh_offset()
         .checked_add(shstrtab_size - 1)
-        .ok_or_else(|| ParseShdrError::malformed("section name string table range overflows"))?;
+        .ok_or_else(|| ShdrError::malformed("section name string table range overflows"))?;
     let mut last_byte = [0];
     object.read(&mut last_byte, last)?;
     if last_byte[0] != 0 {
-        return Err(
-            ParseShdrError::malformed("section name string table must end with NUL").into(),
-        );
+        return Err(ShdrError::malformed("section name string table must end with NUL").into());
     }
 
-    symtab.ok_or_else(|| RelocationError::MissingSymbolTable.into())
+    symtab.ok_or_else(|| ShdrError::MissingSymbolTable.into())
 }
 
 fn validate_relocation_shdr<Arch>(
@@ -220,7 +215,7 @@ where
     ));
 
     if shdr.section_type() != <ElfRelType<Arch> as ElfRelEntry<Arch::Layout>>::SECTION_TYPE {
-        return Err(ParseShdrError::malformed(
+        return Err(ShdrError::malformed(
             "relocation section type does not match target architecture",
         )
         .into());
@@ -228,7 +223,7 @@ where
 
     shdrs
         .get(shdr.sh_info() as usize)
-        .ok_or_else(|| ParseShdrError::malformed("relocation target section is out of range"))?;
+        .ok_or_else(|| ShdrError::malformed("relocation target section is out of range"))?;
 
     Ok(())
 }

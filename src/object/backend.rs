@@ -81,7 +81,7 @@ impl<A: RelocationArch> ObjectContext<'_, A> {
     }
     /// Reports a value outside the range of the relocated field.
     pub fn overflow(&self, rel: &ElfRelType<A>) -> Error {
-        self.reloc_error(rel, RelocReason::IntConversionOutOfRange)
+        self.reloc_error(rel, RelocReason::ValueOutOfRange)
     }
     pub(crate) fn reloc_error(&self, rel: &ElfRelType<A>, reason: RelocReason) -> Error {
         let name = (rel.r_symbol() != 0).then(|| self.symbols.entry(rel.r_symbol()).name());

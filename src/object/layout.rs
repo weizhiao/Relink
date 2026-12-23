@@ -1,6 +1,6 @@
 use super::{ObjectSections, RelocationSlots};
 use crate::{
-    MmapError, ParseShdrError, Result,
+    MmapError, Result, ShdrError,
     elf::{ElfLayout, ElfSectionFlags, ElfSectionType, ElfShdr, ElfWord},
     entity::{EntityRef, PrimaryMap},
     input::ElfReader,
@@ -127,7 +127,7 @@ impl<'segments, R: RegionAccess> ObjectSegmentView<'segments, R> {
         {
             return Ok(init);
         }
-        Err(MmapError::InvalidMappedRegionRange.into())
+        Err(MmapError::InvalidRange.into())
     }
 }
 
@@ -350,7 +350,7 @@ impl SectionSegmentSet {
     {
         let len = self.total_size;
         if len == 0 {
-            return Err(ParseShdrError::malformed("section mapping range is empty").into());
+            return Err(ShdrError::malformed("section mapping range is empty").into());
         }
         let align = self
             .segments
@@ -430,7 +430,7 @@ impl SectionSegments {
             };
             let unit = units
                 .get_mut(group.index())
-                .ok_or_else(|| ParseShdrError::malformed("section layout group is not defined"))?;
+                .ok_or_else(|| ShdrError::malformed("section layout group is not defined"))?;
             lifetimes.push(Some(unit.def.lifetime));
             unit.add_section(shdr);
         }
@@ -516,9 +516,9 @@ impl SectionSegments {
             let address = (base + VmOffset::new(shdr.sh_addr())).get();
             let last = address
                 .checked_add(shdr.sh_size().saturating_sub(1))
-                .ok_or(MmapError::InvalidMappedRegionRange)?;
+                .ok_or(MmapError::InvalidRange)?;
             if L::Word::from_usize(last).to_usize() != last {
-                return Err(MmapError::InvalidMappedRegionRange.into());
+                return Err(MmapError::InvalidRange.into());
             }
             shdr.set_sh_addr(address);
         }

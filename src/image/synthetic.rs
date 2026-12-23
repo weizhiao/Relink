@@ -4,7 +4,6 @@ use super::{
 use crate::{
     Result,
     arch::NativeArch,
-    custom_error,
     elf::{ElfSymbol, ElfSymbolType},
     input::{ModulePath, ModuleSourceId, Path},
     memory::{ImageMemory, VmAddr, VmOffset},
@@ -42,9 +41,7 @@ impl ImageMemory for UnmappedImageMemory {
             return Ok(());
         }
 
-        Err(custom_error(
-            "synthetic modules do not expose readable image bytes",
-        ))
+        Err(crate::MmapError::NoImage.into())
     }
 
     #[inline]
@@ -53,9 +50,7 @@ impl ImageMemory for UnmappedImageMemory {
             return Ok(());
         }
 
-        Err(custom_error(
-            "synthetic modules do not expose writable image bytes",
-        ))
+        Err(crate::MmapError::NoImage.into())
     }
 }
 
@@ -279,7 +274,7 @@ where
                 return self
                     .tls
                     .as_ref()
-                    .ok_or(crate::TlsError::TemplateUnavailable)?
+                    .ok_or(crate::TlsError::MissingModule)?
                     .module()
                     .resolve(
                         self.executor.as_ref(),
@@ -288,9 +283,7 @@ where
                     );
             }
             ElfSymbolType::GNU_IFUNC => {
-                return Err(custom_error(
-                    "synthetic module cannot execute IFUNC resolvers",
-                ));
+                return Err(crate::CodeError::IfuncUnsupported.into());
             }
             _ => {}
         }

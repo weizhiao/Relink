@@ -1,7 +1,7 @@
 #[cfg(feature = "version")]
 use crate::elf::{ElfLayout, SymbolTableView};
 use crate::{
-    ByteRepr, ParseDynamicError, Result,
+    ByteRepr, DynamicError, Result,
     elf::{ElfDynamicTag, ElfStringTable, hash::sysv_hash},
     memory::{ImageMemoryExt, MappedView, RegionAccess, VmAddr, VmOffset},
     segment::ElfSegments,
@@ -94,7 +94,7 @@ impl VersionIndexTable {
     fn parse<R: RegionAccess>(addr: VmAddr, segments: &ElfSegments<R>) -> Result<Self> {
         let offset = addr
             .checked_offset_from(segments.base())
-            .ok_or(ParseDynamicError::AddressOverflow)?;
+            .ok_or(DynamicError::AddressOverflow)?;
         let entries = segments.read_tail_view(offset)?;
         Ok(Self(entries))
     }
@@ -161,7 +161,7 @@ fn read_record<T: ByteRepr, R: RegionAccess>(
     detail: &'static str,
 ) -> Result<T> {
     if !segments.contains_range(addr, size_of::<T>()) {
-        return Err(ParseDynamicError::malformed_table(tag, detail).into());
+        return Err(DynamicError::malformed_table(tag, detail).into());
     }
     unsafe { segments.read_value(addr) }
 }
@@ -225,7 +225,7 @@ fn parse_verneeds<R: RegionAccess>(
         "entry is outside mapped ELF segments",
     )?;
     if verneed.vn_version != VERSION_CURRENT {
-        return Err(ParseDynamicError::malformed_table(
+        return Err(DynamicError::malformed_table(
             ElfDynamicTag::VERNEED,
             "entry has an unsupported revision",
         )

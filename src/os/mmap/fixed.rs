@@ -41,12 +41,10 @@ impl FixedMmap {
         let offset = addr
             .get()
             .checked_sub(self.addr.get())
-            .ok_or(MmapError::InvalidMappedRegionRange)?;
-        let end = offset
-            .checked_add(len)
-            .ok_or(MmapError::InvalidMappedRegionRange)?;
+            .ok_or(MmapError::InvalidRange)?;
+        let end = offset.checked_add(len).ok_or(MmapError::InvalidRange)?;
         if end > self.len {
-            return Err(MmapError::InvalidMappedRegionRange.into());
+            return Err(MmapError::InvalidRange.into());
         }
 
         Ok(FixedRegion {
@@ -123,7 +121,7 @@ impl Mmap for FixedMmap {
         }
         let addr = layout.addr.unwrap_or(self.addr);
         if addr != self.addr || !layout.is_aligned(addr) {
-            return Err(MmapError::InvalidMappedRegionRange.into());
+            return Err(MmapError::InvalidRange.into());
         }
         let region = self.region(addr, layout.len)?;
         unsafe { write_bytes(region.host.as_mut_ptr::<u8>(), 0, layout.len) };

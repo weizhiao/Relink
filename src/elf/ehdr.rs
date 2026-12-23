@@ -6,7 +6,7 @@
 
 use super::raw::ElfEhdrRaw;
 use crate::{
-    IoError, ParseEhdrError, ParsePhdrError, ParseShdrError, ReadBoundsError, Result,
+    EhdrError, IoError, PhdrError, ReadBoundsError, Result, ShdrError,
     elf::{ElfDataEncoding, ElfLayout, ElfPhdr, ElfShdr, NativeElfLayout},
     input::ElfReader,
 };
@@ -149,12 +149,12 @@ impl ElfTarget {
             .into());
         }
         if !bytes.starts_with(&ELFMAGIC) {
-            return Err(ParseEhdrError::InvalidMagic.into());
+            return Err(EhdrError::InvalidMagic.into());
         }
 
         let class = ElfClass::new(bytes[EI_CLASS]);
         if !matches!(class, ElfClass::ELF32 | ElfClass::ELF64) {
-            return Err(ParseEhdrError::InvalidClass { found: class }.into());
+            return Err(EhdrError::InvalidClass { found: class }.into());
         }
 
         let encoding = ElfDataEncoding::new(bytes[EI_DATA]);
@@ -162,11 +162,11 @@ impl ElfTarget {
             ElfDataEncoding::LSB => u16::from_le_bytes([bytes[18], bytes[19]]),
             ElfDataEncoding::MSB => u16::from_be_bytes([bytes[18], bytes[19]]),
             _ => {
-                return Err(ParseEhdrError::InvalidDataEncoding { found: encoding }.into());
+                return Err(EhdrError::InvalidDataEncoding { found: encoding }.into());
             }
         };
         if bytes[EI_VERSION] != EV_CURRENT {
-            return Err(ParseEhdrError::InvalidVersion.into());
+            return Err(EhdrError::InvalidVersion.into());
         }
         Ok(Self::new(class, encoding, ElfMachine::new(machine)))
     }
@@ -198,21 +198,21 @@ impl ElfTarget {
 
     fn ensure_matches(self, expected: Self) -> Result<()> {
         if self.class != expected.class {
-            return Err(ParseEhdrError::FileClassMismatch {
+            return Err(EhdrError::ClassMismatch {
                 expected: expected.class,
                 found: self.class,
             }
             .into());
         }
         if self.encoding != expected.encoding {
-            return Err(ParseEhdrError::FileEndianMismatch {
+            return Err(EhdrError::EndianMismatch {
                 expected: expected.encoding,
                 found: self.encoding,
             }
             .into());
         }
         if self.machine != expected.machine {
-            return Err(ParseEhdrError::FileArchMismatch {
+            return Err(EhdrError::ArchMismatch {
                 expected: expected.machine,
                 found: self.machine,
             }
@@ -307,7 +307,7 @@ impl<L: ElfLayout> ElfHeader<L> {
         if expected.contains(&found) {
             Ok(())
         } else {
-            Err(ParseEhdrError::UnexpectedFileType { expected, found }.into())
+            Err(EhdrError::UnexpectedFileType { expected, found }.into())
         }
     }
 
@@ -363,14 +363,14 @@ impl<L: ElfLayout> ElfHeader<L> {
     pub(crate) fn validate(&self, expected: ElfTarget) -> Result<()> {
         // Check ELF magic bytes
         if self.ehdr.e_ident()[0..4] != ELFMAGIC {
-            return Err(ParseEhdrError::InvalidMagic.into());
+            return Err(EhdrError::InvalidMagic.into());
         }
 
         self.target().ensure_matches(expected)?;
 
         // Check ELF version
         if self.ehdr.e_ident()[EI_VERSION] != EV_CURRENT {
-            return Err(ParseEhdrError::InvalidVersion.into());
+            return Err(EhdrError::InvalidVersion.into());
         }
 
         Ok(())
@@ -431,7 +431,7 @@ impl<L: ElfLayout> ElfHeader<L> {
     #[inline]
     pub(crate) fn checked_phdr_layout(&self, object_len: usize) -> Result<Option<(usize, usize)>> {
         if self.e_phentsize() != size_of::<ElfPhdr<L>>() {
-            return Err(ParsePhdrError::InvalidEntrySize {
+            return Err(PhdrError::InvalidEntrySize {
                 expected: size_of::<ElfPhdr<L>>(),
                 found: self.e_phentsize(),
             }
@@ -459,7 +459,7 @@ impl<L: ElfLayout> ElfHeader<L> {
     #[inline]
     pub(crate) fn checked_shdr_layout(&self, object_len: usize) -> Result<Option<(usize, usize)>> {
         if self.e_shentsize() != size_of::<ElfShdr<L>>() {
-            return Err(ParseShdrError::InvalidEntrySize {
+            return Err(ShdrError::InvalidEntrySize {
                 expected: size_of::<ElfShdr<L>>(),
                 found: self.e_shentsize(),
             }
@@ -503,15 +503,11 @@ fn checked_table_range(
     count: usize,
     offset: usize,
 ) -> Result<Option<(usize, usize)>> {
-    let size = entsize
-        .checked_mul(count)
-        .ok_or(IoError::ReadBufferTooLarge)?;
+    let size = entsize.checked_mul(count).ok_or(IoError::BufferTooLarge)?;
     if size == 0 {
         return Ok(None);
     }
 
-    let end = offset
-        .checked_add(size)
-        .ok_or(IoError::ReadBufferTooLarge)?;
+    let end = offset.checked_add(size).ok_or(IoError::BufferTooLarge)?;
     Ok(Some((offset, end)))
 }

@@ -79,7 +79,7 @@ pub(super) fn page_size() -> PageSize {
 /// Releases an owned mapping or a page-aligned subrange of it.
 pub(super) unsafe fn unmap(addr: VmAddr, len: usize) -> Result<()> {
     if unsafe { munmap(addr.as_mut_ptr(), len) } != 0 {
-        return Err(MmapError::MunmapFailed {
+        return Err(MmapError::Munmap {
             code: last_os_error_code(),
         }
         .into());
@@ -114,12 +114,11 @@ impl RawFile {
         if path.as_bytes().contains(&0) {
             return Err(IoError::NullByteInPath.into());
         }
-        let file = File::open(OsStr::from_bytes(path.as_bytes())).map_err(|error| {
-            IoError::OpenFailed {
+        let file =
+            File::open(OsStr::from_bytes(path.as_bytes())).map_err(|error| IoError::Open {
                 path: path.as_bytes().into(),
                 code: os_error_code(&error),
-            }
-        })?;
+            })?;
         Ok(Self { file })
     }
 
@@ -131,13 +130,10 @@ impl RawFile {
     }
 
     pub(crate) fn metadata(&self) -> Result<(usize, ModuleSourceId)> {
-        let metadata = self
-            .file
-            .metadata()
-            .map_err(|error| IoError::FileInfoFailed {
-                code: os_error_code(&error),
-            })?;
-        let len = usize::try_from(metadata.len()).map_err(|_| IoError::ReadBufferTooLarge)?;
+        let metadata = self.file.metadata().map_err(|error| IoError::FileInfo {
+            code: os_error_code(&error),
+        })?;
+        let len = usize::try_from(metadata.len()).map_err(|_| IoError::BufferTooLarge)?;
         let source_id = ModuleSourceId::file(metadata.dev(), metadata.ino());
         Ok((len, source_id))
     }
@@ -152,7 +148,7 @@ impl RawFile {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 result => {
                     return result.map_err(|error| {
-                        IoError::ReadFailed {
+                        IoError::Read {
                             code: os_error_code(&error),
                         }
                         .into()

@@ -86,7 +86,7 @@ impl PendingSources {
             .filter(|source| source.instance == id.serial())
             .map(|source| source.slot)
             .or_else(|| committed.module_for_binding(id))
-            .ok_or_else(|| LinkerError::context(LinkContextError::DependencyMissing { id }).into())
+            .ok_or_else(|| LinkerError::context(LinkContextError::MissingDependency { id }).into())
     }
 
     pub(super) fn validate_bindings<Meta, Arch: RelocationArch>(

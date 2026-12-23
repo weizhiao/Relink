@@ -40,7 +40,7 @@ pub(super) fn library_path(path: &Path) -> Result<Cow<'_, [u8]>> {
         return Err(IoError::NullByteInPath.into());
     }
     let (file, entry) = archive_entry(bytes);
-    let real = std::fs::canonicalize(file).map_err(|err| IoError::OpenFailed {
+    let real = std::fs::canonicalize(file).map_err(|err| IoError::Open {
         path: bytes.into(),
         code: err.raw_os_error().unwrap_or(libc::EIO) as u32,
     })?;

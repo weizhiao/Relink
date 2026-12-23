@@ -197,9 +197,8 @@ unsafe fn resolve_native_ifunc(ptr: NonNull<u8>) -> Result<VmAddr> {
     ),
 )))]
 #[inline(always)]
-unsafe fn resolve_native_ifunc(ptr: NonNull<u8>) -> Result<VmAddr> {
-    let _ = ptr;
-    Err(CodeError::NativeUnsupported.into())
+unsafe fn resolve_native_ifunc(_: NonNull<u8>) -> Result<VmAddr> {
+    Err(CodeError::IfuncUnsupported.into())
 }
 
 /// Process arguments supplied to a native ELF initializer.

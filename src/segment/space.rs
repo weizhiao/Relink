@@ -83,7 +83,7 @@ impl<R: RegionAccess> ElfSegments<R> {
     ) -> Result<MappedView<T>> {
         let addr = self.base + offset;
         if !self.contains_range(addr, byte_len) {
-            return Err(MmapError::InvalidMappedRegionRange.into());
+            return Err(MmapError::InvalidRange.into());
         }
         let bytes = if byte_len == 0 {
             &[]
@@ -115,10 +115,10 @@ impl<R: RegionAccess> ElfSegments<R> {
             .range()
             .end
             .checked_offset_from(addr)
-            .ok_or(MmapError::InvalidMappedRegionRange)?
+            .ok_or(MmapError::InvalidRange)?
             .get();
         if remaining < entry_size {
-            return Err(MmapError::InvalidMappedRegionRange.into());
+            return Err(MmapError::InvalidRange.into());
         }
         self.read_view(offset, remaining - remaining % entry_size)
     }
@@ -181,7 +181,7 @@ impl<R: RegionAccess> ImageMemory for ElfSegments<R> {
     #[inline]
     unsafe fn write_bytes(&self, addr: VmAddr, src: &[u8]) -> Result<()> {
         if !self.contains_range(addr, src.len()) {
-            return Err(MmapError::InvalidMappedRegionRange.into());
+            return Err(MmapError::InvalidRange.into());
         }
         unsafe { self.region.write_bytes(self.region_offset(addr), src) }
     }
