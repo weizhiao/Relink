@@ -33,16 +33,23 @@ Relink is a Rust ELF loader and runtime linker for plugins, JITs, and custom run
 
 ## Benchmarks
 
-In this run, Relink took **4.3–41.1% less time to load each of the 10 system libraries**
-than `libloading` 0.9.1 (glibc). Symbol hits took **29–35%** of the time required by `libloading`.
-The charts show means and 95% confidence intervals. Lower is better.
+Relink loaded all 10 system libraries faster than `libloading` 0.9.1 (glibc) in this run,
+with load times **6.1–41.1% lower**. Each library contributes equally to the geometric mean speedup.
+
+| Operation | Geometric mean speedup | Time reduction |
+| --- | ---: | ---: |
+| Load | **1.25×** | 20.0% |
+| Teardown | 1.01× | 0.9% |
+| Symbol hit | **3.21×** | 68.8% |
+| Symbol miss | **19.33×** | 94.8% |
+
+The charts show per-library means and 95% confidence intervals. Lower is better.
 
 **Load & teardown · µs**
 
 ![Relink and libloading load and teardown times](https://raw.githubusercontent.com/weizhiao/Relink/main/benches/figures/load-teardown.svg)
 
-Mean teardown times differed by less than 5% for each library. Timings exclude
-context creation, context destruction and host imports.
+Timings exclude host imports and the time to create and destroy the context.
 
 **Symbol lookup · ns**
 
@@ -57,8 +64,8 @@ for dependencies and measurement scope.
 **Transparent Huge Page Optimization**
 
 Compared with `libloading` (glibc), Relink with `ThpPolicy::Collapse` reduced mean execution time
-by **4.81% for Clang** (477.2 to 454.3 ms) and **2.12% for LLVM** (811.4 to 794.2 ms).
-Instruction TLB misses fell by **99.92% for Clang** and **99.95% for LLVM**.
+by **4.96% for Clang** (480.2 to 456.4 ms) and **1.22% for LLVM** (801.6 to 791.8 ms).
+Instruction TLB misses fell by **99.97% for Clang** and **99.96% for LLVM**.
 
 ![Clang and LLVM execution time and instruction TLB misses for Relink, Relink with THP, and libloading (glibc)](https://raw.githubusercontent.com/weizhiao/Relink/main/benches/figures/thp-execution.svg)
 
@@ -66,7 +73,7 @@ Execution shows means and 95% confidence intervals, excluding loading, page
 collapse, setup, validation and teardown. iTLB counts cover the whole user-mode worker,
 including those stages, and show means of two runs. Lower is better.
 
-We tested commit `b3a4876` on 2026-12-23 using a Ryzen 9 7945HX, Linux 7.0.11 x86_64,
+We tested commit `34e4028` on 2026-12-27 using a Ryzen 9 7945HX, Linux 7.0.11 x86_64,
 glibc 2.43 and Rust 1.96.0. All runs used CPU 2 and a warm file cache.
 See the [benchmark guide](https://github.com/weizhiao/Relink/blob/main/benches/README.md#thp-figure)
 for sampling settings, THP configuration, memory costs and reproduction steps.
@@ -75,7 +82,7 @@ for sampling settings, THP configuration, memory costs and reproduction steps.
 
 ```toml
 [dependencies]
-elf_loader = "0.19.1"
+elf_loader = "0.20.0"
 ```
 
 Load a shared library, call a function, then release its modules. First
@@ -128,7 +135,7 @@ applications supply a `TlsResolver` for their thread storage. [ESP32 example](ex
 The default `full` set enables `std`, `object`, and `lazy-binding`. For a minimal hosted build:
 
 ```toml
-elf_loader = { version = "0.19.1", default-features = false, features = ["std"] }
+elf_loader = { version = "0.20.0", default-features = false, features = ["std"] }
 ```
 
 <details>

@@ -146,7 +146,7 @@ huge pages. Regenerate baselines from versions where `with_thp` affected files o
 
 ### THP figure
 
-The README benchmarks ran on 2026-12-23 at commit `b3a4876` with
+The README benchmarks ran on 2026-12-27 at commit `34e4028` with
 `libloading` 0.9.1. All runs used CPU 2 of a Ryzen 9 7945HX with Linux 7.0.11,
 glibc 2.43 and Rust 1.96.0. System THP was set to `always` and defrag to
 `madvise`. The CPU governor remained `powersave` with `balance_performance`.
@@ -184,10 +184,10 @@ THP_WORKLOAD=clang _RELINK_THP_BACKEND=relink _RELINK_THP_LIBRARY=/path/to/libra
   taskset -c 2 /path/to/thp-executable --bench --test --noplot
 ```
 
-Root-library file PMD coverage rose from 0 to 18 MiB for Clang and
-0 to 60 MiB for LLVM. In the timing runs, root-library RSS increased from
-21.0 to 26.8 MiB and from 62.6 to 80.9 MiB, respectively; dependencies and heap
-memory are excluded from those page counts.
+Compared with default Relink, `ThpPolicy::Collapse` increased file-backed huge
+page coverage from 0 to 18 MiB for Clang and from 0 to 60 MiB for LLVM.
+Root-library RSS rose from 22.0 to 27.9 MiB for Clang and from 64.4 to 82.9 MiB
+for LLVM. These measurements exclude dependencies and heap memory.
 
 ## Library comparison
 
@@ -198,6 +198,12 @@ bash ci/bench.sh --baseline before
 # Symbol lookup only, without the combined CI report:
 cargo bench --bench library --features version -- symbol_lookup
 ```
+
+For each operation, divide the mean time for `libloading` by the mean time for
+Relink on each library. The README reports the geometric mean of these 10
+speedups, giving each library equal weight. Time reduction is `1 − 1 / speedup`,
+calculated before rounding.
+The charts show individual library means with 95% confidence intervals.
 
 The fixed suite compares Relink with `libloading` (`RTLD_NOW | RTLD_LOCAL`).
 All libraries below must be available through `/etc/ld.so.cache` and unload after

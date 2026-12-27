@@ -33,15 +33,23 @@ Relink 是用 Rust 编写的 ELF 加载器与运行时链接器，面向插件�
 
 ## 基准测试
 
-与 `libloading` 0.9.1（glibc）相比，Relink 在本次测试的 **10 个系统库上均缩短了加载时间**，各库平均耗时降低 **4.3–41.1%**。
-符号命中耗时为 `libloading` 的 **29–35%**。
-图中为平均耗时和 95% 置信区间，越低越好。
+本次测试中，Relink 加载 10 个系统库的耗时均低于 `libloading` 0.9.1（glibc），各库降幅为 **6.1%–41.1%**。
+下表以 `libloading` 为基准，对各库的加速比取等权几何平均。
+
+| 操作 | 几何平均加速比 | 耗时降幅 |
+| --- | ---: | ---: |
+| 加载 | **1.25×** | 20.0% |
+| 卸载 | 1.01× | 0.9% |
+| 符号命中 | **3.21×** | 68.8% |
+| 符号未命中 | **19.33×** | 94.8% |
+
+图中展示各库的平均耗时和 95% 置信区间，耗时越短越好。
 
 **加载与卸载 · µs**
 
 ![Relink 与 libloading 的加载和卸载耗时对比](https://raw.githubusercontent.com/weizhiao/Relink/main/benches/figures/load-teardown.svg)
 
-两种加载器在每个库上的平均卸载耗时相差不到 5%。计时不含上下文的创建、销毁和宿主模块的导入。
+计时不含上下文的创建、销毁和宿主模块的导入。
 
 **符号查找 · ns**
 
@@ -54,15 +62,15 @@ Relink 是用 Rust 编写的 ELF 加载器与运行时链接器，面向插件�
 **透明大页优化**
 
 与 `libloading`（glibc）相比，Relink 启用 `ThpPolicy::Collapse` 后，
-Clang 的平均执行耗时从 477.2 ms 降至 454.3 ms，**缩短 4.81%**。
-LLVM 的平均执行耗时从 811.4 ms 降至 794.2 ms，**缩短 2.12%**。
-两项负载的指令 TLB 未命中次数分别减少 **99.92%** 和 **99.95%**。
+Clang 的平均执行耗时从 480.2 ms 降至 456.4 ms，**缩短 4.96%**。
+LLVM 的平均执行耗时从 801.6 ms 降至 791.8 ms，**缩短 1.22%**。
+两项负载的指令 TLB 未命中次数分别减少 **99.97%** 和 **99.96%**。
 
 ![Clang 和 LLVM 在默认 Relink、启用 THP 的 Relink 和 libloading（glibc）下的执行耗时和指令 TLB 未命中次数](https://raw.githubusercontent.com/weizhiao/Relink/main/benches/figures/thp-execution.svg)
 
 执行耗时不含加载、大页合并、准备、校验和卸载。指令 TLB 未命中次数覆盖整个进程的用户态执行，包括上述阶段，图中取两次测量的均值。
 
-以上测试于 2026-12-23 使用提交 `b3a4876` 完成。测试环境为 Ryzen 9 7945HX、Linux 7.0.11 x86_64、
+以上测试于 2026-12-27 使用提交 `34e4028` 完成。测试环境为 Ryzen 9 7945HX、Linux 7.0.11 x86_64、
 glibc 2.43 和 Rust 1.96.0。测试固定在 CPU 2 上运行，使用热文件缓存。
 采样设置、THP 配置、内存开销与复现步骤见[基准指南](https://github.com/weizhiao/Relink/blob/main/benches/README.md#thp-figure)。
 
@@ -70,7 +78,7 @@ glibc 2.43 和 Rust 1.96.0。测试固定在 CPU 2 上运行，使用热文件�
 
 ```toml
 [dependencies]
-elf_loader = "0.19.1"
+elf_loader = "0.20.0"
 ```
 
 下面的例子加载动态库、调用函数并释放模块。先按[示例指南](https://github.com/weizhiao/Relink/blob/main/examples/README.md#build-the-example-library)
@@ -121,7 +129,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 默认 `full` 启用 `std`、`object` 和 `lazy-binding`。最小宿主配置：
 
 ```toml
-elf_loader = { version = "0.19.1", default-features = false, features = ["std"] }
+elf_loader = { version = "0.20.0", default-features = false, features = ["std"] }
 ```
 
 <details>
