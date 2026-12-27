@@ -9,7 +9,7 @@ use crate::{
     elf::{
         ElfDynamicTag, ElfLayout, ElfSymbol, ElfWord, SymbolEntry, SymbolLookup, SymbolTableView,
     },
-    memory::{ImageMemory, MappedView, RegionAccess, VmAddr, VmOffset},
+    memory::{MappedView, RegionAccess, VmOffset},
     segment::ElfSegments,
 };
 use core::mem::size_of;
@@ -88,14 +88,12 @@ pub(crate) struct ElfGnuHash<L: ElfLayout> {
 impl<L: ElfLayout> ElfGnuHash<L> {
     /// Parses a GNU hash table from the mapped image.
     #[inline]
-    pub(crate) fn parse<R: RegionAccess>(segments: &ElfSegments<R>, addr: VmAddr) -> Result<Self> {
+    pub(crate) fn parse<R: RegionAccess>(
+        segments: &ElfSegments<R>,
+        start: VmOffset,
+    ) -> Result<Self> {
         const HEADER_SIZE: usize = size_of::<ElfGnuHeader>();
-        let start = addr
-            .checked_offset_from(segments.base())
-            .ok_or(DynamicError::AddressOverflow)?;
-        let mut bytes = [0u8; HEADER_SIZE];
-        unsafe { segments.read_bytes(addr, &mut bytes)? };
-        let header = ElfGnuHeader::from_bytes(bytes);
+        let header = ElfGnuHeader::from_bytes(segments.read_array(start)?);
 
         if header.nbloom == 0 {
             return Err(DynamicError::malformed_table(
@@ -183,9 +181,7 @@ impl<L: ElfLayout> ElfGnuHash<L> {
             let offset = chains_off
                 .checked_add(offset)
                 .ok_or(DynamicError::AddressOverflow)?;
-            let mut bytes = [0u8; size_of::<u32>()];
-            unsafe { segments.read_bytes(segments.base() + offset, &mut bytes)? };
-            let value = u32::from_ne_bytes(bytes);
+            let value = u32::from_ne_bytes(segments.read_array(offset)?);
             if value & 1 != 0 {
                 return Ok(idx.checked_add(1).ok_or(DynamicError::AddressOverflow)?);
             }

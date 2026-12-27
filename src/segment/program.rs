@@ -37,11 +37,7 @@ pub(crate) fn load_segments<M>(
 where
     M: Mmap + ?Sized,
 {
-    for phdr in phdrs {
-        if phdr.program_type() == ElfProgramType::LOAD && phdr.p_filesz() != 0 {
-            check_read_range(phdr.p_offset(), phdr.p_filesz(), object.len())?;
-        }
-    }
+    let mut layout = parse_segments(phdrs, is_dylib, page_size, Some(object.len()))?;
     let mut file_backing = object.file_backing();
     if let Some(backing) = file_backing {
         let alignment = mapper.page_size().bytes();
@@ -50,7 +46,6 @@ where
         }
     }
     let thp = thp.and_then(|policy| mapper.thp_page_size().map(|size| Thp::new(policy, size)));
-    let mut layout = parse_segments(phdrs, is_dylib, page_size)?;
     // The ELF image origin is independent of the mapping's alignment residue.
     let min_vaddr = VmOffset::new(layout.offset);
     if is_dylib && let Some(thp) = &thp {
@@ -195,6 +190,7 @@ pub(crate) fn parse_segments(
     phdrs: &[ElfPhdr<impl ElfLayout>],
     is_dylib: bool,
     page_size: usize,
+    file_len: Option<usize>,
 ) -> Result<SpaceLayout> {
     let mut min_vaddr = usize::MAX;
     let mut max_vaddr = 0;
@@ -204,6 +200,11 @@ pub(crate) fn parse_segments(
     // Find the minimum and maximum virtual addresses of LOAD segments
     for phdr in phdrs {
         if phdr.program_type() == ElfProgramType::LOAD {
+            if let Some(len) = file_len
+                && phdr.p_filesz() != 0
+            {
+                check_read_range(phdr.p_offset(), phdr.p_filesz(), len)?;
+            }
             let vaddr_start = phdr.p_vaddr();
             if vaddr_start.get() % page_size != phdr.p_offset() % page_size {
                 return Err(PhdrError::PageAlignmentMismatch { page_size }.into());

@@ -452,12 +452,8 @@ impl<L: ElfLayout> ElfHeader<L> {
         checked_table_range(self.e_shentsize(), self.e_shnum(), self.e_shoff())
     }
 
-    /// Returns the checked `(start, size)` layout for the section header table.
-    ///
-    /// This validates entry-size compatibility, overflow-prone arithmetic, and
-    /// that the table stays within the object length.
     #[inline]
-    pub(crate) fn checked_shdr_layout(&self, object_len: usize) -> Result<Option<(usize, usize)>> {
+    pub(crate) fn check_shdr_entry_size(&self) -> Result<()> {
         if self.e_shentsize() != size_of::<ElfShdr<L>>() {
             return Err(ShdrError::InvalidEntrySize {
                 expected: size_of::<ElfShdr<L>>(),
@@ -465,7 +461,12 @@ impl<L: ElfLayout> ElfHeader<L> {
             }
             .into());
         }
+        Ok(())
+    }
 
+    #[inline]
+    pub(crate) fn checked_shdr_layout(&self, object_len: usize) -> Result<Option<(usize, usize)>> {
+        self.check_shdr_entry_size()?;
         checked_table_layout(
             self.e_shentsize(),
             self.e_shnum(),

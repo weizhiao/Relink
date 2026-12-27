@@ -1,7 +1,7 @@
 //! Parsing `.dynamic` section
 use super::raw::ElfDynRaw;
 use crate::{
-    DynamicError, RelocTableError, Result,
+    ByteRepr, DynamicError, RelocTableError, Result,
     arch::NativeArch,
     elf::{
         ElfLayout, ElfRelEntry, ElfRelType, ElfRelr, ElfSectionType, Lifecycle, NativeElfLayout,
@@ -307,12 +307,9 @@ pub(crate) struct ParsedDynamic {
     pub(crate) pltrel_off: Option<NonZeroUsize>,
     pub(crate) rel_off: Option<NonZeroUsize>,
     pub(crate) rel_size: Option<NonZeroUsize>,
-    pub(crate) rel_entry_size: Option<usize>,
-    pub(crate) rela_entry_size: Option<usize>,
     pub(crate) rel_count: Option<NonZeroUsize>,
     pub(crate) relr_off: Option<NonZeroUsize>,
     pub(crate) relr_size: Option<NonZeroUsize>,
-    pub(crate) relr_entry_size: Option<usize>,
     pub(crate) android_rela_off: Option<NonZeroUsize>,
     pub(crate) android_rela_size: Option<NonZeroUsize>,
     pub(crate) init_off: Option<NonZeroUsize>,
@@ -348,11 +345,6 @@ impl ParsedDynamic {
         let size = self.strtab_size.ok_or(DynamicError::MissingTag {
             tag: ElfDynamicTag::STRSZ,
         })?;
-        if size == 0 {
-            return Err(
-                DynamicError::malformed_table(ElfDynamicTag::STRSZ, "empty string table").into(),
-            );
-        }
         Ok((addr, size))
     }
 
@@ -422,13 +414,8 @@ pub(crate) fn parse_dynamic_entries<Arch: RelocationArch>(
             ElfDynamicTag::RELASZ | ElfDynamicTag::RELSZ => {
                 parsed.rel_size = NonZeroUsize::new(value)
             }
-            ElfDynamicTag::RELAENT => parsed.rela_entry_size = Some(value),
-            ElfDynamicTag::RELENT => parsed.rel_entry_size = Some(value),
             ElfDynamicTag::RELRSZ | ElfDynamicTag::ANDROID_RELRSZ => {
                 parsed.relr_size = NonZeroUsize::new(value)
-            }
-            ElfDynamicTag::RELRENT | ElfDynamicTag::ANDROID_RELRENT => {
-                parsed.relr_entry_size = Some(value)
             }
             ElfDynamicTag::RELACOUNT | ElfDynamicTag::RELCOUNT => {
                 parsed.rel_count = NonZeroUsize::new(value)
@@ -453,19 +440,6 @@ pub(crate) fn parse_dynamic_entries<Arch: RelocationArch>(
         tag: ElfDynamicTag::NULL,
     }
     .into())
-}
-
-fn check_entry_size(tag: ElfDynamicTag, actual: Option<usize>, expected: usize) -> Result<()> {
-    let actual = actual.ok_or(DynamicError::MissingTag { tag })?;
-    if actual != expected {
-        return Err(RelocTableError::InvalidEntrySize {
-            tag,
-            expected,
-            actual,
-        }
-        .into());
-    }
-    Ok(())
 }
 
 impl<Arch> ElfDynamic<Arch>
@@ -498,59 +472,19 @@ where
             base.checked_add(VmOffset::new(offset))
                 .ok_or(DynamicError::AddressOverflow.into())
         };
-        let add_base_nonzero = |offset: NonZeroUsize| -> Result<NonZeroUsize> {
-            NonZeroUsize::new(add_base(offset.get())?.get())
-                .ok_or_else(|| DynamicError::AddressOverflow.into())
-        };
 
         // Determine which hash table to use (prefer GNU hash)
         let hash_off = if let Some(off) = parsed.gnu_hash_off {
-            ElfDynamicHashTab::Gnu(add_base(off)?)
+            ElfDynamicHashTab::Gnu(VmOffset::new(off))
         } else if let Some(off) = parsed.elf_hash_off {
-            ElfDynamicHashTab::Elf(add_base(off)?)
+            ElfDynamicHashTab::Elf(VmOffset::new(off))
         } else {
             return Err(DynamicError::MissingHashTable.into());
         };
 
-        // Extract relocation tables
-        let pltrel = parsed
-            .pltrel_off
-            .map(|pltrel_off| {
-                segments.read_view::<ElfRelType<Arch>>(
-                    VmOffset::new(pltrel_off.get()),
-                    parsed.pltrel_size.map(|len| len.get()).unwrap_or(0),
-                )
-            })
-            .transpose()?;
-        let dynrel = parsed
-            .rel_off
-            .map(|rel_off| -> Result<_> {
-                let (tag, size) = if Arch::Relocation::SECTION_TYPE == ElfSectionType::RELA {
-                    (ElfDynamicTag::RELAENT, parsed.rela_entry_size)
-                } else {
-                    (ElfDynamicTag::RELENT, parsed.rel_entry_size)
-                };
-                check_entry_size(tag, size, size_of::<Arch::Relocation>())?;
-                segments.read_view::<ElfRelType<Arch>>(
-                    VmOffset::new(rel_off.get()),
-                    parsed.rel_size.map(|len| len.get()).unwrap_or(0),
-                )
-            })
-            .transpose()?;
-        let relr = parsed
-            .relr_off
-            .map(|relr_off| -> Result<_> {
-                check_entry_size(
-                    ElfDynamicTag::RELRENT,
-                    parsed.relr_entry_size,
-                    size_of::<ElfRelr<Arch::Layout>>(),
-                )?;
-                segments.read_view::<ElfRelr<Arch::Layout>>(
-                    VmOffset::new(relr_off.get()),
-                    parsed.relr_size.map(|len| len.get()).unwrap_or(0),
-                )
-            })
-            .transpose()?;
+        let pltrel = read_relocations(segments, parsed.pltrel_off, parsed.pltrel_size)?;
+        let dynrel = read_relocations(segments, parsed.rel_off, parsed.rel_size)?;
+        let relr = read_relocations(segments, parsed.relr_off, parsed.relr_size)?;
         let pltrel_is_dynrel_tail = matches!(
             (
                 dynamic_table_end(parsed.rel_off, parsed.rel_size),
@@ -581,16 +515,11 @@ where
             .transpose()?;
         let fini_array_size = parsed.fini_array_size.map(|len| len.get()).unwrap_or(0);
 
-        // Extract versioning information
-        let verneed = parsed.verneed_off.map(add_base_nonzero).transpose()?;
-        let verdef = parsed.verdef_off.map(add_base_nonzero).transpose()?;
-        let version_idx = parsed.version_ids_off.map(add_base_nonzero).transpose()?;
-
         Ok(ElfDynamic {
             dt_debug_addr,
             hashtab: hash_off,
-            symtab: add_base(symtab_off)?,
-            strtab: add_base(strtab_off)?,
+            symtab: VmOffset::new(symtab_off),
+            strtab: VmOffset::new(strtab_off),
             strtab_size,
             // Check if binding should be done immediately
             bind_now: parsed.bind_now
@@ -612,11 +541,21 @@ where
             soname_off: parsed.soname_off,
             rpath_off: parsed.rpath_off,
             runpath_off: parsed.runpath_off,
-            version_idx,
-            verneed,
-            verdef,
+            version_ids: parsed.version_ids_off.map(|off| VmOffset::new(off.get())),
+            verneed: parsed.verneed_off.map(|off| VmOffset::new(off.get())),
+            verdef: parsed.verdef_off.map(|off| VmOffset::new(off.get())),
         })
     }
+}
+
+fn read_relocations<T: ByteRepr + 'static>(
+    segments: &ElfSegments<impl RegionAccess>,
+    offset: Option<NonZeroUsize>,
+    size: Option<NonZeroUsize>,
+) -> Result<Option<MappedView<T>>> {
+    offset
+        .map(|off| segments.read_view(VmOffset::new(off.get()), size.map_or(0, NonZeroUsize::get)))
+        .transpose()
 }
 
 #[derive(Clone, Copy)]
@@ -658,9 +597,9 @@ impl LifecycleSpec {
 /// Hash table type used for symbol lookup
 pub(crate) enum ElfDynamicHashTab {
     /// GNU-style hash table (DT_GNU_HASH)
-    Gnu(VmAddr),
+    Gnu(VmOffset),
     /// Traditional ELF hash table (DT_HASH)
-    Elf(VmAddr),
+    Elf(VmOffset),
 }
 
 #[allow(unused)]
@@ -670,10 +609,10 @@ pub(crate) struct ElfDynamic<Arch: RelocationArch = NativeArch> {
     pub(crate) dt_debug_addr: Option<VmAddr>,
     /// Hash table information.
     pub(crate) hashtab: ElfDynamicHashTab,
-    /// Symbol table address.
-    pub(crate) symtab: VmAddr,
-    /// String table address.
-    pub(crate) strtab: VmAddr,
+    /// Symbol table offset from the image base.
+    pub(crate) symtab: VmOffset,
+    /// String table offset from the image base.
+    pub(crate) strtab: VmOffset,
     /// String table size.
     pub(crate) strtab_size: usize,
     /// Whether to bind symbols immediately.
@@ -704,12 +643,10 @@ pub(crate) struct ElfDynamic<Arch: RelocationArch = NativeArch> {
     pub(crate) rel_count: Option<NonZeroUsize>,
     /// Required libraries.
     pub(crate) needed_libs: Vec<NonZeroUsize>,
-    /// Symbol version index.
-    pub(crate) version_idx: Option<NonZeroUsize>,
-    /// Version needed information.
-    pub(crate) verneed: Option<NonZeroUsize>,
-    /// Version definition information.
-    pub(crate) verdef: Option<NonZeroUsize>,
+    /// Version table offsets from the image base.
+    pub(crate) version_ids: Option<VmOffset>,
+    pub(crate) verneed: Option<VmOffset>,
+    pub(crate) verdef: Option<VmOffset>,
     /// Shared-object name.
     pub(crate) soname_off: Option<NonZeroUsize>,
     /// Runtime library search path.
@@ -722,8 +659,8 @@ impl<Arch: RelocationArch> Debug for ElfDynamic<Arch> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("ElfDynamic")
             .field("dt_debug_addr", &self.dt_debug_addr)
-            .field("symtab", &format_args!("0x{:x}", self.symtab.get()))
-            .field("strtab", &format_args!("0x{:x}", self.strtab.get()))
+            .field("symtab", &self.symtab)
+            .field("strtab", &self.strtab)
             .field("bind_now", &self.bind_now)
             .field("nodelete", &self.nodelete)
             .field("symbolic", &self.symbolic)

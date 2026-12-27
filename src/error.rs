@@ -281,15 +281,6 @@ pub enum RelocTableError {
         /// Reason the stream could not be decoded.
         detail: &'static str,
     },
-    /// The declared entry size does not match the selected ELF layout.
-    InvalidEntrySize {
-        /// Dynamic tag declaring the entry size.
-        tag: ElfDynamicTag,
-        /// Entry size required by the selected ELF layout.
-        expected: usize,
-        /// Entry size declared by the dynamic section.
-        actual: usize,
-    },
 }
 
 impl RelocTableError {
@@ -329,14 +320,6 @@ impl Display for RelocTableError {
             Self::InvalidPackedRelocation { detail } => {
                 write!(f, "invalid packed relocation: {detail}")
             }
-            Self::InvalidEntrySize {
-                tag,
-                expected,
-                actual,
-            } => write!(
-                f,
-                "{tag} relocation entry size {actual} does not match expected size {expected}"
-            ),
         }
     }
 }

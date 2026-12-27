@@ -74,6 +74,12 @@ impl<R: RegionAccess> ElfSegments<R> {
         start..start + VmOffset::new(self.region.len())
     }
 
+    /// Copies a fixed-size record without requiring an aligned address.
+    #[inline]
+    pub(crate) fn read_array<const N: usize>(&self, offset: VmOffset) -> Result<[u8; N]> {
+        Ok(self.read_view::<[u8; N]>(offset, N)?[0])
+    }
+
     /// Borrows typed entries at an ELF virtual offset relative to the load base.
     #[inline]
     pub(crate) fn read_view<T: ByteRepr + 'static>(

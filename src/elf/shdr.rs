@@ -173,10 +173,8 @@ impl<L: ElfLayout> SectionTable<L> {
         if ehdr.e_shnum() == 0 {
             return Ok(None);
         }
-        let Some((start, _)) = ehdr.checked_shdr_layout(reader.len())? else {
-            return Ok(None);
-        };
-        let headers = reader.read_to_vec(start, ehdr.e_shnum())?;
+        ehdr.check_shdr_entry_size()?;
+        let headers = reader.read_to_vec(ehdr.e_shoff(), ehdr.e_shnum())?;
         let shstrtab = Self::read_shstrtab(reader, ehdr.e_shstrndx(), &headers)?;
         Ok(Some(Self { headers, shstrtab }))
     }

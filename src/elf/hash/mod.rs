@@ -100,8 +100,8 @@ impl<L: ElfLayout> HashTable<L> {
         R: RegionAccess,
     {
         Ok(match dynamic.hashtab {
-            ElfDynamicHashTab::Gnu(addr) => HashTable::Gnu(ElfGnuHash::parse(segments, addr)?),
-            ElfDynamicHashTab::Elf(addr) => HashTable::Sysv(ElfHash::parse(segments, addr)?),
+            ElfDynamicHashTab::Gnu(offset) => HashTable::Gnu(ElfGnuHash::parse(segments, offset)?),
+            ElfDynamicHashTab::Elf(offset) => HashTable::Sysv(ElfHash::parse(segments, offset)?),
         })
     }
 

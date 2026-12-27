@@ -2,7 +2,7 @@ use crate::arch::NativeArch;
 #[cfg(feature = "version")]
 use crate::elf::version::ELFVersion;
 use crate::{
-    ByteRepr, DynamicError, PhdrError, Result,
+    ByteRepr, PhdrError, Result,
     elf::{
         ElfDyn, ElfDynamic, ElfDynamicTag, ElfLayout, ElfPhdr, ElfPhdrs, ElfStringTable, ElfSymbol,
         HashTable, LifecycleSpec, SymbolTable,
@@ -37,24 +37,15 @@ impl<L: ElfLayout> SymbolTable<L> {
         R: RegionAccess,
     {
         let hashtab = HashTable::from_dynamic(dynamic, segments)?;
-        let symtab_off = dynamic
-            .symtab
-            .checked_offset_from(segments.base())
-            .ok_or(DynamicError::AddressOverflow)?;
         let symbols = segments
-            .read_tail_view::<ElfSymbol<L>>(symtab_off)?
+            .read_tail_view::<ElfSymbol<L>>(dynamic.symtab)?
             .as_slice();
-
-        let strtab_off = dynamic
-            .strtab
-            .checked_offset_from(segments.base())
-            .ok_or(DynamicError::AddressOverflow)?;
-        let strtab = segments.read_view::<u8>(strtab_off, dynamic.strtab_size)?;
+        let strtab = segments.read_view::<u8>(dynamic.strtab, dynamic.strtab_size)?;
         let strtab = ElfStringTable::new(strtab.as_slice());
 
         #[cfg(feature = "version")]
         let version = ELFVersion::new(
-            dynamic.version_idx,
+            dynamic.version_ids,
             dynamic.verneed,
             dynamic.verdef,
             &strtab,

@@ -7,7 +7,7 @@
 use crate::{
     DynamicError, Result,
     elf::{ElfDynamicTag, ElfLayout, ElfSymbol, SymbolLookup, SymbolTableView},
-    memory::{ImageMemory, MappedView, RegionAccess, VmAddr},
+    memory::{MappedView, RegionAccess, VmOffset},
     segment::ElfSegments,
 };
 use core::mem::size_of;
@@ -57,15 +57,10 @@ impl ElfHash {
     #[inline]
     pub(crate) fn parse<R: RegionAccess>(
         segments: &ElfSegments<R>,
-        addr: VmAddr,
+        start: VmOffset,
     ) -> Result<ElfHash> {
         const HEADER_SIZE: usize = size_of::<ElfHashHeader>();
-        let start = addr
-            .checked_offset_from(segments.base())
-            .ok_or(DynamicError::AddressOverflow)?;
-        let mut bytes = [0u8; HEADER_SIZE];
-        unsafe { segments.read_bytes(addr, &mut bytes)? };
-        let header = ElfHashHeader::from_bytes(bytes);
+        let header = ElfHashHeader::from_bytes(segments.read_array(start)?);
 
         if header.nbucket == 0 {
             return Err(DynamicError::malformed_table(

@@ -2,7 +2,7 @@
 use crate::{
     ByteRepr, Result,
     elf::{ElfDynamicTag, ElfLayout, ElfRelEntry, ElfRelType, ElfRelr, ElfSectionType, ElfWord},
-    error::{DynamicError, RelocTableError},
+    error::RelocTableError,
     memory::{ImageMemory, ImageMemoryExt, MappedView, VmOffset},
     relocation::RelocationArch,
 };
@@ -47,17 +47,6 @@ impl<Arch: RelocationArch> DynamicRelocation<Arch> {
                     count,
                     available: dynamic.len(),
                 })?;
-
-        if relative
-            .first()
-            .is_some_and(|r| r.r_type() != Arch::RELATIVE)
-        {
-            return Err(DynamicError::malformed_table(
-                tag,
-                "relative prefix starts with a non-relative relocation",
-            )
-            .into());
-        }
 
         // Some images include JMPREL at the end of the regular table.
         if plt_is_dynamic_tail {

@@ -133,7 +133,6 @@ where
     fn parse_phdr(&mut self, phdr: &ElfPhdr<Arch::Layout>) -> Result<()> {
         match phdr.program_type() {
             ElfProgramType::DYNAMIC => {
-                ElfDyn::<Arch::Layout>::entry_count(phdr.p_filesz())?;
                 self.dynamic = Some(DynamicSection {
                     addr: self.segments.base() + phdr.p_vaddr(),
                     entries: self
@@ -163,11 +162,7 @@ where
                         })?,
                 );
             }
-            ElfProgramType::TLS => {
-                self.segments
-                    .read_view::<u8>(phdr.p_vaddr(), phdr.p_filesz())?;
-                self.tls_info = Some(TlsInfo::new(phdr));
-            }
+            ElfProgramType::TLS => self.tls_info = Some(TlsInfo::new(phdr)),
             _ => {}
         };
         Ok(())

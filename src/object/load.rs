@@ -6,7 +6,7 @@ use crate::{
     Result, ShdrError,
     elf::{ElfFileType, ElfHeader, ElfRelEntry, ElfSectionId, ElfSectionType, SectionTable},
     image::RawObject,
-    input::{ElfReader, IntoElfReader, ModulePath, PathBuf},
+    input::{ElfReader, IntoElfReader, ModulePath, PathBuf, check_read_range},
     loader::LoaderRun,
     logging,
     observer::{AfterLoadEvent, BeforeLoadEvent, LoadHeaders, LoadObserver},
@@ -147,13 +147,7 @@ fn validate_object_shdrs<Arch: RelocationArch>(
         if shdr.sh_size() == 0 || kind == ElfSectionType::NOBITS {
             continue;
         }
-        let end = shdr
-            .sh_offset()
-            .checked_add(shdr.sh_size())
-            .ok_or_else(|| ShdrError::malformed("section content range overflows"))?;
-        if end > object_len {
-            return Err(ShdrError::malformed("section content exceeds object length").into());
-        }
+        check_read_range(shdr.sh_offset(), shdr.sh_size(), object_len)?;
     }
 
     symtab.ok_or_else(|| ShdrError::MissingSymbolTable.into())

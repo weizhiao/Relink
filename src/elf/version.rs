@@ -7,7 +7,7 @@ use crate::{
     segment::ElfSegments,
 };
 use alloc::vec::Vec;
-use core::{fmt, mem::size_of, num::NonZeroUsize};
+use core::{fmt, mem::size_of};
 use elf::abi;
 
 const VERSION_CURRENT: u16 = 1;
@@ -91,14 +91,6 @@ impl VersionIndex {
 struct VersionIndexTable(MappedView<u16>);
 
 impl VersionIndexTable {
-    fn parse<R: RegionAccess>(addr: VmAddr, segments: &ElfSegments<R>) -> Result<Self> {
-        let offset = addr
-            .checked_offset_from(segments.base())
-            .ok_or(DynamicError::AddressOverflow)?;
-        let entries = segments.read_tail_view(offset)?;
-        Ok(Self(entries))
-    }
-
     #[inline]
     fn get(&self, symbol_index: usize) -> Option<VersionIndex> {
         self.0
@@ -121,25 +113,25 @@ pub(crate) struct ELFVersion {
 
 impl ELFVersion {
     pub(crate) fn new<R: RegionAccess>(
-        version_ids_addr: Option<NonZeroUsize>,
-        verneeds: Option<NonZeroUsize>,
-        verdefs: Option<NonZeroUsize>,
+        version_ids: Option<VmOffset>,
+        verneeds: Option<VmOffset>,
+        verdefs: Option<VmOffset>,
         strtab: &ElfStringTable<'static>,
         segments: &ElfSegments<R>,
     ) -> Result<Option<Self>> {
-        let Some(version_ids_addr) = version_ids_addr else {
+        let Some(offset) = version_ids else {
             return Ok(None);
         };
 
-        let version_ids = VersionIndexTable::parse(VmAddr::new(version_ids_addr.get()), segments)?;
+        let version_ids = VersionIndexTable(segments.read_tail_view(offset)?);
         let mut versions = Vec::new();
         versions.resize_with(2, || None);
 
-        if let Some(addr) = verneeds {
-            parse_verneeds(VmAddr::new(addr.get()), strtab, segments, &mut versions)?;
+        if let Some(offset) = verneeds {
+            parse_verneeds(segments.base() + offset, strtab, segments, &mut versions)?;
         }
-        if let Some(addr) = verdefs {
-            parse_verdefs(VmAddr::new(addr.get()), strtab, segments, &mut versions)?;
+        if let Some(offset) = verdefs {
+            parse_verdefs(segments.base() + offset, strtab, segments, &mut versions)?;
         }
 
         Ok(Some(Self {

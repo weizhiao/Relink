@@ -2,17 +2,17 @@ use super::{ObjectSections, SectionLifetime, section::section_ptr, section_entri
 use crate::{
     RelocReason, Result, ShdrError,
     elf::{
-        ElfLayout, ElfRelEntry, ElfRelType, ElfSectionId, ElfSectionType, ElfStringTable,
-        ElfSymbol, ElfSymbolType, ElfWord, SymbolTableView,
+        ElfLayout, ElfRelEntry, ElfRelType, ElfSectionId, ElfStringTable, ElfSymbol, ElfSymbolType,
+        ElfWord, SymbolTableView,
     },
-    image::{RawObject, SymbolLookup, SymbolMap, SymbolName, SyntheticSymbol},
+    image::{RawObject, SymbolLookup, SymbolMap, SyntheticSymbol},
     memory::{ImageMemory, RegionAccess, VmAddr, VmOffset},
     observer::{RelocationObserver, SymbolBindingEvent},
     relocate_context_error,
     relocation::{BindingDeps, RelocationArch, SymbolResolver},
     tls::TlsResolver,
 };
-use core::ptr::NonNull;
+use core::{ffi::CStr, ptr::NonNull};
 
 /// Relocation workspace for relocatable-object symbols.
 pub(crate) struct ObjectSymbolTable<'a, L: ElfLayout> {
@@ -48,7 +48,6 @@ impl<'a, L: ElfLayout> ObjectSymbolTable<'a, L> {
             .ok_or_else(|| ShdrError::malformed("object symbol table is not mapped"))?;
         let strings = sections
             .mapped(ElfSectionId::new(header.sh_link() as usize))
-            .filter(|section| section.section_type() == ElfSectionType::STRTAB)
             .ok_or_else(|| {
                 ShdrError::malformed("object symbol table requires a mapped string table")
             })?;
@@ -185,8 +184,7 @@ impl<'a, L: ElfLayout> ObjectSymbolTable<'a, L> {
         // Objects have no GNU version table and satisfy requests by name.
         let mut exports = SymbolMap::empty();
         exports.ignore_versions();
-        let view = self.view();
-        for (idx, symbol) in self.symbols.iter().enumerate() {
+        for symbol in self.symbols.iter() {
             if !symbol.is_exported() {
                 continue;
             }
@@ -195,21 +193,20 @@ impl<'a, L: ElfLayout> ObjectSymbolTable<'a, L> {
             {
                 continue;
             }
-            insert_export(&mut exports, view.entry(idx).name(), symbol);
+            insert_export(&mut exports, self.strtab.get_cstr(symbol.st_name()), symbol);
         }
         exports
     }
 }
 
 /// Keeps the first definition, except that a strong export replaces a weak one.
-fn insert_export<L: ElfLayout>(exports: &mut SymbolMap<L>, name: &[u8], symbol: &ElfSymbol<L>) {
+fn insert_export<L: ElfLayout>(exports: &mut SymbolMap<L>, name: &CStr, symbol: &ElfSymbol<L>) {
     if exports
-        .lookup(&mut SymbolLookup::new(name))
+        .lookup(&mut SymbolLookup::new(name.to_bytes()))
         .is_some_and(|previous| !previous.is_weak() || symbol.is_weak())
     {
         return;
     }
-    let name = SymbolName::try_from(name).expect("symbol name contains NUL");
     exports.insert(SyntheticSymbol::from_elf(name, symbol, None));
 }
 

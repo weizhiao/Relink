@@ -28,14 +28,16 @@ struct DynamicScanParts {
 }
 
 impl DynamicScanParts {
-    fn new<Arch: RelocationArch>(
+    fn read<Arch: RelocationArch>(
         object: &dyn ElfReader,
         phdrs: &[ElfPhdr<Arch::Layout>],
-    ) -> Result<Self> {
-        let dynamic = phdrs
+    ) -> Result<Option<Self>> {
+        let Some(dynamic) = phdrs
             .iter()
             .find(|header| header.program_type() == ElfProgramType::DYNAMIC)
-            .ok_or(PhdrError::MissingDynamicSection)?;
+        else {
+            return Ok(None);
+        };
         let count = ElfDyn::<Arch::Layout>::entry_count(dynamic.p_filesz())?;
         let entries = object.read_to_vec::<ElfDyn<Arch::Layout>>(dynamic.p_offset(), count)?;
         let parsed = parse_dynamic_entries::<Arch>(&entries)?;
@@ -59,13 +61,13 @@ impl DynamicScanParts {
         let rpath = parsed.rpath_off.map(string).transpose()?;
         let runpath = parsed.runpath_off.map(string).transpose()?;
 
-        Ok(Self {
+        Ok(Some(Self {
             strtab: strtab.into_boxed_slice(),
             needed_libs,
             soname,
             rpath,
             runpath,
-        })
+        }))
     }
 }
 
@@ -87,14 +89,10 @@ fn vaddr_to_file_offset<L: ElfLayout>(
             .checked_add(load.p_filesz())
             .ok_or(DynamicError::AddressOverflow)?;
         if start <= vaddr && end <= file_backed_end {
-            let offset = load
+            return load
                 .p_offset()
                 .checked_add(vaddr - start)
-                .ok_or(DynamicError::AddressOverflow)?;
-            offset
-                .checked_add(len)
-                .ok_or(DynamicError::AddressOverflow)?;
-            return Ok(offset);
+                .ok_or_else(|| DynamicError::AddressOverflow.into());
         }
     }
     Err(PhdrError::malformed("virtual range is outside file-backed PT_LOAD segments").into())
@@ -237,9 +235,7 @@ impl<Arch: RelocationArch> ScannedElf<Arch> {
     ) -> Result<Self> {
         let reader = mapping.reader.as_ref();
         let interp = read_interp(reader, &mapping.phdrs)?;
-        let dynamic = crate::elf::has_dynamic_phdr(&mapping.phdrs)
-            .then(|| DynamicScanParts::new::<Arch>(reader, &mapping.phdrs))
-            .transpose()?;
+        let dynamic = DynamicScanParts::read::<Arch>(reader, &mapping.phdrs)?;
         let section_table = SectionTable::read(reader, &mapping.ehdr)?;
         let metadata = ScannedMetadata {
             mapping,
