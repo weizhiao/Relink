@@ -1,4 +1,4 @@
-use super::{ObjectSections, SectionLifetime, section::section_ptr, section_entries};
+use super::{ObjectSections, SectionLifetime, section_entries, sections::section_ptr};
 use crate::{
     RelocReason, Result, ShdrError,
     elf::{

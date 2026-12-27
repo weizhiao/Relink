@@ -1,7 +1,11 @@
 use super::SectionLifetime;
-use crate::elf::{ElfLayout, ElfSectionId, ElfSectionType, ElfShdr, NativeElfLayout, SectionTable};
+use crate::{
+    ByteRepr, IoError, MmapError, Result,
+    elf::{ElfLayout, ElfSectionId, ElfSectionType, ElfShdr, NativeElfLayout, SectionTable},
+    memory::{ImageMemory, VmAddr},
+};
 use alloc::boxed::Box;
-use core::ops::Deref;
+use core::{mem::align_of, ops::Deref, ptr::NonNull};
 
 /// A relocatable object's [`SectionTable`] and mapping lifetimes after layout.
 ///
@@ -56,4 +60,33 @@ impl<L: ElfLayout> ObjectSections<L> {
             Some((target, rel))
         })
     }
+}
+
+pub(crate) fn section_entries<'a, L: ElfLayout, T: ByteRepr, M: ImageMemory + ?Sized>(
+    memory: &'a M,
+    shdr: &ElfShdr<L>,
+) -> Result<&'a [T]> {
+    let ptr = section_ptr(memory, shdr)?;
+    // The mapping retains the initialized section for the duration of this borrow.
+    Ok(unsafe { ptr.as_ref() })
+}
+
+pub(super) fn section_ptr<L: ElfLayout, T: ByteRepr, M: ImageMemory + ?Sized>(
+    memory: &M,
+    shdr: &ElfShdr<L>,
+) -> Result<NonNull<[T]>> {
+    let len = shdr.sh_size() / size_of::<T>();
+    if len == 0 {
+        return Ok(NonNull::slice_from_raw_parts(NonNull::dangling(), 0));
+    }
+    let ptr = memory
+        .host_ptr_range(VmAddr::new(shdr.sh_addr()), len * size_of::<T>())
+        .ok_or(MmapError::HostPointerUnavailable)?;
+    if !ptr.cast::<T>().as_ptr().is_aligned() {
+        return Err(IoError::UnalignedBuffer {
+            align: align_of::<T>(),
+        }
+        .into());
+    }
+    Ok(NonNull::slice_from_raw_parts(ptr.cast(), len))
 }
