@@ -22,7 +22,7 @@ impl ObjectBackend<Self> for X86Arch {
         }
     }
 
-    fn relocate(
+    unsafe fn relocate(
         &mut self,
         ctx: &ObjectContext<'_, Self>,
         rel: &ElfRelType<Self>,

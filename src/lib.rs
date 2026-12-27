@@ -4,23 +4,26 @@
 //! It maps ELF images from files or memory, performs relocations at runtime, and exposes
 //! typed symbol lookups with Rust lifetimes.
 //!
+//! Only load trusted images and dependencies that match the target ABI.
+//! Relocation may run IFUNC and IRELATIVE resolvers before constructors.
+//! Unloading may run finalizers.
+//!
 //! ## Start with [`Loader`]
 //!
-//! Bind a runtime domain with [`Loader::run`] before loading an image.
+//! [`Loader::run`] binds a [`Domain`] to a loading operation. Choose how to map the input.
 //!
-//! - Use [`loader::LoaderRun::load`] to classify and map dynamic images, static images, and object files.
-//! - Use [`loader::LoaderRun::load_dynamic`] when you want any `PT_DYNAMIC` image, including a dynamic
-//!   `ET_EXEC`.
-//! - Use [`loader::LoaderRun::scan`] and [`loader::LoaderRun::load_scanned`] to split metadata
-//!   discovery from mapping.
-//! - Use `loader::LoaderRun::load_object` to load `ET_REL` object files when the `object` feature is enabled.
-//! - Inputs can come from file paths, [`input::Path`] / [`input::PathBuf`], raw bytes,
-//!   [`input::ElfFile`], or [`input::ElfBinary`].
+//! - [`load`](loader::LoaderRun::load) detects the image type.
+//! - [`load_dynamic`](loader::LoaderRun::load_dynamic) requires a `PT_DYNAMIC` segment.
+//! - [`scan`](loader::LoaderRun::scan) reads metadata before
+//!   [`load_scanned`](loader::LoaderRun::load_scanned) maps the image.
+//! - `load_object` maps an `ET_REL` object with the `object` feature.
 //!
-//! Typed symbols borrow their loaded image. Use [`relocation::RelocatorRun::with_modules`] or
-//! [`image::ModuleScope`] to resolve references against other ELF images and synthetic modules.
+//! Inputs include file paths, raw bytes, [`input::ElfFile`] and [`input::ElfBinary`].
 //!
-//! ## Example
+//! ## Resolving imports with host symbols
+//!
+//! Use [`RelocatorRun::with_modules`](relocation::RelocatorRun::with_modules) to supply
+//! the plugin's imports. This plugin calls `host_double` from its `run` function.
 //!
 //! ```rust,no_run
 //! use elf_loader::{
@@ -41,23 +44,28 @@
 //!         [SyntheticSymbol::function(c"host_double", host_double as *const ())],
 //!     );
 //!
-//!     let lib = Relocator::new()
-//!         .run(Loader::new().run(domain).load_dynamic("path/to/plugin.so")?)
-//!         .with_modules([host])?
-//!         .relocate()?;
+//!     let raw = Loader::new().run(domain).load_dynamic("path/to/host_plugin.so")?;
+//!     let relocator = Relocator::new();
+//!     let relocation = relocator.run(raw).with_modules([host])?;
+//!     // SAFETY: The trusted plugin imports `host_double` with the C ABI above.
+//!     let lib = unsafe { relocation.relocate()? };
 //!
-//!     let run = unsafe { lib.require::<extern "C" fn(i32) -> i32>("run")? };
-//!     assert_eq!(run(21), 42);
+//!     // SAFETY: The plugin exports `int32_t run(int32_t)` with the C ABI.
+//!     let value = unsafe {
+//!         let run = lib.require::<unsafe extern "C" fn(i32) -> i32>("run")?;
+//!         run(21)
+//!     };
+//!     assert_eq!(value, 42);
 //!     Ok(())
 //! }
 //! ```
 //!
-//! ## Loading Dependencies With [`Linker`]
+//! ## Loading dependencies with [`Linker`]
 //!
-//! Use [`Linker::run`] and [`linker::LinkerRun::load`] when you want a reusable [`LinkContext`]
-//! and automatic `DT_NEEDED` loading. The default [`linker::SearchPathResolver`]
-//! opens explicit paths. Configure search paths for bare library names, or implement
-//! [`linker::KeyResolver`] for in-memory images and other sources.
+//! [`LinkerRun::load`](linker::LinkerRun::load) loads `DT_NEEDED` dependencies into
+//! a [`LinkContext`]. The default [`linker::SearchPathResolver`] opens explicit paths.
+//! Configure search paths for bare names or implement [`linker::KeyResolver`] for
+//! in-memory images and other sources.
 //!
 //! ```rust,no_run
 //! use elf_loader::{
@@ -73,28 +81,26 @@
 //!     resolver.push_rpath();
 //!     resolver.push_runpath();
 //!
-//!     let lease = Linker::new()
-//!         .with_resolver(resolver)
-//!         .run()
-//!         .load(&mut context, root)?.lease;
+//!     let linker = Linker::new().with_resolver(resolver);
+//!     // SAFETY: The plugin and its RPATH/RUNPATH dependencies are trusted native builds.
+//!     let lease = unsafe { linker.run().load(&mut context, root)? }.lease;
 //!
-//!     let run = unsafe {
-//!         context
-//!             .module(lease.id())?
-//!             .require::<extern "C" fn() -> i32>("run")?
-//!     };
-//!     let _ = run();
+//!     let module = context.module(lease.id())?;
+//!     // SAFETY: The plugin exports `int32_t run(int32_t)`. The lease covers the call.
+//!     unsafe {
+//!         let run = module.require::<unsafe extern "C" fn(i32) -> i32>("run")?;
+//!         run(21);
+//!     }
 //!     context.release(lease)?;
 //!
 //!     Ok(())
 //! }
 //! ```
 //!
-//! ## Observer Hooks
+//! ## Observer hooks
 //!
-//! Observers are attached to a single loader or linker run, so reusable
-//! [`Loader`] and [`Linker`] configuration can stay immutable while each run
-//! decides which events to inspect or override.
+//! Attach observers to a single run to inspect or override events without
+//! changing the reusable [`Loader`] or [`Linker`].
 //!
 //! ```rust,no_run
 //! use elf_loader::{
@@ -128,26 +134,27 @@
 //! }
 //! ```
 //!
-//! ## Feature Flags
+//! ## Feature flags
 //!
 //! The default `full` feature enables `std`, `object`, and `lazy-binding`.
 //! Disable default features for `no_std` builds. `use-syscall` and `std` are
 //! mutually exclusive.
 //!
-//! - TLS relocation handling is always available. Pass a [`Domain`] to
-//!   [`Loader::run`] or [`LinkContext::new`]. Domains start with TLS disabled;
-//!   use [`Domain::with_tls`] to enable it.
-//! - `lazy-binding`: enables the built-in `NativeLazyBinder`. Custom
-//!   [`lazy::LazyBinder`] implementations are always available. Configure a binder
-//!   with [`Relocator::with_lazy_binder`] and use [`relocation::RelocatorRun::with_binding`]
-//!   with [`relocation::BindingMode::Lazy`] to require lazy binding for one image.
-//! - `object`: enables `loader::LoaderRun::load_object` and relocatable object (`ET_REL`) loading.
-//! - `version`: enables version-aware `get_version` symbol lookups.
-//! - `std`: enables standard-library integration and host-library imports on Linux with glibc or musl.
-//! - `log`, `portable-atomic`, and `use-syscall`: optional integrations for diagnostics and
-//!   specialized targets.
+//! TLS relocation support is always available. Domains start with TLS disabled.
+//! Enable it with [`Domain::with_tls`].
 //!
-//! ## Platforms and Examples
+//! - `lazy-binding` provides `NativeLazyBinder`. Binding stays eager until you
+//!   configure a binder with [`Relocator::with_lazy_binder`]. Custom [`lazy::LazyBinder`]
+//!   implementations work without this feature. See [`relocation::BindingMode`]
+//!   for the effect of lazy binding on GNU RELRO.
+//! - `object` enables `loader::LoaderRun::load_object` and `ET_REL` loading.
+//! - `version` enables versioned symbol lookups with `get_version`.
+//! - `std` enables standard-library integration and host imports on Linux with
+//!   glibc or dynamically linked musl, and on Android API 30 or later.
+//! - `log` enables diagnostics, `portable-atomic` supplies atomic operations,
+//!   and `use-syscall` selects direct Linux system calls.
+//!
+//! ## Platforms and examples
 //!
 //! - The [`examples`](https://github.com/weizhiao/Relink/tree/main/examples) directory
 //!   covers loading from memory, `linker::LinkerRun::load`, observer hooks,

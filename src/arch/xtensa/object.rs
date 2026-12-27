@@ -14,7 +14,7 @@ const R_XTENSA_32_PCREL: u32 = 14;
 const R_XTENSA_SLOT0_OP: u32 = 20;
 
 impl ObjectBackend<Self> for XtensaArch {
-    fn relocate(
+    unsafe fn relocate(
         &mut self,
         ctx: &ObjectContext<'_, Self>,
         rel: &ElfRelType<Self>,

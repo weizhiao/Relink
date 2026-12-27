@@ -147,15 +147,14 @@ fn run_worker(workload: Workload, backend: &str, library_path: &FsPath) {
     let cache = LibraryCache::new(false);
     let hosts = HostLibraries::new(&cache);
     let mut context = hosts.context();
-    let lease = linker
-        .with_resolver(cache.resolver())
-        .run()
-        .load(
+    let lease = unsafe {
+        linker.with_resolver(cache.resolver()).run().load(
             &mut context,
             Path::new(library_path.as_os_str().as_bytes()).into(),
         )
-        .expect("Relink could not load the workload library")
-        .lease;
+    }
+    .expect("Relink could not load the workload library")
+    .lease;
     bench(
         workload,
         backend,

@@ -23,21 +23,16 @@ use crate::{
 };
 use core::{fmt::Debug, ops::Deref};
 
-/// A relocatable ELF object.
-///
-/// This structure represents a relocatable ELF file (typically a `.o` file)
-/// that has been loaded into memory and is ready for relocation. It contains
-/// all the necessary information to perform the relocation process.
+/// A mapped `ET_REL` object ready for relocation.
 pub struct RawObject<
     D: Send + Sync + 'static = (),
     Arch: RelocationArch = NativeArch,
     R: RegionAccess = HostRegion,
     Tls: TlsResolver<Arch> = (),
 > {
-    /// Core component containing basic ELF information.
     pub(crate) core: ElfCore<D, Arch, R, Tls>,
 
-    /// Relocation-only object symbol table.
+    /// Section ID of the symbol table used during relocation.
     pub(crate) symtab_id: ElfSectionId,
 
     /// Rebased section headers paired with their section-name string table.
@@ -133,7 +128,7 @@ where
         self.core.domain()
     }
 
-    fn relocate<Obs, Binder>(
+    unsafe fn relocate<Obs, Binder>(
         self,
         args: RelocateArgs<'_, Arch, Binder>,
         observer: &mut Obs,
@@ -143,6 +138,6 @@ where
         Binder: LazyBinder<Arch> + ?Sized,
     {
         args.binding.check_lazy_support(false)?;
-        self.relocate_impl(args, observer)
+        unsafe { self.relocate_impl(args, observer) }
     }
 }

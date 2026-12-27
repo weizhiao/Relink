@@ -69,6 +69,9 @@ where
     /// Registers an [`ExternalModule`] and acquires a lease for it.
     ///
     /// This is the single-node form of [`insert_batch`](Self::insert_batch).
+    ///
+    /// # Panics
+    /// Panics on overlapping mappings as described by [`Self::insert_batch`].
     #[inline]
     pub fn insert(&mut self, module: ModuleSpec<Meta, Arch>) -> Result<ModuleLease> {
         Ok(self
@@ -90,6 +93,15 @@ where
     /// External handles can be shared across compatible contexts. Dynamic
     /// images must be relocated independently with eager binding. Images
     /// loaded by [`crate::Linker`] belong to their original context.
+    ///
+    /// # Errors
+    /// Rejects incompatible domains, duplicate sources, uninitialized modules
+    /// and missing dependency instances before publishing the batch.
+    ///
+    /// # Panics
+    /// All non-empty ranges must be disjoint, including those of the same
+    /// image and modules already in the context. Overlap panics during
+    /// publication and may leave the context partially updated.
     pub fn insert_batch(
         &mut self,
         modules: impl IntoIterator<Item = ModuleSpec<Meta, Arch>>,

@@ -25,13 +25,16 @@ use super::BindingMode;
 ///     );
 ///
 ///     let raw = Loader::new().run(domain).load_dynamic("plugin.so")?;
-///     let loaded = Relocator::new()
-///         .run(raw)
-///         .with_modules([host])?
-///         .relocate()?;
+///     let relocator = Relocator::new();
+///     let relocation = relocator.run(raw).with_modules([host])?;
+///     // SAFETY: The trusted plugin imports `host_log` with the C ABI above.
+///     let loaded = unsafe { relocation.relocate()? };
 ///
-///     let run = unsafe { loaded.require::<extern "C" fn()>("run")? };
-///     run();
+///     // SAFETY: The plugin exports `int32_t run(int32_t)`.
+///     unsafe {
+///         let run = loaded.require::<unsafe extern "C" fn(i32) -> i32>("run")?;
+///         run(21);
+///     }
 ///     Ok(())
 /// }
 /// ```
@@ -42,7 +45,7 @@ pub struct Relocator<Binder = ()> {
 }
 
 impl Relocator<()> {
-    /// Creates a new empty relocation configuration.
+    /// Uses [`BindingMode::Default`] without a lazy binder, so binding is eager.
     #[inline]
     pub const fn new() -> Self {
         Self {
@@ -62,7 +65,7 @@ impl Default for Relocator<()> {
 impl<Binder> Relocator<Binder> {
     /// Sets the binding policy inherited by relocation runs.
     ///
-    /// `BindingMode::Default` follows the ELF object's binding requirements.
+    /// See [`BindingMode`] for the effect of lazy jump slots on GNU RELRO.
     /// A relocation run may override this policy.
     #[inline]
     pub const fn with_binding(mut self, binding: BindingMode) -> Self {

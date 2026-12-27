@@ -116,11 +116,22 @@ where
     Resolver: KeyResolver<Arch>,
     RelocBinder: LazyBinder<Arch>,
 {
-    /// Loads, commits, and initializes one module and its dependency group.
+    /// Loads and initializes a root and its dependencies. Reusing a root
+    /// acquires another lease without rerunning its constructors.
     ///
-    /// Initialization failure is rolled back before the error is returned. Use
-    /// the staged API when the caller needs to choose another failure policy.
-    pub fn load<Meta, Tls: TlsResolver<Arch>>(
+    /// # Errors
+    /// If initialization fails, the linker rolls back publication. Rollback
+    /// cannot undo external effects of code that has already run.
+    ///
+    /// # Panics
+    /// Overlapping module ranges panic during [`RelocatedLoad::publish`].
+    ///
+    /// # Safety
+    /// The root and its dependencies must be valid for the target ABI.
+    /// Their resolvers, constructors and finalizers must be safe to execute,
+    /// including during rollback and unloading. All requirements of
+    /// [`Self::relocate`] apply to the group.
+    pub unsafe fn load<Meta, Tls: TlsResolver<Arch>>(
         &mut self,
         context: &mut LinkContext<Meta, Arch, Tls>,
         root: Resolver::Root,
@@ -129,10 +140,10 @@ where
         Meta: Default,
     {
         let prepared = self.prepare_load(context, root)?;
-        self.finish_load(context, prepared)
+        unsafe { self.finish_load(context, prepared) }
     }
 
-    fn finish_load<Meta, Tls: TlsResolver<Arch>>(
+    unsafe fn finish_load<Meta, Tls: TlsResolver<Arch>>(
         &mut self,
         context: &mut LinkContext<Meta, Arch, Tls>,
         prepared: PreparedLoad<D, Arch, M::Region, Tls>,
@@ -140,7 +151,7 @@ where
     where
         Meta: Default,
     {
-        let relocated = self.relocate(prepared)?;
+        let relocated = unsafe { self.relocate(prepared)? };
         let published = relocated.publish(context)?;
         match published.initialize() {
             Ok(result) => Ok(result),
@@ -172,10 +183,16 @@ where
         self.prepare_graph(context, caller, key, RootInput::Resolved(resolved))
     }
 
-    /// Loads, commits, and initializes a pre-mapped root dynamic image.
+    /// Loads a pre-mapped root and its dependencies as in [`Self::load`].
+    /// If `key` already names a visible module, the linker reuses it and drops `raw`.
     ///
-    /// Initialization failure is rolled back before the error is returned.
-    pub fn load_mapped<Meta, Tls: TlsResolver<Arch>>(
+    /// # Panics
+    /// Overlapping module ranges panic during [`RelocatedLoad::publish`].
+    ///
+    /// # Safety
+    /// Uphold [`Self::load`]'s requirements and keep borrowed mappings valid
+    /// through finalization.
+    pub unsafe fn load_mapped<Meta, Tls: TlsResolver<Arch>>(
         &mut self,
         context: &mut LinkContext<Meta, Arch, Tls>,
         key: ModuleKey,
@@ -185,7 +202,7 @@ where
         Meta: Default,
     {
         let prepared = self.prepare_mapped(context, key, raw)?;
-        self.finish_load(context, prepared)
+        unsafe { self.finish_load(context, prepared) }
     }
 
     /// Resolves dependencies for a pre-mapped root without relocating it.
@@ -234,7 +251,16 @@ where
     }
 
     /// Relocates a prepared module group without borrowing its link context.
-    pub fn relocate<Tls: TlsResolver<Arch>>(
+    ///
+    /// IFUNC and IRELATIVE resolvers may run here. Constructors run later in
+    /// [`PublishedLoad::initialize`].
+    ///
+    /// # Safety
+    /// Apply the [relocation requirements](crate::relocation::RelocatorRun::relocate)
+    /// to each image in the group.
+    /// Prevent providers from unloading while the group uses them, including
+    /// between stages, during lazy binding and through finalization.
+    pub unsafe fn relocate<Tls: TlsResolver<Arch>>(
         &mut self,
         prepared: PreparedLoad<D, Arch, M::Region, Tls>,
     ) -> Result<RelocatedLoad<Arch>> {
@@ -267,15 +293,15 @@ where
                     ready.push((id, entry));
                     continue;
                 };
-                let loaded = self
+                let run = self
                     .linker
                     .relocator
                     .run(raw)
                     .with_scope(local.clone())?
                     .with_global_scope(&global)?
                     .with_lookup_order(self.lookup_order)
-                    .with_observer(&mut self.observer)
-                    .relocate_for_linker(&symbols)?;
+                    .with_observer(&mut self.observer);
+                let loaded = unsafe { run.relocate_for_linker(&symbols)? };
                 let (module, scope) = loaded.into_linker_parts();
                 let lazy = scope.is_some();
                 lazy_scope = lazy_scope.or(scope);
@@ -363,8 +389,15 @@ pub struct RelocatedLoad<Arch: RelocationArch = NativeArch> {
 impl<Arch: RelocationArch> RelocatedLoad<Arch> {
     /// Publishes this relocated module group into its original context.
     ///
-    /// Published modules are visible to recursive loads but remain
-    /// transactional until their initializers complete.
+    /// Modules become visible to recursive loads immediately. Complete the
+    /// returned [`PublishedLoad`] by initializing it or rolling it back.
+    ///
+    /// # Errors
+    /// Rejects a different context, changed dependencies or conflicting sources.
+    ///
+    /// # Panics
+    /// Overlapping module address ranges panic during publication and may
+    /// leave the context partially updated.
     pub fn publish<Meta, Tls: TlsResolver<Arch>>(
         self,
         context: &mut LinkContext<Meta, Arch, Tls>,
@@ -402,12 +435,16 @@ pub struct LoadResult {
     /// One acquisition of the root, even when the root was already loaded.
     /// Pass this to [`LinkContext::release`] or [`LinkContext::pin`].
     pub lease: ModuleLease,
-    /// Newly published module IDs in load order. Empty when reusing a root.
-    /// Use [`LinkContext::load_group`] for the full dependency group.
+    /// New module IDs in [publication order](LinkContext::load_order).
+    /// Empty for a reused root. Use [`LinkContext::load_group`] for the full group.
     pub modules: Box<[ModuleId]>,
 }
 
-/// A published module group whose initializers have not completed yet.
+/// A published module group awaiting initialization.
+///
+/// Call [`Self::initialize`] or [`Self::rollback`]. Dropping this value leaves
+/// the modules published and the root acquired. If initialization fails, call
+/// [`FailedLoad::rollback`] in the original context before continuing.
 #[must_use = "a published load must be initialized or rolled back"]
 pub struct PublishedLoad<Arch: RelocationArch = NativeArch> {
     lease: ModuleLease,
@@ -430,19 +467,23 @@ where
 }
 
 impl<Arch: RelocationArch> PublishedLoad<Arch> {
-    /// Returns the published root module id.
+    /// Returns the published root module ID.
     #[inline]
     pub const fn id(&self) -> ModuleId {
         self.lease.id()
     }
 
-    /// Returns module ids published by this load operation in load order.
+    /// Returns the new module IDs in [publication order](LinkContext::load_order).
     #[inline]
     pub fn modules(&self) -> &[ModuleId] {
         &self.modules
     }
 
-    /// Executes module initializers in dependency order.
+    /// Runs initializers for newly loaded images in publication order.
+    ///
+    /// # Errors
+    /// Stops at the first error and returns the still-published group as a
+    /// [`FailedLoad`]. Dropping it does not roll back the publication.
     pub fn initialize(self) -> core::result::Result<LoadResult, FailedLoad<Arch>> {
         let result = self
             .initializers

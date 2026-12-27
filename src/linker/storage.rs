@@ -236,7 +236,11 @@ impl ModuleLease {
     }
 }
 
-/// A context rejected a lease-consuming operation. Retry with the original acquisition.
+/// A context rejected a lease, a published load or a failed load.
+///
+/// Retry with [`Self::acquisition`] in the original context. Converting this
+/// error to [`crate::Error`], including via `?`, discards the acquisition
+/// without releasing the lease or rolling back the load.
 #[derive(Debug)]
 pub struct LeaseError<T = ModuleLease> {
     /// Reason the context rejected the acquisition.
@@ -257,7 +261,6 @@ impl<T: fmt::Debug> core::error::Error for LeaseError<T> {
     }
 }
 
-/// Propagating only the underlying error discards the returned acquisition.
 impl<T> From<LeaseError<T>> for crate::Error {
     fn from(rejected: LeaseError<T>) -> Self {
         rejected.error

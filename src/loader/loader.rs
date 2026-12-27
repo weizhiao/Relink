@@ -10,9 +10,9 @@ use core::marker::PhantomData;
 
 /// Reusable ELF loading configuration: architecture, memory mapper, and user-data type.
 ///
-/// Bind a [`Domain`] with [`Loader::run`] to load files or memory. The resulting
-/// raw images require relocation with [`crate::Relocator`]. Use [`crate::Linker`]
-/// to load their `DT_NEEDED` dependencies automatically.
+/// Bind a [`Domain`] with [`Loader::run`] to map files or memory. Relocate dynamic
+/// images and objects with [`crate::Relocator`]. Use [`crate::Linker`] to load
+/// `DT_NEEDED` dependencies automatically.
 ///
 /// Observers and temporary loading state belong to [`LoaderRun`].
 ///
@@ -25,7 +25,8 @@ use core::marker::PhantomData;
 /// let domain = Domain::native(AddressSpaceId::PROCESS);
 /// let mut loader = config.run(domain);
 /// let raw = loader.load_dynamic("path/to/liba.so").unwrap();
-/// let lib = Relocator::new().run(raw).relocate().unwrap();
+/// // SAFETY: This trusted native library needs no external symbols.
+/// let lib = unsafe { Relocator::new().run(raw).relocate() }.unwrap();
 /// ```
 pub struct Loader<D: Send + Sync + 'static = (), Arch = NativeArch, M = DefaultMmap>
 where
@@ -123,9 +124,8 @@ where
         }
     }
 
-    /// Sets the user-data type for dynamic images, initialized with `NewD::default()`.
-    /// Populate it after parsing through
-    /// [`LoadObserver::on_after_load`](crate::observer::LoadObserver::on_after_load).
+    /// Initializes each image's user data with `NewD::default()`.
+    /// Customize it in a [`LoadObserver`](crate::observer::LoadObserver).
     pub fn with_data<NewD>(self) -> Loader<NewD, Arch, M>
     where
         NewD: Default + Send + Sync + 'static,
@@ -164,7 +164,10 @@ where
         self
     }
 
-    /// Sets whether to force static TLS for all loaded modules.
+    /// Requests static storage for dynamic images with a `PT_TLS` segment.
+    /// Static executables and images marked `DF_STATIC_TLS` always request it.
+    /// [`DefaultTlsResolver`](crate::tls::DefaultTlsResolver) cannot allocate
+    /// new static blocks. Supply a capable resolver via [`Domain::with_tls`].
     pub const fn with_static_tls(mut self, enabled: bool) -> Self {
         self.force_static_tls = enabled;
         self

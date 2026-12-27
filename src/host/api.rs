@@ -1,4 +1,4 @@
-//! Import a module through the entry points of its native Linux loader.
+//! Import a module through the entry points of its native loader.
 use super::{HostModule, library::NativeLibrary, native, tls::HostTls};
 use crate::{
     Domain, Result,
@@ -31,7 +31,7 @@ pub(super) type DlClose = unsafe extern "C" fn(*mut c_void) -> c_int;
 type DlError = unsafe extern "C" fn() -> *mut c_char;
 pub(super) type TlsGetAddr = unsafe extern "C" fn(*const TlsIndex) -> *mut u8;
 
-/// Entry points of one native Linux loader.
+/// Entry points of one native loader.
 ///
 /// The module retains the callbacks needed for TLS access and releasing the handle.
 #[derive(Clone, Copy)]

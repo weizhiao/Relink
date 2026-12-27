@@ -7,11 +7,11 @@ use std::ffi::CStr;
 use windows_elf_loader::WinElfLoader;
 
 fn main() {
-    extern "sysv64" fn print(s: *const i8) {
+    unsafe extern "sysv64" fn print(s: *const i8) {
+        // SAFETY: The bundled libraries pass a NUL-terminated string valid for this call.
         let s = unsafe { CStr::from_ptr(s).to_str().unwrap() };
         println!("{}", s);
     }
-    // Symbols required by dynamic library liba.so
     let host = SyntheticModule::new(
         &Domain::native(AddressSpaceId::PROCESS)
             .with_tls(elf_loader::tls::DefaultTlsResolver::new())
@@ -20,18 +20,24 @@ fn main() {
         [SyntheticSymbol::function(c"print", print as *const ())],
     );
     let mut loader: WinElfLoader = WinElfLoader::new();
-    // Load and relocate dynamic library liba.so
-    let liba = Relocator::new()
+    let relocator = Relocator::new();
+    let liba = relocator
         .run(
             loader
                 .load_file(r".\crates\windows-elf-loader\example_dylib\liba.so")
                 .unwrap(),
         )
         .with_modules([host])
-        .unwrap()
-        .relocate()
         .unwrap();
-    // Call function a in liba.so
-    let f = unsafe { liba.require::<extern "sysv64" fn() -> i32>("a").unwrap() };
-    println!("{}", f());
+    // SAFETY: The bundled x86-64 ELF library calls print with the System V ABI.
+    let liba = unsafe { liba.relocate() }.unwrap();
+
+    // SAFETY: liba exports int a(void) with the System V ABI.
+    let value = unsafe {
+        let a = liba
+            .require::<unsafe extern "sysv64" fn() -> i32>("a")
+            .unwrap();
+        a()
+    };
+    println!("{value}");
 }

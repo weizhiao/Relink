@@ -9,9 +9,12 @@ const LIBRARY: &str = concat!(
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::init();
     let mut context = LinkContext::for_process();
-    let loaded = Linker::new()
-        .run()
-        .load(&mut context, PathBuf::from(LIBRARY))?;
+    // SAFETY: The native build of example.c has no external runtime dependencies.
+    let loaded = unsafe {
+        Linker::new()
+            .run()
+            .load(&mut context, PathBuf::from(LIBRARY))
+    }?;
 
     let module = context.module(loaded.lease.id())?;
     // SAFETY: examples/library/example.c defines int example_add(int, int).

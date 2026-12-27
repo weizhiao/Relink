@@ -82,13 +82,20 @@ impl<Arch: RelocationArch> DynamicRelocation<Arch> {
         })
     }
 
-    pub(super) fn apply_relative(&self, memory: &impl ImageMemory) -> Result<()>
+    /// # Safety
+    /// All targets must be exclusively writable. Words used as addends must
+    /// also be initialized and readable. The counted prefix must be relative.
+    pub(super) unsafe fn apply_relative(&self, memory: &impl ImageMemory) -> Result<()>
     where
         <Arch::Layout as ElfLayout>::Word: ByteRepr,
     {
         // Keep RELR ahead of ordinary entries when both encodings are present.
-        relocate_relr::<Arch::Layout, _>(&self.relr, memory)?;
-        relocate_relative::<Arch, _>(&self.relative, memory)
+        unsafe { relocate_relr::<Arch::Layout>(&self.relr, memory)? };
+        for entry in self.relative.iter() {
+            debug_assert_eq!(entry.r_type(), Arch::RELATIVE);
+            unsafe { Arch::apply_relative(entry, memory)? };
+        }
+        Ok(())
     }
 
     pub(super) fn has_other_relocations(&self) -> bool {
@@ -100,29 +107,11 @@ impl<Arch: RelocationArch> DynamicRelocation<Arch> {
     }
 }
 
-/// Applies `R_*_RELATIVE` entries from a regular `REL`/`RELA` relocation table.
-///
-/// The input slice is expected to contain only relative relocations, such as the
-/// prefix described by `DT_RELCOUNT`/`DT_RELACOUNT`. Entry types are only
-/// checked in debug builds.
-pub fn relocate_relative<Arch, Memory>(rel: &[ElfRelType<Arch>], memory: &Memory) -> Result<()>
+/// # Safety
+/// Each decoded offset must identify an initialized, readable and exclusively
+/// writable target word in `memory`.
+unsafe fn relocate_relr<L: ElfLayout>(relr: &[ElfRelr<L>], memory: &impl ImageMemory) -> Result<()>
 where
-    Arch: RelocationArch,
-    Memory: ImageMemory,
-    <Arch::Layout as ElfLayout>::Word: ByteRepr,
-{
-    for entry in rel {
-        debug_assert_eq!(entry.r_type(), Arch::RELATIVE);
-        Arch::apply_relative(entry, memory)?;
-    }
-    Ok(())
-}
-
-/// Applies `RELR` compact relative relocation entries.
-pub fn relocate_relr<L, Memory>(relr: &[ElfRelr<L>], memory: &Memory) -> Result<()>
-where
-    L: ElfLayout,
-    Memory: ImageMemory,
     L::Word: ByteRepr,
 {
     let base = memory.base();

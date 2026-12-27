@@ -100,30 +100,33 @@ impl<
         Self { core, scope }
     }
 
-    /// Returns the relocation lookup scope retained by this module.
+    /// Returns the full local lookup scope retained by this module.
     #[inline]
     pub const fn scope(&self) -> &ModuleScope<Arch> {
         &self.scope
     }
 
-    /// Returns a mutable reference to the user-defined data.
+    /// Returns mutable user data only if the core has no other strong or weak references.
     #[inline]
     pub fn user_data_mut(&mut self) -> Option<&mut D> {
         self.core.user_data_mut()
     }
 
-    /// Looks up an optional export. A missing name returns `Ok(None)`.
-    /// Use [`Self::require`] for a symbol the caller needs.
+    /// Looks up an export by name, returning `Ok(None)` if absent.
     ///
     /// # Safety
-    /// `T` must match the symbol's type and calling convention. Use TLS
-    /// addresses only on the resolving thread while the module is alive.
-    /// Names must not contain NUL bytes.
+    /// `T` must match the export as required by [`Symbol::from_raw`]. Pass `name`
+    /// without NUL bytes. The module must be ready for lookup, including any
+    /// IFUNC calls. Keep it initialized while using copied pointers. Use TLS
+    /// addresses only on the resolving thread.
     ///
     /// ```no_run
     /// # fn inspect(lib: &elf_loader::image::LoadedCore) -> elf_loader::Result<()> {
-    /// if let Some(counter) = unsafe { lib.get::<*const u32>("counter") }? {
-    ///     let value = unsafe { **counter };
+    /// // SAFETY: If exported, `counter` is an initialized, read-only uint32_t.
+    /// unsafe {
+    ///     if let Some(counter) = lib.get::<*const u32>("counter")? {
+    ///         let value = **counter;
+    ///     }
     /// }
     /// # Ok(())
     /// # }
@@ -143,8 +146,11 @@ impl<
     ///
     /// ```no_run
     /// # fn run(lib: &elf_loader::image::LoadedCore) -> elf_loader::Result<()> {
-    /// let entry = unsafe { lib.require::<extern "C" fn()>("entry") }?;
-    /// entry();
+    /// // SAFETY: The library exports `void entry(void)` with the C ABI.
+    /// unsafe {
+    ///     let entry = lib.require::<unsafe extern "C" fn()>("entry")?;
+    ///     entry();
+    /// }
     /// # Ok(())
     /// # }
     /// ```
@@ -153,14 +159,14 @@ impl<
     }
 
     /// Looks up an export by name and version, returning `Ok(None)` if absent.
-    /// Pass the version without a trailing NUL.
     ///
     /// # Safety
-    /// The requirements of [`Self::get`] apply.
+    /// The requirements of [`Self::get`] apply. Pass `version` without NUL bytes.
     ///
     /// ```no_run
     /// # fn lookup(lib: &elf_loader::image::LoadedCore) -> elf_loader::Result<()> {
-    /// let entry = unsafe { lib.get_version::<extern "C" fn()>("entry", "1.0") }?;
+    /// // SAFETY: Version 1.0 of `entry` has the C signature `void entry(void)`.
+    /// let entry = unsafe { lib.get_version::<unsafe extern "C" fn()>("entry", "1.0") }?;
     /// # Ok(())
     /// # }
     /// ```
@@ -225,8 +231,8 @@ where
     }
 
     #[inline]
-    fn resolve_symbol(&self, symbol: &ElfSymbol<Arch::Layout>) -> Result<VmAddr> {
-        self.core.resolve_symbol(symbol)
+    unsafe fn resolve_symbol(&self, symbol: &ElfSymbol<Arch::Layout>) -> Result<VmAddr> {
+        unsafe { self.core.resolve_symbol(symbol) }
     }
 
     #[inline]

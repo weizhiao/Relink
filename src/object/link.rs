@@ -23,7 +23,7 @@ where
     R: RegionAccess,
     Tls: TlsResolver<Arch>,
 {
-    pub(crate) fn relocate_impl<Obs, Binder>(
+    pub(crate) unsafe fn relocate_impl<Obs, Binder>(
         self,
         args: RelocateArgs<'_, Arch, Binder>,
         observer: &mut Obs,
@@ -110,7 +110,7 @@ where
                 if !observer.on_relocation_pre(&mut event)?.is_unhandled() {
                     continue;
                 }
-                if let Err(err) = backend.relocate(&ctx, rel, place)
+                if let Err(err) = unsafe { backend.relocate(&ctx, rel, place) }
                     && observer.on_relocation_post(&mut event)?.is_unhandled()
                 {
                     return Err(err);

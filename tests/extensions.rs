@@ -104,14 +104,18 @@ fn observe_dynamic_and_object() -> Result<()> {
 
     let relocator = Relocator::new();
     let mut observer = Observe;
-    let dynamic = relocator
-        .run(dynamic)
-        .with_observer(&mut observer)
-        .relocate()?;
-    let object = relocator
-        .run(object)
-        .with_observer(&mut observer)
-        .relocate()?;
+    let dynamic = unsafe {
+        relocator
+            .run(dynamic)
+            .with_observer(&mut observer)
+            .relocate()
+    }?;
+    let object = unsafe {
+        relocator
+            .run(object)
+            .with_observer(&mut observer)
+            .relocate()
+    }?;
     // The constructor normally sets points to 40. The object also hides its exports.
     let points = unsafe { dynamic.require::<extern "C" fn() -> i32>("points") }?;
     assert_eq!(points(), 0);
@@ -208,10 +212,12 @@ fn object_section_lifetimes() -> Result<()> {
         calls: Arc::new(AtomicUsize::new(0)),
         temporary: None,
     };
-    let object = Relocator::new()
-        .run(raw)
-        .with_observer(&mut observer)
-        .relocate()?;
+    let object = unsafe {
+        Relocator::new()
+            .run(raw)
+            .with_observer(&mut observer)
+            .relocate()
+    }?;
     assert_eq!(observer.temporary, Some(expected));
     assert!(unsafe { object.get::<*const i32>("discarded") }?.is_none());
     assert!(unsafe { object.get::<*const i32>("temporary") }?.is_none());
@@ -224,15 +230,17 @@ fn object_section_lifetimes() -> Result<()> {
     drop(handle);
     assert_eq!(observer.calls.load(Ordering::Relaxed), 2);
 
-    let rejected = Relocator::new()
-        .run(run.load_object(path)?)
-        .with_observer(RejectInit)
-        .relocate()
-        .unwrap_err();
+    let rejected = unsafe {
+        Relocator::new()
+            .run(run.load_object(path)?)
+            .with_observer(RejectInit)
+            .relocate()
+    }
+    .unwrap_err();
     assert!(rejected.to_string().contains("init rejected"), "{rejected}");
 
     let raw = run.load_object(compile_object("referenced.o", "-DKEEP=1"))?;
-    let error = Relocator::new().run(raw).relocate().unwrap_err();
+    let error = unsafe { Relocator::new().run(raw).relocate() }.unwrap_err();
     assert!(error.to_string().contains("unmapped section"), "{error}");
     Ok(())
 }
@@ -265,11 +273,13 @@ fn override_constructor_call() -> Result<()> {
     let raw = Loader::new()
         .run(Domain::native(AddressSpaceId::PROCESS))
         .load_dynamic(ElfBinary::new("embedded.so", &bytes))?;
-    let library = Relocator::new()
-        .run(raw)
-        .with_binding(BindingMode::Eager)
-        .with_observer(OverrideAdd)
-        .relocate()?;
+    let library = unsafe {
+        Relocator::new()
+            .run(raw)
+            .with_binding(BindingMode::Eager)
+            .with_observer(OverrideAdd)
+            .relocate()
+    }?;
 
     // The constructor stores example_add(3, 4). The override multiplies them.
     let value = unsafe { library.require::<extern "C" fn() -> i32>("example_value") }?;
@@ -305,7 +315,7 @@ fn retry_failed_load_rollback() -> Result<()> {
     let mut owner = LinkContext::for_process();
     let mut other = LinkContext::for_process();
     let prepared = run.prepare_load(&mut owner, path)?;
-    let published = run.relocate(prepared)?.publish(&mut owner)?;
+    let published = unsafe { run.relocate(prepared) }?.publish(&mut owner)?;
     assert_eq!(published.modules(), &[published.id()]);
     assert!(!owner.module(published.id())?.state().is_initialized());
     let published = published.rollback(&mut other).unwrap_err().acquisition;
@@ -340,12 +350,14 @@ fn late_host_symbol() -> Result<()> {
     let raw = Loader::new()
         .run(context.domain().clone())
         .load_dynamic(path)?;
-    let plugin = Relocator::new()
-        .with_lazy_binder(NativeLazyBinder::new())
-        .run(raw)
-        .with_binding(BindingMode::Lazy)
-        .with_global_scope(context.global_scope())?
-        .relocate()?;
+    let plugin = unsafe {
+        Relocator::new()
+            .with_lazy_binder(NativeLazyBinder::new())
+            .run(raw)
+            .with_binding(BindingMode::Lazy)
+            .with_global_scope(context.global_scope())?
+            .relocate()
+    }?;
 
     let host = SyntheticModule::new(
         context.domain(),
@@ -382,11 +394,13 @@ fn lazy_constructor_calls_plt() -> Result<()> {
     let raw = Loader::new()
         .run(Domain::native(AddressSpaceId::PROCESS))
         .load_dynamic(path)?;
-    let library = Relocator::new()
-        .with_lazy_binder(NativeLazyBinder::new())
-        .run(raw)
-        .with_binding(BindingMode::Lazy)
-        .relocate()?;
+    let library = unsafe {
+        Relocator::new()
+            .with_lazy_binder(NativeLazyBinder::new())
+            .run(raw)
+            .with_binding(BindingMode::Lazy)
+            .relocate()
+    }?;
     let value = unsafe { library.require::<extern "C" fn() -> i32>("example_value") }?;
     assert_eq!(value(), 7);
     Ok(())
@@ -433,7 +447,7 @@ fn lazy_lookup_retains_original_group() -> Result<()> {
             .with_binding(BindingMode::Lazy)
     });
     let mut context = LinkContext::for_process();
-    let root_lease = linker.run().load(&mut context, root)?.lease;
+    let root_lease = unsafe { linker.run().load(&mut context, root) }?.lease;
     let root = root_lease.id();
     let plugin = context.module(root)?.direct_deps().next().unwrap();
     let lease = context.acquire(plugin)?;
@@ -470,11 +484,13 @@ fn relro_is_read_only_without_jump_slots() -> Result<()> {
         .find(|p| p.program_type() == ElfProgramType::GNU_RELRO)
         .unwrap();
     let addr = (raw.memory().base() + relro.p_vaddr()).get();
-    let library = Relocator::new()
-        .with_lazy_binder(NativeLazyBinder::new())
-        .run(raw)
-        .with_binding(BindingMode::Lazy)
-        .relocate()?;
+    let library = unsafe {
+        Relocator::new()
+            .with_lazy_binder(NativeLazyBinder::new())
+            .run(raw)
+            .with_binding(BindingMode::Lazy)
+            .relocate()
+    }?;
     let maps = fs::read_to_string("/proc/self/maps").unwrap();
     let permissions = maps.lines().find_map(|line| {
         let mut fields = line.split_whitespace();

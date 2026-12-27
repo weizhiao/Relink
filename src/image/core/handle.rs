@@ -10,18 +10,13 @@ use crate::{
 };
 use core::{fmt::Debug, ops::Deref};
 
-/// A non-owning reference to an [`ElfCore`].
-///
-/// `ElfCoreRef` holds a weak reference to the shared core allocation. It is useful
-/// when you want to avoid extending the lifetime of a loaded image unnecessarily
-/// or need to detect when the image has been dropped.
+/// A weak reference to an [`ElfCore`] that does not keep the image alive.
 pub struct ElfCoreRef<
     D: Send + Sync + 'static = (),
     Arch: RelocationArch = NativeArch,
     R: RegionAccess = HostRegion,
     Tls: TlsResolver<Arch> = (),
 > {
-    /// Weak reference to the shared core allocation.
     inner: Weak<ElfModule<D, Arch, R, Tls>>,
 }
 
@@ -40,11 +35,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
 impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
     ElfCoreRef<D, Arch, R, Tls>
 {
-    /// Attempts to upgrade the weak pointer to an [`ElfCore`].
-    ///
-    /// # Returns
-    /// * `Some(ElfCore)` - If the component is still alive and the upgrade is successful.
-    /// * `None` - If the [`ElfCore`] has been dropped.
+    /// Returns an owning handle if the core still has a strong reference.
     pub fn upgrade(&self) -> Option<ElfCore<D, Arch, R, Tls>> {
         self.inner.upgrade().map(|inner| ElfCore { inner })
     }
@@ -90,7 +81,7 @@ impl<
         }
     }
 
-    /// Returns a mutable reference to the user-defined data.
+    /// Returns mutable user data only if the core has no other strong or weak references.
     #[inline]
     pub fn user_data_mut(&mut self) -> Option<&mut D> {
         Arc::get_mut(&mut self.inner).map(|inner| &mut inner.user_data)
@@ -155,7 +146,6 @@ impl<
 impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>> Debug
     for ElfCore<D, Arch, R, Tls>
 {
-    /// Formats the ElfCore for debugging purposes.
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("ElfCore")
             .field("path", &self.inner.search.path())

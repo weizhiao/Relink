@@ -18,7 +18,7 @@ impl ObjectBackend<Self> for ArmArch {
             _ => SlotKind::None,
         }
     }
-    fn relocate(
+    unsafe fn relocate(
         &mut self,
         ctx: &ObjectContext<'_, Self>,
         rel: &ElfRelType<Self>,

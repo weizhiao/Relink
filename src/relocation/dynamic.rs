@@ -22,7 +22,7 @@ use alloc::{collections::BTreeMap, vec};
 impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
     RawDynamic<D, Arch, R, Tls>
 {
-    pub(crate) fn relocate_impl<Obs, Binder>(
+    pub(crate) unsafe fn relocate_impl<Obs, Binder>(
         self,
         mut args: RelocateArgs<'_, Arch, Binder>,
         observer: &mut Obs,
@@ -40,7 +40,8 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
             .unwrap_or_else(|| ModuleScope::new(self.domain_id()));
         let lazy = self.prepare_lazy_binding(&args, &scope)?;
         let tables = self.relocation();
-        tables.apply_relative(self.segments())?;
+        // SAFETY: the caller guarantees valid, exclusive relocation targets for this image.
+        unsafe { tables.apply_relative(self.segments())? };
 
         // Keep the global providers alive through installation of binding effects.
         let needs_resolver = tables.has_other_relocations();
@@ -163,12 +164,12 @@ where
             let kind = rel.r_type();
             if kind == Arch::RELATIVE {
                 // Uncounted relative entries, including Android packed relocations.
-                Arch::apply_relative(rel, memory)?;
+                unsafe { Arch::apply_relative(rel, memory)? };
                 continue;
             }
             let outcome = if kind == Arch::GOT || kind == Arch::SYMBOLIC {
                 if let Some(addr) = self.bind_symbol_addr(rel)? {
-                    let addend = rel.read_addend(memory, place)?;
+                    let addend = unsafe { rel.read_addend(memory, place)? };
                     self.write_word(place, addr.wrapping_add_signed(addend).get())?;
                     continue;
                 }
@@ -223,10 +224,9 @@ where
     ) -> Result<RelocOutcome> {
         if Arch::IRELATIVE == Some(rel.r_type()) {
             let memory = self.core.segments();
-            let addend = rel.read_addend(memory, place)?;
-            let resolved = self
-                .core
-                .resolve_ifunc(memory.base().wrapping_add_signed(addend))?;
+            let addend = unsafe { rel.read_addend(memory, place)? };
+            let resolver = memory.base().wrapping_add_signed(addend);
+            let resolved = unsafe { self.core.resolve_ifunc(resolver)? };
             self.write_word(place, resolved.get())?;
             Ok(RelocOutcome::Applied)
         } else if is_tls {
@@ -242,7 +242,7 @@ where
         if let Some((definition, effect)) = self.resolver.find_copy(&target)
             && let Some((symbol, source)) = definition.definition(&**self.core)
         {
-            let addr = source.resolve_symbol(symbol)?;
+            let addr = unsafe { source.resolve_symbol(symbol)? };
             let mut bytes = vec![0; target.symbol().st_size()];
             unsafe {
                 source.memory().read_bytes(addr, &mut bytes)?;

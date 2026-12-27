@@ -1,8 +1,8 @@
-//! Import libraries managed by the native Linux loader into a Relink scope.
+//! Import libraries managed by the native loader into a Relink scope.
 //!
-//! Available with `std` on Linux with glibc or dynamically linked musl, and on
-//! Android from API level 30. Imports retain the native handle and expose global/weak function, object and TLS
-//! exports, including GNU symbol versions with the `version` feature.
+//! Requires `std` on Linux with glibc or dynamically linked musl, or Android API 30+.
+//! Imports retain the native handle and expose global and weak functions, objects
+//! and TLS symbols. The `version` feature also exposes GNU symbol versions.
 //! On Linux, programs that interpose libdl can use `HostApi::discover` during startup to find
 //! the original entry points before calling [`HostApi::open`].
 //! Libraries are opened locally and are never added to a Relink scope implicitly.
@@ -14,6 +14,7 @@
 //! # fn main() -> Result<()> {
 //! let domain = Domain::native(AddressSpaceId::PROCESS)
 //!     .with_tls(DefaultTlsResolver::new())?;
+//! // SAFETY: The path names a trusted library for this process's native loader.
 //! let module = unsafe { host::HostApi::default().open(&domain, "/path/to/libhost.so")? };
 //! // Pass `module` to RelocatorRun::with_modules or insert it in a LinkContext.
 //! # Ok(())

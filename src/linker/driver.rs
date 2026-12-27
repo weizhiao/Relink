@@ -41,13 +41,14 @@ use core::marker::PhantomData;
 ///     let mut context = LinkContext::for_process();
 ///
 ///     let mut run = linker.run();
-///     let lease = run.load(&mut context, PathBuf::from("libplugin.so"))?.lease;
-///     let entry = unsafe {
-///         context
-///             .module(lease.id())?
-///             .require::<extern "C" fn()>("plugin_entry")?
-///     };
-///     entry();
+///     // SAFETY: The plugin directory contains trusted, ABI-compatible libraries.
+///     let lease = unsafe { run.load(&mut context, PathBuf::from("libplugin.so"))? }.lease;
+///     let module = context.module(lease.id())?;
+///     // SAFETY: The plugin exports `void plugin_entry(void)` and its lease is live.
+///     unsafe {
+///         let entry = module.require::<unsafe extern "C" fn()>("plugin_entry")?;
+///         entry();
+///     }
 ///     context.release(lease)?;
 ///     Ok(())
 /// }

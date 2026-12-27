@@ -144,8 +144,12 @@ pub trait ElfRelEntry<L: ElfLayout = NativeElfLayout> {
     fn r_symbol(&self) -> usize;
     /// Returns the relocation target offset.
     fn r_offset(&self) -> VmOffset;
-    /// Reads the relocation addend, loading implicit addends from the relocation place.
-    fn read_addend<Memory>(&self, memory: &Memory, place: VmAddr) -> Result<isize>
+    /// Returns the explicit addend or reads an implicit addend from `place`.
+    ///
+    /// # Safety
+    /// For implicit addends, `place` must refer to an initialized, readable
+    /// target word in `memory` with no concurrent writes.
+    unsafe fn read_addend<Memory>(&self, memory: &Memory, place: VmAddr) -> Result<isize>
     where
         Memory: ImageMemory + ?Sized,
         L::Word: ByteRepr;
@@ -180,7 +184,7 @@ impl<L: ElfLayout> ElfRelEntry<L> for ElfRela<L> {
     }
 
     #[inline]
-    fn read_addend<Memory>(&self, _memory: &Memory, _place: VmAddr) -> Result<isize>
+    unsafe fn read_addend<Memory>(&self, _memory: &Memory, _place: VmAddr) -> Result<isize>
     where
         Memory: ImageMemory + ?Sized,
         L::Word: ByteRepr,
@@ -214,7 +218,7 @@ impl<L: ElfLayout> ElfRelEntry<L> for ElfRel<L> {
     }
 
     #[inline]
-    fn read_addend<Memory>(&self, memory: &Memory, place: VmAddr) -> Result<isize>
+    unsafe fn read_addend<Memory>(&self, memory: &Memory, place: VmAddr) -> Result<isize>
     where
         Memory: ImageMemory + ?Sized,
         L::Word: ByteRepr,

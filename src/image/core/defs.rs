@@ -172,7 +172,9 @@ where
             };
             let finalizer = lifecycle.finalizer();
             let executor = self.domain.executor();
-            finalizer.run(self.name(), &self.segments, |ctx, addr| {
+            // SAFETY: The relocation contract covers finalizers. They run
+            // before the image and its dependencies are released.
+            finalizer.run(self.name(), &self.segments, |ctx, addr| unsafe {
                 executor.call_fini(ctx, addr)
             })
         })
@@ -192,7 +194,7 @@ pub struct ElfModule<
     Tls: TlsResolver<Arch> = (),
 > {
     /// Stable runtime state used by code paths that should not depend on this
-    /// struct's generic layout. Arc::new_cyclic records the module's final address
+    /// struct's generic layout. `Arc::new_cyclic` records the module's final address
     /// during construction, before the runtime is used or lazy bindings are prepared.
     pub(crate) runtime: CoreRuntime<Arch>,
 
@@ -292,7 +294,9 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
             .expect("lifecycle must be installed before initialization")
             .initializer();
         let executor = self.domain.executor();
-        initializer.run(self.name(), memory, |ctx, addr| {
+        // SAFETY: The relocation contract covers these initializers even
+        // when the linker defers their execution until after publication.
+        initializer.run(self.name(), memory, |ctx, addr| unsafe {
             executor.call_init(ctx, addr)
         })
     }
@@ -351,11 +355,13 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
 
     #[cold]
     #[inline(never)]
-    pub(crate) fn resolve_ifunc(&self, resolver: VmAddr) -> Result<VmAddr> {
-        self.domain.executor().resolve_ifunc(
-            CodeContext::<Arch>::new(self.search.name(), &self.segments),
-            resolver,
-        )
+    pub(crate) unsafe fn resolve_ifunc(&self, resolver: VmAddr) -> Result<VmAddr> {
+        unsafe {
+            self.domain.executor().resolve_ifunc(
+                CodeContext::<Arch>::new(self.search.name(), &self.segments),
+                resolver,
+            )
+        }
     }
 }
 
@@ -382,7 +388,7 @@ where
     }
 
     #[inline]
-    fn resolve_symbol(&self, symbol: &ElfSymbol<Arch::Layout>) -> Result<VmAddr> {
+    unsafe fn resolve_symbol(&self, symbol: &ElfSymbol<Arch::Layout>) -> Result<VmAddr> {
         if symbol.symbol_type() == ElfSymbolType::TLS {
             return self.resolve_tls_symbol(symbol.st_value());
         }
@@ -392,7 +398,7 @@ where
             self.segments.base() + VmOffset::new(symbol.st_value())
         };
         if symbol.symbol_type() == ElfSymbolType::GNU_IFUNC {
-            self.resolve_ifunc(addr)
+            unsafe { self.resolve_ifunc(addr) }
         } else {
             Ok(addr)
         }
@@ -441,9 +447,10 @@ unsafe impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls
 
 /// A typed symbol retrieved from a loaded ELF module.
 ///
-/// `Symbol` provides safe access to a function or variable within a loaded library.
-/// It carries a lifetime marker `'lib` to ensure that the symbol cannot outlive
-/// the library it was loaded from, preventing use-after-free errors.
+/// `T` is a pointer, such as `*const u32` for a data symbol or
+/// `unsafe extern "C" fn(i32) -> i32` for a function. Dereferencing the
+/// handle yields the pointer itself. Only the handle borrows the module.
+/// Keep the module initialized while using any pointer copied out of it.
 #[derive(Debug, Clone)]
 pub struct Symbol<'lib, T: 'lib> {
     /// Raw pointer to the symbol's memory location.
@@ -468,20 +475,30 @@ impl<'lib, T> Symbol<'lib, T> {
     /// Creates a symbol handle from a raw runtime address.
     ///
     /// # Safety
-    /// The caller must ensure `ptr` points to a valid symbol of type `T`
-    /// and that the referenced code or data outlives `'lib`.
+    /// The address must be a valid value of the pointer type `T` with the
+    /// correct data layout or function signature and ABI. The representation
+    /// must match a raw pointer. The size and alignment checks alone cannot
+    /// verify this. The code or data must remain valid for `'lib`. Use TLS
+    /// pointers only on the thread that resolved them.
     #[inline]
     pub unsafe fn from_raw(ptr: *mut ()) -> Self {
+        const {
+            assert!(
+                size_of::<T>() == size_of::<*mut ()>(),
+                "symbol type must be pointer-sized"
+            );
+            assert!(
+                align_of::<T>() <= align_of::<*mut ()>(),
+                "symbol type requires stricter alignment than a pointer"
+            );
+        }
         Self {
             ptr,
             pd: PhantomData,
         }
     }
 
-    /// Consumes the `Symbol` and returns its raw memory address.
-    ///
-    /// # Returns
-    /// A raw pointer to the symbol data.
+    /// Returns the address without retaining the module or tracking its lifetime.
     pub fn into_raw(self) -> *const () {
         self.ptr
     }

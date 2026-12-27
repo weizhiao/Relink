@@ -44,11 +44,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Relink loads zlib and uses the imported host libc to satisfy its dependency.
     let resolver = SearchPathResolver::with_config(main.search(), SearchConfig::new().cache(cache));
-    let lease = Linker::new()
-        .with_resolver(resolver)
-        .run()
-        .load(&mut context, path)?
-        .lease;
+    // SAFETY: We assume a trusted native zlib and dependencies, even when
+    // the caller supplies the path instead of using the system cache.
+    let lease = unsafe {
+        Linker::new()
+            .with_resolver(resolver)
+            .run()
+            .load(&mut context, path)
+    }?
+    .lease;
     let module = context.module(lease.id())?;
     // SAFETY: zlibVersion has this C ABI and returns a static, NUL-terminated string.
     let version = unsafe {

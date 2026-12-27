@@ -79,27 +79,24 @@ pub(crate) struct DynamicInfo<Arch: RelocationArch = NativeArch> {
     pub(crate) symbolic: bool,
 }
 
-/// Extra data associated with ELF objects during relocation
-///
-/// This structure holds additional data that is needed during the relocation
-/// process but is not part of the core ELF object structure.
+/// Metadata retained until relocation completes.
 struct ElfExtraData<Arch: RelocationArch = NativeArch> {
     /// The image's binding policy before any caller override.
     bind_now: bool,
 
-    /// Dynamic relocation information (rela.dyn and rela.plt)
+    /// Dynamic and PLT relocation tables.
     relocation: DynamicRelocation<Arch>,
 
-    /// GNU_RELRO memory protection.
+    /// `PT_GNU_RELRO` protection range.
     relro: Option<MemoryProtection>,
 
     /// Runtime address of the dynamic section.
     dynamic_addr: VmAddr,
 
-    /// Runtime address of the DT_DEBUG entry, when present.
+    /// Runtime address of the `DT_DEBUG` entry, when present.
     dt_debug_addr: Option<VmAddr>,
 
-    /// Runtime address of the DT_PLTGOT entry, when present.
+    /// Runtime GOT address specified by `DT_PLTGOT`.
     got_plt: Option<VmAddr>,
 
     /// Initialization functions to resolve after relocation.
@@ -129,11 +126,9 @@ pub struct RawDynamic<
     D: Send + Sync + 'static,
     Arch: RelocationArch,
 {
-    /// PT_INTERP segment value (interpreter path).
+    /// Interpreter path from `PT_INTERP`.
     interp: Option<&'static [u8]>,
-    /// Core component containing the basic ELF object information
     module: ElfCore<D, Arch, R, Tls>,
-    /// Extra data needed for relocation
     extra: ElfExtraData<Arch>,
 }
 
@@ -152,7 +147,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
 impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsResolver<Arch>>
     RawDynamic<D, Arch, R, Tls>
 {
-    /// Converts this object into its core component.
+    /// Discards relocation metadata and returns the core without running constructors.
     #[inline]
     pub fn into_core(self) -> ElfCore<D, Arch, R, Tls> {
         self.module
@@ -177,17 +172,13 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         self.interp
     }
 
-    /// Gets the program headers of the ELF object
+    /// Returns the program headers.
     pub fn phdrs(&self) -> &[ElfPhdr<Arch::Layout>] {
         self.module
             .phdrs()
             .expect("raw dynamic image should always carry program headers")
     }
 
-    /// Gets the dynamic relocation information
-    ///
-    /// # Returns
-    /// A reference to the DynamicRelocation structure
     #[inline]
     pub(crate) fn relocation(&self) -> &DynamicRelocation<Arch> {
         &self.extra.relocation
@@ -200,19 +191,12 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         Ok(LifecycleHandlers::from_elf(init, fini))
     }
 
-    /// Gets the GNU_RELRO memory protection.
-    ///
-    /// # Returns
-    /// An optional reference to the protection range.
     #[inline]
     pub(crate) fn relro(&self) -> Option<&MemoryProtection> {
         self.extra.relro.as_ref()
     }
 
-    /// Gets a mutable reference to the user data
-    ///
-    /// # Returns
-    /// An optional mutable reference to the user data
+    /// Returns mutable user data only if the core has no other strong or weak references.
     #[inline]
     pub fn user_data_mut(&mut self) -> Option<&mut D> {
         self.module.user_data_mut()
@@ -379,7 +363,7 @@ where
         self.module.domain()
     }
 
-    fn relocate<Obs, Binder>(
+    unsafe fn relocate<Obs, Binder>(
         self,
         args: RelocateArgs<'_, Arch, Binder>,
         observer: &mut Obs,
@@ -388,6 +372,6 @@ where
         Obs: RelocationObserver<Arch> + ?Sized,
         Binder: LazyBinder<Arch> + ?Sized,
     {
-        self.relocate_impl(args, observer)
+        unsafe { self.relocate_impl(args, observer) }
     }
 }

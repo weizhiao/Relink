@@ -48,7 +48,7 @@ impl Drop for InitializationGuard<'_> {
 }
 
 #[inline]
-pub(super) fn lookup_symbol<Arch>(
+pub(super) unsafe fn lookup_symbol<Arch>(
     module: &dyn Module<Arch>,
     lookup: &mut SymbolLookup<'_>,
 ) -> Result<Option<VmAddr>>
@@ -61,7 +61,8 @@ where
     if !symbol.is_exported() {
         return Ok(None);
     }
-    module.resolve_symbol(symbol).map(Some)
+    // The lookup selected this module's own export. The caller permits resolver execution.
+    unsafe { module.resolve_symbol(symbol) }.map(Some)
 }
 
 /// Tracks a module's identity, domain, lifecycle, and runtime bindings.

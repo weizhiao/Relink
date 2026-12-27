@@ -88,7 +88,7 @@ impl<Arch: RelocationArch> DsoBuilder<Arch> {
         offset
     }
 
-    /// Appends a function body and exports it.
+    /// Appends and exports a function, returning its offset in the text payload.
     pub fn add_function(&mut self, name: impl Into<String>, code: &[u8]) -> usize {
         let offset = self.append_text(code, DEFAULT_TEXT_ALIGN);
         self.add_export(DsoExport::function(name, offset, code.len()));
@@ -102,6 +102,10 @@ impl<Arch: RelocationArch> DsoBuilder<Arch> {
     }
 
     /// Builds the ELF image.
+    ///
+    /// # Errors
+    /// Rejects page sizes other than nonzero powers of two, empty or NUL-containing
+    /// export names, exports outside the text payload, and layout overflows.
     pub fn build(&self) -> Result<DsoImage> {
         validate_page_size(self.page_size)?;
         validate_exports(&self.text, &self.exports)?;

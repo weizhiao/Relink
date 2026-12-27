@@ -69,14 +69,18 @@ impl TlsModule {
         ctx: CodeContext<'_, Arch>,
         offset: usize,
     ) -> Result<VmAddr> {
-        executor.resolve_tls(
-            ctx,
-            self.entry,
-            TlsIndex {
-                ti_module: self.mod_id(),
-                ti_offset: offset.wrapping_sub(Arch::TLS_DTV_OFFSET),
-            },
-        )
+        // SAFETY: The owning image keeps the registration and entry live.
+        // The TLS symbol's offset is adjusted for the target's DTV bias.
+        unsafe {
+            executor.resolve_tls(
+                ctx,
+                self.entry,
+                TlsIndex {
+                    ti_module: self.mod_id(),
+                    ti_offset: offset.wrapping_sub(Arch::TLS_DTV_OFFSET),
+                },
+            )
+        }
     }
 }
 

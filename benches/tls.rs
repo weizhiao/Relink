@@ -110,11 +110,13 @@ fn run_worker(backend: &str, path: &Path) {
         let leases: Vec<_> = paths
             .iter()
             .map(|path| {
-                linker
-                    .run()
-                    .load(&mut context, ElfPathBuf::from(path.to_str().unwrap()))
-                    .expect("Relink could not load the TLS fixture")
-                    .lease
+                unsafe {
+                    linker
+                        .run()
+                        .load(&mut context, ElfPathBuf::from(path.to_str().unwrap()))
+                }
+                .expect("Relink could not load the TLS fixture")
+                .lease
             })
             .collect();
         let increments: Vec<_> = leases

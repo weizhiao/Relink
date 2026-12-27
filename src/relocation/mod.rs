@@ -1,6 +1,6 @@
 //! Relocation, symbol lookup, and binding policy.
 //!
-//! Pass a raw image to [`Relocator::run`], configure its scopes, then call `relocate()`.
+//! Pass a raw image to [`Relocator::run`], configure its scopes, then call [`RelocatorRun::relocate`].
 //! Supply host symbols through [`crate::image::SyntheticModule`] and customize
 //! relocation through [`crate::observer::RelocationObserver`].
 
@@ -14,7 +14,6 @@ mod traits;
 pub(crate) use dynamic::{DynamicRelocator, RelocOutcome};
 pub(crate) use symbol::{BindingDeps, BindingEffect, SymbolRegistry, SymbolResolver, SymbolSearch};
 pub(crate) use table::DynamicRelocation;
-pub use table::{relocate_relative, relocate_relr};
 pub use traits::RelocationArch;
 pub(crate) use traits::{Relocatable, RelocateArgs};
 

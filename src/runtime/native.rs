@@ -268,7 +268,7 @@ impl NativeCodeExecutor {
 
 impl<Arch: RelocationArch> CodeExecutor<Arch> for NativeCodeExecutor {
     #[inline]
-    fn call_init(&self, ctx: CodeContext<'_, Arch>, function: VmAddr) -> Result<()> {
+    unsafe fn call_init(&self, ctx: CodeContext<'_, Arch>, function: VmAddr) -> Result<()> {
         let ptr = Self::code_ptr(ctx, function)?;
         if let Some(provider) = self.init_args {
             let args = provider();
@@ -286,20 +286,20 @@ impl<Arch: RelocationArch> CodeExecutor<Arch> for NativeCodeExecutor {
     }
 
     #[inline]
-    fn call_fini(&self, ctx: CodeContext<'_, Arch>, function: VmAddr) -> Result<()> {
+    unsafe fn call_fini(&self, ctx: CodeContext<'_, Arch>, function: VmAddr) -> Result<()> {
         let ptr = Self::code_ptr(ctx, function)?;
         unsafe { call_native_no_args(ptr) };
         Ok(())
     }
 
     #[inline]
-    fn resolve_ifunc(&self, ctx: CodeContext<'_, Arch>, resolver: VmAddr) -> Result<VmAddr> {
+    unsafe fn resolve_ifunc(&self, ctx: CodeContext<'_, Arch>, resolver: VmAddr) -> Result<VmAddr> {
         let ptr = Self::code_ptr(ctx, resolver)?;
         unsafe { resolve_native_ifunc(ptr) }
     }
 
     #[inline]
-    fn resolve_tls(
+    unsafe fn resolve_tls(
         &self,
         _ctx: CodeContext<'_, Arch>,
         resolver: VmAddr,

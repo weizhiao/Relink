@@ -22,7 +22,7 @@ pub struct RelocatorRun<'cfg, T, Arch: RelocationArch = NativeArch, Obs = (), Bi
 }
 
 impl<Binder> Relocator<Binder> {
-    /// Starts a relocation run using this reusable configuration.
+    /// Starts a run with an empty local scope and no global scope.
     #[inline]
     pub fn run<T: Relocatable>(&self, object: T) -> RelocatorRun<'_, T, T::Arch, (), Binder> {
         RelocatorRun {
@@ -77,11 +77,10 @@ where
         self
     }
 
-    /// Attaches a compatible [`LinkContext`](crate::LinkContext) global scope.
+    /// Uses a global scope from the image's runtime domain.
     ///
-    /// The shared handle is retained only for the relocation run. Deferred
-    /// binding stores a weak reference and therefore does not keep the context
-    /// or unrelated global modules alive.
+    /// Lazy binding keeps only a weak reference to this scope. Keep global
+    /// providers alive through finalization, even after their symbols bind.
     #[inline]
     pub fn with_global_scope(mut self, global: &GlobalScope<Arch>) -> Result<Self> {
         self.domain.ensure(global.domain_id())?;
@@ -89,8 +88,7 @@ where
         Ok(self)
     }
 
-    /// Replaces the local scope with these modules for eager and deferred lookup.
-    /// Incompatible address domains or TLS runtimes are rejected before relocation.
+    /// Replaces the local lookup scope with modules from the image's runtime domain.
     pub fn with_modules<I, R>(mut self, modules: I) -> Result<Self>
     where
         I: IntoIterator<Item = R>,
@@ -100,7 +98,7 @@ where
         Ok(self)
     }
 
-    /// Uses a prebuilt local scope for eager and deferred lookup.
+    /// Sets a prebuilt local lookup scope from the image's runtime domain.
     pub fn with_scope(mut self, scope: ModuleScope<Arch>) -> Result<Self> {
         self.domain.ensure(scope.domain_id())?;
         self.args.scope = Some(scope);
@@ -115,18 +113,32 @@ where
     Obs: RelocationObserver<Arch>,
     Binder: LazyBinder<Arch>,
 {
-    pub(crate) fn relocate_for_linker(
+    pub(crate) unsafe fn relocate_for_linker(
         mut self,
         symbols: &'cfg Arc<SymbolRegistry<Arch>>,
     ) -> Result<T::Output> {
         self.args.linker = Some(symbols);
-        self.relocate()
+        unsafe { self.relocate() }
     }
 
-    /// Relocates the image. Dynamic images and object files run their constructors
-    /// before this call returns. Constructor errors fail the relocation.
-    /// Use [`crate::Linker`] to initialize a group of dynamic libraries together.
-    pub fn relocate(mut self) -> Result<T::Output> {
-        self.object.relocate(self.args, &mut self.observer)
+    /// Relocates and initializes a dynamic image or object, returning
+    /// a [`LoadedCore`](crate::image::LoadedCore). A [`RawElf`](crate::image::RawElf)
+    /// yields a [`LoadedElf`](crate::image::LoadedElf). Static images pass through unchanged.
+    ///
+    /// # Errors
+    /// [`BindingMode::Lazy`] rejects static images and objects. Relocation can
+    /// also fail after resolvers or constructors have run.
+    ///
+    /// # Safety
+    /// - The image must be valid for the target ABI. Each relocation target
+    ///   must be exclusively writable. Implicit addends must be initialized and readable.
+    /// - Code selected by the image, scopes or observers must be safe to run,
+    ///   including IFUNC and IRELATIVE resolvers, constructors and finalizers.
+    /// - Keep borrowed mappings and symbol providers valid through their last
+    ///   use, including lazy binding and finalization. For standalone relocation
+    ///   with [`crate::LinkContext`] providers, keep the context alive and retain
+    ///   a lease or pin for each provider in use.
+    pub unsafe fn relocate(mut self) -> Result<T::Output> {
+        unsafe { self.object.relocate(self.args, &mut self.observer) }
     }
 }

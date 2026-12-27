@@ -115,8 +115,8 @@ where
 
     /// Scans an executable or dynamic ELF image without mapping its segments.
     ///
-    /// Images with `PT_DYNAMIC` are returned as [`ScannedElf::Dynamic`]. Executable
-    /// images without `PT_DYNAMIC` are returned as [`ScannedElf::StaticExec`].
+    /// Accepts `ET_EXEC` and `ET_DYN` only. The result retains the reader and
+    /// headers for [`Self::load_scanned`]. Load observers run during mapping.
     pub fn scan<I>(&mut self, input: I) -> Result<ScannedElf<Arch>>
     where
         I: IntoElfReader,
@@ -148,7 +148,12 @@ where
     M: Mmap,
 {
     /// Maps an ELF image. Both `ET_EXEC` and `ET_DYN` yield [`RawElf::Dynamic`] when
-    /// they contain `PT_DYNAMIC`, and [`RawElf::Static`] otherwise.
+    /// they contain `PT_DYNAMIC`, and [`RawElf::Static`] otherwise. With the
+    /// `object` feature, `ET_REL` files yield `RawElf::Object`.
+    ///
+    /// # Errors
+    /// Rejects incompatible headers and unsupported file types, including
+    /// `ET_REL` without `object`. Input, mapping, TLS and observer errors propagate.
     pub fn load<I>(&mut self, input: I) -> Result<RawElf<D, Arch, M::Region, Tls>>
     where
         I: IntoElfReader,
@@ -347,15 +352,16 @@ where
     }
 
     /// Wraps an already mapped dynamic image for relocation, such as a kernel-loaded executable.
+    /// Only the after-load hook runs because the mapping already exists.
     ///
     /// `load_bias` translates ELF virtual addresses to runtime addresses; it is
     /// usually zero for fixed `ET_EXEC` images. Pass the already relocated
     /// runtime address (such as `AT_ENTRY`) in `entry`, or `None` for no entry point.
     ///
     /// # Safety
-    /// `phdrs` must describe a valid image. Every `PT_LOAD` range must be mapped at
-    /// `load_bias + p_vaddr`, remain valid for the returned image's lifetime, and
-    /// be writable wherever relocation will write.
+    /// `phdrs` must describe a valid image with each `PT_LOAD` range mapped at
+    /// `load_bias + p_vaddr`. Keep the mappings valid through their last use,
+    /// including finalization. Metadata must be readable and relocation targets writable.
     pub unsafe fn load_mapped_dynamic(
         &mut self,
         path: impl Into<PathBuf>,

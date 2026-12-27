@@ -34,6 +34,9 @@ impl<L: ElfLayout> ObjectSections<L> {
     }
 
     /// Returns one section header by section id.
+    ///
+    /// # Panics
+    /// Panics if `id` is out of bounds.
     #[inline]
     pub fn section(&self, id: ElfSectionId) -> &ElfShdr<L> {
         &self.shdrs[id.index()]
@@ -96,6 +99,9 @@ impl<L: ElfLayout> ObjectSections<L> {
     }
 
     /// Returns the NUL-terminated name for one section.
+    ///
+    /// # Panics
+    /// Panics if `id` is out of bounds.
     #[inline]
     pub fn section_name(&self, id: ElfSectionId) -> &CStr {
         let shdr = self.section(id);
@@ -116,6 +122,9 @@ impl<L: ElfLayout> ObjectSections<L> {
     ///
     /// Returns `Ok(None)` when the reader cannot provide a borrowed view.
     /// `SHT_NOBITS` and zero-sized sections return `Ok(Some(&[]))`.
+    ///
+    /// # Panics
+    /// Panics if `id` is out of bounds.
     pub fn borrow_section_bytes<'a>(
         &self,
         reader: &'a dyn ElfReader,
@@ -129,6 +138,9 @@ impl<L: ElfLayout> ObjectSections<L> {
 
     /// Reads a section's file-backed contents from this object's reader, borrowing
     /// when possible and otherwise reusing `scratch`.
+    ///
+    /// # Panics
+    /// Panics if `id` is out of bounds.
     pub fn read_section_bytes<'a>(
         &self,
         reader: &'a dyn ElfReader,

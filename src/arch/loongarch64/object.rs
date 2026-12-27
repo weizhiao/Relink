@@ -35,7 +35,7 @@ impl ObjectBackend<Self> for LoongArch64Arch {
             _ => SlotKind::None,
         }
     }
-    fn relocate(
+    unsafe fn relocate(
         &mut self,
         ctx: &ObjectContext<'_, Self>,
         rel: &ElfRelType<Self>,

@@ -23,13 +23,8 @@ pub use exec::StaticExec;
 #[cfg(feature = "object")]
 pub use object::RawObject;
 
-/// A mapped but unrelocated ELF image.
-///
-/// This is the type returned by [`crate::loader::LoaderRun::load`]. It can hold a raw shared
-/// object, executable, or relocatable object depending on the ELF input.
-///
-/// The optional `Arch` type parameter is forwarded to every variant, including
-/// relocatable objects, so a raw image always belongs to one relocation domain.
+/// A mapped ELF image returned by [`crate::loader::LoaderRun::load`].
+/// Dynamic images and objects still require relocation.
 #[derive(Debug)]
 pub enum RawElf<D, Arch = NativeArch, R: RegionAccess = HostRegion, Tls: TlsResolver<Arch> = ()>
 where
@@ -47,10 +42,10 @@ where
     Object(RawObject<D, Arch, R, Tls>),
 }
 
-/// A fully relocated and ready-to-use ELF module.
+/// The result of relocating a [`RawElf`] with [`crate::Relocator`].
 ///
-/// This is the result of relocating a [`RawElf`] with [`crate::Relocator`].
-/// Loaded images retain the dependencies that were actually used during relocation.
+/// Dynamic images and objects retain the entire local lookup scope, including
+/// unused modules. Keep global providers alive separately through finalization.
 #[derive(Debug)]
 pub enum LoadedElf<
     D: Send + Sync + 'static,
@@ -98,7 +93,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         }
     }
 
-    /// Gets the ELF image identity used for diagnostics.
+    /// Returns the final component of the image path.
     #[inline]
     pub fn name(&self) -> &[u8] {
         self.path().file_name()
@@ -163,7 +158,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         }
     }
 
-    /// Gets the ELF image identity used for diagnostics.
+    /// Returns the final component of the image path.
     #[inline]
     pub fn name(&self) -> &[u8] {
         self.path().file_name()
@@ -186,7 +181,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         }
     }
 
-    fn relocate<Obs, Binder>(
+    unsafe fn relocate<Obs, Binder>(
         self,
         args: RelocateArgs<'_, Arch, Binder>,
         observer: &mut Obs,
@@ -196,19 +191,17 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         Binder: LazyBinder<Arch> + ?Sized,
     {
         match self {
-            RawElf::Dynamic(dynamic) => Ok(LoadedElf::Dynamic(Relocatable::relocate(
-                dynamic, args, observer,
-            )?)),
+            RawElf::Dynamic(dynamic) => {
+                unsafe { dynamic.relocate(args, observer) }.map(LoadedElf::Dynamic)
+            }
             RawElf::Static(exec) => {
                 args.binding.check_lazy_support(false)?;
                 Ok(LoadedElf::Static(exec))
             }
             #[cfg(feature = "object")]
-            RawElf::Object(relocatable) => Ok(LoadedElf::Object(Relocatable::relocate(
-                relocatable,
-                args,
-                observer,
-            )?)),
+            RawElf::Object(relocatable) => {
+                unsafe { relocatable.relocate(args, observer) }.map(LoadedElf::Object)
+            }
         }
     }
 }

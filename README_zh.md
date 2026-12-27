@@ -82,9 +82,9 @@ use std::ffi::c_int;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut context = LinkContext::for_process();
-    let lease = Linker::new()
-        .run()
-        .load(&mut context, PathBuf::from("target/example-library/libexample.so"))?.lease;
+    let path = PathBuf::from("target/example-library/libexample.so");
+    // SAFETY: 示例库按宿主 ABI 编译，并用 -nostdlib 链接，不依赖外部库。
+    let lease = unsafe { Linker::new().run().load(&mut context, path)? }.lease;
 
     // SAFETY: example.c 定义了 int example_add(int, int)。
     unsafe {

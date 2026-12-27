@@ -1,7 +1,7 @@
 use crate::{
     Result,
     arch::x86_64::X86_64Arch,
-    elf::{ElfRelEntry, ElfRelType, ElfRelocationType},
+    elf::{ElfRelType, ElfRelocationType},
     memory::{ImageMemoryExt, VmAddr},
     object::{ObjectBackend, ObjectContext, SlotKind},
 };
@@ -17,13 +17,13 @@ fn displacement(
 
 impl ObjectBackend<Self> for X86_64Arch {
     const PLT_ENTRY_SIZE: usize = 16;
-    fn relocate(
+    unsafe fn relocate(
         &mut self,
         helper: &ObjectContext<'_, Self>,
         rel: &ElfRelType<Self>,
         place: VmAddr,
     ) -> Result<()> {
-        let addend = rel.read_addend(helper.memory(), place)?;
+        let addend = rel.r_addend();
         let out_of_range = |_| helper.overflow(rel);
         match rel.r_type().raw() {
             R_X86_64_NONE => {}

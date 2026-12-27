@@ -35,7 +35,10 @@ impl core::fmt::Debug for TlsInfo {
 }
 
 impl TlsInfo {
-    /// Creates a new `TlsInfo` from an ELF program header.
+    /// Reads TLS metadata from a program header. Use [`Self::validate`] to check it.
+    ///
+    /// # Panics
+    /// Panics if the header type is not `PT_TLS`.
     pub fn new<L: ElfLayout>(phdr: &ElfPhdr<L>) -> Self {
         assert_eq!(phdr.program_type(), ElfProgramType::TLS);
         Self {
@@ -47,6 +50,9 @@ impl TlsInfo {
     }
 
     /// Validates the TLS image size and alignment requirements.
+    ///
+    /// # Errors
+    /// Rejects `filesz > memsz` and nonzero alignments that are not powers of two.
     pub fn validate(&self) -> Result<()> {
         if !self.align.max(1).is_power_of_two() || self.filesz > self.memsz {
             return Err(TlsError::InvalidInfo.into());

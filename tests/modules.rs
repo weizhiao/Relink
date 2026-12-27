@@ -64,7 +64,7 @@ mod host {
         );
         let mut context = LinkContext::for_process();
         let linker = Linker::new();
-        let error = linker.run().load(&mut context, path.clone()).unwrap_err();
+        let error = unsafe { linker.run().load(&mut context, path.clone()) }.unwrap_err();
         assert!(matches!(
             error,
             Error::Linker(LinkerError::UnresolvedDependency(_))
@@ -106,7 +106,7 @@ mod host {
             host,
             fallback: SearchPathResolver::new(),
         });
-        let plugin = linker.run().load(&mut context, path)?.lease;
+        let plugin = unsafe { linker.run().load(&mut context, path) }?.lease;
         assert!(context.module_id(b"").is_none());
         let points = context.module_id("libpoints.so.1").unwrap();
         assert_eq!(context.module_id("libpoints.so"), Some(points));
@@ -181,7 +181,7 @@ fn generated_elf32() -> Result<()> {
         .with_mmap(AllocMmap::new())
         .run(domain)
         .load(ElfBinary::new(image.soname, &image.bytes))?;
-    let LoadedElf::Dynamic(library) = Relocator::new().run(raw).relocate()? else {
+    let LoadedElf::Dynamic(library) = unsafe { Relocator::new().run(raw).relocate() }? else {
         panic!("expected a dynamic image");
     };
     assert!(unsafe { library.get::<*const u8>("absent") }?.is_none());
@@ -271,7 +271,7 @@ fn borrowed_resolver_and_non_clone_binder() -> Result<()> {
         .with_resolver(Embedded(image.bytes))
         .map_relocator(|r| r.with_lazy_binder(NoPlt));
     let mut context = LinkContext::for_process();
-    let lease = linker.run().load(&mut context, "embedded.so")?.lease;
+    let lease = unsafe { linker.run().load(&mut context, "embedded.so") }?.lease;
     assert_eq!(
         linker.run().resolve_committed(&context, "alias.so")?,
         Some(lease.id())
@@ -280,7 +280,7 @@ fn borrowed_resolver_and_non_clone_binder() -> Result<()> {
     let other = LinkContext::for_process();
     let foreign = linker.run().with_caller(lease.id());
     assert!(foreign.resolve_committed(&other, "embedded.so").is_err());
-    let alias = linker.run().load(&mut context, "alias.so")?;
+    let alias = unsafe { linker.run().load(&mut context, "alias.so") }?;
     assert_eq!(context.module_id("alias.so"), Some(lease.id()));
     assert_eq!(alias.lease.id(), lease.id());
     let module = context.module(alias.lease.id())?;

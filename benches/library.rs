@@ -76,10 +76,12 @@ fn bench_libraries(c: &mut Criterion) {
                         iterations,
                         || hosts.context(),
                         |context| {
-                            linker
-                                .run()
-                                .load(context, PathBuf::from(black_box(path.to_str().unwrap())))
-                                .unwrap()
+                            unsafe {
+                                linker
+                                    .run()
+                                    .load(context, PathBuf::from(black_box(path.to_str().unwrap())))
+                            }
+                            .unwrap()
                         },
                         |context, loaded| {
                             context.release(loaded.lease).unwrap();
@@ -170,12 +172,14 @@ fn bench_symbol_lookup(
     hosts: &HostLibraries,
 ) {
     let mut context = hosts.context();
-    let lease = Linker::new()
-        .with_resolver(cache.resolver())
-        .run()
-        .load(&mut context, PathBuf::from(path.to_str().unwrap()))
-        .unwrap()
-        .lease;
+    let lease = unsafe {
+        Linker::new()
+            .with_resolver(cache.resolver())
+            .run()
+            .load(&mut context, PathBuf::from(path.to_str().unwrap()))
+    }
+    .unwrap()
+    .lease;
     let module = context.module(lease.id()).unwrap().as_module();
     let native = unsafe { Library::open(Some(path), RTLD_NOW | RTLD_LOCAL) }.unwrap();
     let hits = lookup_hit_names(module);

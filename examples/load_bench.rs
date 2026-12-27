@@ -73,10 +73,14 @@ fn main() {
             iterations as u64,
             || hosts.context(),
             |context| {
-                linker
-                    .run()
-                    .load(context, PathBuf::from(black_box(path.to_str().unwrap())))
-                    .unwrap()
+                // SAFETY: The selected native libraries must support repeated loading
+                // and unloading with the imported host libraries.
+                unsafe {
+                    linker
+                        .run()
+                        .load(context, PathBuf::from(black_box(path.to_str().unwrap())))
+                }
+                .unwrap()
             },
             |context, loaded| {
                 context.release(loaded.lease).unwrap();

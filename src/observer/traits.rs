@@ -51,15 +51,11 @@ pub trait LoadObserver<D: Send + Sync + 'static = (), Arch: RelocationArch = Nat
     }
 }
 
-/// Event hook for relocation-time and runtime-linker state changes.
-///
-/// Implementations can patch `r_debug`, emit `LD_DEBUG`-style logs, audit
-/// module loading, or keep external debugger state without Relink owning those
-/// structures.
+/// Hooks for inspecting or overriding symbol bindings, relocations and lifecycle handlers.
 pub trait RelocationObserver<Arch: RelocationArch = NativeArch> {
-    /// Called before built-in handling of each ordinary or PLT relocation.
-    /// Dynamic RELR entries and counted REL/RELA relative prefixes are applied
-    /// in bulk before this hook runs.
+    /// Runs before each dynamic, PLT or object relocation. Returning
+    /// [`HandleResult::Handled`] skips the remaining handlers for that entry.
+    /// Bulk RELR and counted relative relocations bypass this hook.
     #[inline]
     fn on_relocation_pre<D: Send + Sync + 'static, R: RegionAccess, Tls: TlsResolver<Arch>>(
         &mut self,
@@ -68,7 +64,11 @@ pub trait RelocationObserver<Arch: RelocationArch = NativeArch> {
         Ok(HandleResult::Unhandled)
     }
 
-    /// Called after built-in relocation handling did not handle a relocation.
+    /// Handles dynamic entries left unresolved after any architecture fallback.
+    /// Dynamic handler errors propagate directly. For objects, this hook runs
+    /// when the backend returns an error.
+    ///
+    /// Return [`HandleResult::Handled`] to accept a replacement and continue.
     #[inline]
     fn on_relocation_post<D: Send + Sync + 'static, R: RegionAccess, Tls: TlsResolver<Arch>>(
         &mut self,
@@ -77,7 +77,11 @@ pub trait RelocationObserver<Arch: RelocationArch = NativeArch> {
         Ok(HandleResult::Unhandled)
     }
 
-    /// Called when a regular symbol relocation needs runtime binding.
+    /// For dynamic images, runs at each eager GOT, symbolic or PLT binding.
+    /// TLS, COPY and first-use lazy resolution bypass this hook.
+    ///
+    /// For objects, runs once per undefined symbol being bound, before
+    /// individual relocations are processed.
     #[inline]
     fn on_symbol_binding<D: Send + Sync + 'static, R: RegionAccess, Tls: TlsResolver<Arch>>(
         &mut self,
@@ -86,9 +90,8 @@ pub trait RelocationObserver<Arch: RelocationArch = NativeArch> {
         Ok(())
     }
 
-    /// Called once per dynamic image or object after relocation and before initialization.
-    ///
-    /// Observers may adjust lifecycle tables, install hooks, or override object exports.
+    /// Runs once after relocation, before initialization and final protections.
+    /// Adjust lifecycle handlers here or override object exports before installation.
     #[inline]
     fn on_relocated<D: Send + Sync + 'static, R: RegionAccess, Tls: TlsResolver<Arch>>(
         &mut self,

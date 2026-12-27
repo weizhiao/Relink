@@ -39,10 +39,10 @@ pub trait Module<Arch: RelocationArch = NativeArch>: Any + Send + Sync {
 
     /// Resolves one of this module's exported symbols to its runtime address.
     ///
-    /// `symbol` must describe a definition exposed by this module's
-    /// [`ExportTable`]. Implementations define how ordinary, absolute, TLS,
-    /// IFUNC, and module-specific symbols become target-visible addresses.
-    fn resolve_symbol(&self, symbol: &ElfSymbol<Arch::Layout>) -> Result<VmAddr>;
+    /// # Safety
+    /// `symbol` must be a valid definition from this module. Its resolver, if
+    /// any, must be safe to run at this stage of the module's lifecycle.
+    unsafe fn resolve_symbol(&self, symbol: &ElfSymbol<Arch::Layout>) -> Result<VmAddr>;
 
     /// Returns the registration used for TLS relocation and current-thread lookup.
     /// The registration must belong to the domain in `state()`. Implementations
@@ -76,26 +76,24 @@ where
         core::ptr::eq(self.state(), other.state())
     }
 
-    /// Tries to resolve a typed symbol while this module remains borrowed.
-    ///
-    /// Names are raw bytes or strings and must not contain NUL bytes;
-    /// this is not checked.
+    /// Looks up an export by name, returning `Ok(None)` if absent.
     ///
     /// # Safety
-    ///
-    /// `T` must match the symbol's type and calling convention. A TLS address may
-    /// only be used in the resolving thread while its module and thread are alive.
+    /// `T` must match the export as required by [`Symbol::from_raw`]. Pass `name`
+    /// without NUL bytes. The module must be ready for lookup, including any
+    /// IFUNC calls. Keep it initialized while using copied pointers. Use TLS
+    /// addresses only on the resolving thread.
+    /// For linker-managed modules, keep the owning context and a lease or pin alive.
     #[inline]
     pub unsafe fn get<T>(&self, name: impl AsRef<[u8]>) -> Result<Option<Symbol<'_, T>>> {
-        let addr = lookup_symbol(self, &mut SymbolLookup::new(name.as_ref()))?;
+        let addr = unsafe { lookup_symbol(self, &mut SymbolLookup::new(name.as_ref()))? };
         Ok(addr.map(|addr| unsafe { Symbol::from_raw(addr.as_mut_ptr()) }))
     }
 
     /// Resolves a required symbol, returning an error containing its name if absent.
     ///
     /// # Safety
-    /// `T` must match the symbol's type and calling convention. Use TLS addresses
-    /// only on the resolving thread while the module is alive.
+    /// The requirements of [`get`](#method.get) apply.
     #[inline]
     pub unsafe fn require<T>(&self, name: impl AsRef<[u8]>) -> Result<Symbol<'_, T>> {
         let name = name.as_ref();
@@ -108,15 +106,10 @@ where
         })
     }
 
-    /// Tries to resolve a versioned typed symbol while this module remains borrowed.
-    ///
-    /// Names must not contain NUL bytes; this is not checked.
-    /// Versions are raw bytes without a trailing NUL.
+    /// Looks up an export by name and version, returning `Ok(None)` if absent.
     ///
     /// # Safety
-    ///
-    /// `T` must match the symbol's type and calling convention. A TLS address may
-    /// only be used in the resolving thread while its module and thread are alive.
+    /// The requirements of [`get`](#method.get) apply. Pass `version` without NUL bytes.
     #[cfg(feature = "version")]
     #[inline]
     pub unsafe fn get_version<T>(
@@ -124,10 +117,12 @@ where
         name: impl AsRef<[u8]>,
         version: impl AsRef<[u8]>,
     ) -> Result<Option<Symbol<'_, T>>> {
-        let addr = lookup_symbol(
-            self,
-            &mut SymbolLookup::with_version(name.as_ref(), version.as_ref()),
-        )?;
+        let addr = unsafe {
+            lookup_symbol(
+                self,
+                &mut SymbolLookup::with_version(name.as_ref(), version.as_ref()),
+            )?
+        };
         Ok(addr.map(|addr| unsafe { Symbol::from_raw(addr.as_mut_ptr()) }))
     }
 }
@@ -153,8 +148,8 @@ where
     }
 
     #[inline]
-    fn resolve_symbol(&self, symbol: &ElfSymbol<Arch::Layout>) -> Result<VmAddr> {
-        (**self).resolve_symbol(symbol)
+    unsafe fn resolve_symbol(&self, symbol: &ElfSymbol<Arch::Layout>) -> Result<VmAddr> {
+        unsafe { (**self).resolve_symbol(symbol) }
     }
 
     #[inline]

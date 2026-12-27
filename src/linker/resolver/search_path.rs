@@ -298,7 +298,8 @@ impl SearchPathResolver {
         })
     }
 
-    /// Appends a callback that can provide search directories per request.
+    /// Joins each directory returned by the callback with the requested name.
+    /// Use [`CandidateRequest::expand`] for tokens in provider-supplied paths.
     ///
     /// Provider results are treated as dynamic and are therefore not retained
     /// or negatively cached between requests.
@@ -314,7 +315,8 @@ impl SearchPathResolver {
         ))
     }
 
-    /// Appends a callback that can provide complete file candidates per request.
+    /// Appends a callback that supplies complete file paths. Use
+    /// [`CandidateRequest::expand`] for tokens in provider-supplied paths.
     ///
     /// Candidates are opened in the order supplied and are not joined with the
     /// requested library name. This is suitable for sources such as

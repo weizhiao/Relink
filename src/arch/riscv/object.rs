@@ -1,6 +1,6 @@
 use crate::{
     ByteRepr, RelocReason, Result,
-    elf::{ElfLayout, ElfRelEntry, ElfRelType, ElfRelocationType, ElfWord},
+    elf::{ElfLayout, ElfRelEntry, ElfRelType, ElfRela, ElfRelocationType, ElfWord},
     memory::{ImageMemory, ImageMemoryExt, VmAddr, VmOffset},
     object::{ObjectBackend, ObjectContext, ObjectSections, SlotKind, section_entries},
     relocation::RelocationArch,
@@ -63,7 +63,11 @@ pub struct RiscVObject {
     hi20_cache: HashMap<VmAddr, Hi20Relocation>,
 }
 
-impl<A: RelocationArch> ObjectBackend<A> for RiscVObject {
+impl<A, L> ObjectBackend<A> for RiscVObject
+where
+    L: ElfLayout,
+    A: RelocationArch<Layout = L, Relocation = ElfRela<L>>,
+{
     const PLT_ENTRY_SIZE: usize = 16;
     fn prepare(
         &mut self,
@@ -80,7 +84,7 @@ impl<A: RelocationArch> ObjectBackend<A> for RiscVObject {
                     let addend = if r_type == R_RISCV_GOT_HI20 {
                         0
                     } else {
-                        rel.read_addend(helper.memory(), place)?
+                        rel.r_addend()
                     };
                     self.hi20_cache.insert(
                         place,
@@ -97,14 +101,14 @@ impl<A: RelocationArch> ObjectBackend<A> for RiscVObject {
         Ok(())
     }
 
-    fn relocate(
+    unsafe fn relocate(
         &mut self,
         helper: &ObjectContext<'_, A>,
         rel: &ElfRelType<A>,
         place: VmAddr,
     ) -> Result<()> {
         let r_type = rel.r_type().raw();
-        let addend = rel.read_addend(helper.memory(), place)?;
+        let addend = rel.r_addend();
 
         match r_type {
             R_RISCV_NONE | R_RISCV_RELAX => {}

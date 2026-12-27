@@ -11,7 +11,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let raw = Loader::new()
         .run(Domain::native(AddressSpaceId::PROCESS))
         .load_object(OBJECT)?;
-    let object = Relocator::new().run(raw).relocate()?;
+    // SAFETY: example.o targets the host ABI and needs no external symbols.
+    let object = unsafe { Relocator::new().run(raw).relocate() }?;
 
     // SAFETY: examples/library/example.c defines int example_add(int, int).
     let value = unsafe {

@@ -108,7 +108,7 @@ impl Module for HostModule {
         self.inner.memory()
     }
 
-    fn resolve_symbol(&self, symbol: &ElfSymbol) -> Result<VmAddr> {
+    unsafe fn resolve_symbol(&self, symbol: &ElfSymbol) -> Result<VmAddr> {
         if symbol.symbol_type() == ElfSymbolType::GNU_IFUNC {
             // Only an IFUNC from the verified host export table can execute native code.
             let definition = self
@@ -123,12 +123,14 @@ impl Module for HostModule {
             } else {
                 self.memory().base() + VmOffset::new(definition.st_value())
             };
-            return self.inner.executor.resolve_ifunc(
-                CodeContext::new(self.search().name(), self.memory()),
-                resolver,
-            );
+            return unsafe {
+                self.inner.executor.resolve_ifunc(
+                    CodeContext::new(self.search().name(), self.memory()),
+                    resolver,
+                )
+            };
         }
-        self.inner.resolve_symbol(symbol)
+        unsafe { self.inner.resolve_symbol(symbol) }
     }
 
     fn tls(&self) -> Option<&TlsModule> {

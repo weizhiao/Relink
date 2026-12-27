@@ -67,16 +67,30 @@ impl<'a, Arch: RelocationArch> CodeContext<'a, Arch> {
 /// Implement this for remote, guest, or other non-native execution environments.
 pub trait CodeExecutor<Arch: RelocationArch = NativeArch>: Send + Sync + 'static {
     /// Executes an initialization function.
-    fn call_init(&self, ctx: CodeContext<'_, Arch>, function: VmAddr) -> Result<()>;
+    ///
+    /// # Safety
+    /// `function` must be a callable initializer for this image and startup ABI.
+    unsafe fn call_init(&self, ctx: CodeContext<'_, Arch>, function: VmAddr) -> Result<()>;
 
     /// Executes a finalization function.
-    fn call_fini(&self, ctx: CodeContext<'_, Arch>, function: VmAddr) -> Result<()>;
+    ///
+    /// # Safety
+    /// `function` must be a callable finalizer and its dependencies still live.
+    unsafe fn call_fini(&self, ctx: CodeContext<'_, Arch>, function: VmAddr) -> Result<()>;
 
     /// Executes an IFUNC resolver and returns the resolved implementation address.
-    fn resolve_ifunc(&self, ctx: CodeContext<'_, Arch>, resolver: VmAddr) -> Result<VmAddr>;
+    ///
+    /// # Safety
+    /// `resolver` must be a callable IFUNC resolver for the target ABI.
+    unsafe fn resolve_ifunc(&self, ctx: CodeContext<'_, Arch>, resolver: VmAddr) -> Result<VmAddr>;
 
     /// Resolves a TLS address through the target runtime's `__tls_get_addr` entry point.
-    fn resolve_tls(
+    ///
+    /// # Safety
+    /// `resolver` must implement the target TLS ABI. `index` must identify
+    /// a valid offset in a registered module. The resolver may allocate
+    /// the current thread's block on first access.
+    unsafe fn resolve_tls(
         &self,
         ctx: CodeContext<'_, Arch>,
         resolver: VmAddr,
@@ -90,27 +104,27 @@ where
     E: CodeExecutor<Arch> + ?Sized,
 {
     #[inline]
-    fn call_init(&self, ctx: CodeContext<'_, Arch>, function: VmAddr) -> Result<()> {
-        (**self).call_init(ctx, function)
+    unsafe fn call_init(&self, ctx: CodeContext<'_, Arch>, function: VmAddr) -> Result<()> {
+        unsafe { (**self).call_init(ctx, function) }
     }
 
     #[inline]
-    fn call_fini(&self, ctx: CodeContext<'_, Arch>, function: VmAddr) -> Result<()> {
-        (**self).call_fini(ctx, function)
+    unsafe fn call_fini(&self, ctx: CodeContext<'_, Arch>, function: VmAddr) -> Result<()> {
+        unsafe { (**self).call_fini(ctx, function) }
     }
 
     #[inline]
-    fn resolve_ifunc(&self, ctx: CodeContext<'_, Arch>, resolver: VmAddr) -> Result<VmAddr> {
-        (**self).resolve_ifunc(ctx, resolver)
+    unsafe fn resolve_ifunc(&self, ctx: CodeContext<'_, Arch>, resolver: VmAddr) -> Result<VmAddr> {
+        unsafe { (**self).resolve_ifunc(ctx, resolver) }
     }
 
     #[inline]
-    fn resolve_tls(
+    unsafe fn resolve_tls(
         &self,
         ctx: CodeContext<'_, Arch>,
         resolver: VmAddr,
         index: TlsIndex,
     ) -> Result<VmAddr> {
-        (**self).resolve_tls(ctx, resolver, index)
+        unsafe { (**self).resolve_tls(ctx, resolver, index) }
     }
 }

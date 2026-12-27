@@ -22,7 +22,7 @@ fn plugin_memory() -> FixedMmap {
     let host = VmAddr::from_ptr(addr_of_mut!(IMAGE_MEMORY));
     let addr = VmAddr::new(host.get() + EXEC_ALIAS_OFFSET);
 
-    // RTC Fast Memory has separate writable and executable aliases.
+    // SAFETY: The plugin has exclusive use of both aliases of this RTC Fast Memory buffer.
     unsafe { FixedMmap::new(addr, host, CAPACITY) }
 }
 
@@ -36,14 +36,16 @@ fn main() -> ! {
         .run(Domain::native(AddressSpaceId::PROCESS))
         .load_dynamic(ElfBinary::new("plugin.so", PLUGIN))
         .expect("load plugin");
-    let plugin = Relocator::new()
-        .run(raw)
-        .relocate()
-        .expect("relocate plugin");
+    // SAFETY: build.rs compiles fixture.c for the ESP32 ABI without external libraries.
+    let plugin = unsafe { Relocator::new().run(raw).relocate() }.expect("relocate plugin");
 
-    // fixture.c exports unsigned fibonacci(unsigned).
-    let fibonacci = unsafe { plugin.require::<extern "C" fn(u32) -> u32>("fibonacci") }
-        .expect("plugin exports fibonacci");
-    println!("fibonacci(10) = {}", fibonacci(10));
+    // SAFETY: fixture.c exports unsigned fibonacci(unsigned) for all u32 inputs.
+    let value = unsafe {
+        let fibonacci = plugin
+            .require::<unsafe extern "C" fn(u32) -> u32>("fibonacci")
+            .expect("plugin exports fibonacci");
+        fibonacci(10)
+    };
+    println!("fibonacci(10) = {value}");
     esp_hal::system::software_reset()
 }

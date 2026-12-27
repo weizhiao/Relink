@@ -268,7 +268,7 @@ where
         &*self.memory
     }
 
-    fn resolve_symbol(&self, symbol: &ElfSymbol<Arch::Layout>) -> Result<VmAddr> {
+    unsafe fn resolve_symbol(&self, symbol: &ElfSymbol<Arch::Layout>) -> Result<VmAddr> {
         match symbol.symbol_type() {
             ElfSymbolType::TLS => {
                 return self

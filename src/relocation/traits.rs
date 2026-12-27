@@ -89,8 +89,12 @@ pub trait RelocationArch: Sized + 'static {
     ///
     /// Architectures may override this when their relative relocation keeps
     /// the addend somewhere other than the relocation entry.
+    ///
+    /// # Safety
+    /// The entry must be relative and target an exclusively writable word in
+    /// `memory`. Implicit addends must also be initialized and readable.
     #[inline]
-    fn apply_relative<Memory>(rel: &Self::Relocation, memory: &Memory) -> Result<()>
+    unsafe fn apply_relative<Memory>(rel: &Self::Relocation, memory: &Memory) -> Result<()>
     where
         Self: Sized,
         Memory: ImageMemory,
@@ -98,7 +102,7 @@ pub trait RelocationArch: Sized + 'static {
     {
         let base = memory.base();
         let place = base + rel.r_offset();
-        let addend = rel.read_addend(memory, place)?;
+        let addend = unsafe { rel.read_addend(memory, place)? };
         let value = base.wrapping_add_signed(addend);
         let word = <Self::Layout as ElfLayout>::Word::from_usize(value.get());
         unsafe { memory.write_value(place, word) }
@@ -145,19 +149,19 @@ pub trait RelocationArch: Sized + 'static {
     }
 }
 
-/// Binding mode configuration for relocation.
+/// Controls when PLT jump slots are resolved.
 ///
-/// This controls whether the loader follows the ELF object's default binding mode
-/// or overrides it when lazy binding support is enabled.
+/// When lazy jump slots are installed, Relink skips GNU RELRO protection for
+/// the entire image so the resolver can patch the slots. Use [`Self::Eager`]
+/// to apply RELRO before constructors run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BindingMode {
     /// Follow the image's binding policy, using eager binding if no binder is available.
     #[default]
     Default,
-    /// Force eager binding. GNU RELRO protection takes effect before
-    /// constructors run, including when initialization is deferred.
+    /// Resolve all jump slots during relocation.
     Eager,
-    /// Require lazy binding. Static images, relocatable objects, and dynamic
+    /// Require lazy binding even with `BIND_NOW`. Static images, objects and dynamic
     /// images without a compatible binder return [`LazyBindingError::Unsupported`].
     /// A compatible binder is still required when the PLT has no jump slots.
     /// In that case the loader leaves RELRO protection enabled.
@@ -218,7 +222,11 @@ pub trait Relocatable: Sized {
     fn domain(&self) -> &Domain<Self::Arch, Self::Tls>;
 
     /// Executes relocation using the implementor's target architecture.
-    fn relocate<Obs, Binder>(
+    ///
+    /// # Safety
+    /// The caller must uphold [`crate::relocation::RelocatorRun::relocate`]'s
+    /// requirements for this image and its providers.
+    unsafe fn relocate<Obs, Binder>(
         self,
         args: RelocateArgs<'_, Self::Arch, Binder>,
         observer: &mut Obs,

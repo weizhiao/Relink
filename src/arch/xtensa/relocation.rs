@@ -71,7 +71,7 @@ impl RelocationArch for XtensaArch {
     }
 
     #[inline]
-    fn apply_relative<Memory>(rel: &Self::Relocation, memory: &Memory) -> Result<()>
+    unsafe fn apply_relative<Memory>(rel: &Self::Relocation, memory: &Memory) -> Result<()>
     where
         Memory: ImageMemory,
     {

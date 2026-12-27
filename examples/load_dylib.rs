@@ -11,7 +11,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let raw = Loader::new()
         .run(Domain::native(AddressSpaceId::PROCESS))
         .load_dynamic(LIBRARY)?;
-    let library = Relocator::new().run(raw).relocate()?;
+    // SAFETY: libexample.so was built from example.c for the host ABI with -nostdlib.
+    let library = unsafe { Relocator::new().run(raw).relocate() }?;
 
     // SAFETY: examples/library/example.c defines int example_add(int, int).
     let value = unsafe {

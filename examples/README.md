@@ -41,6 +41,9 @@ Linux/glibc, `std` (enabled by default), `version`, `libz.so.1`, and
 cargo run --example host_import --features version
 ```
 
+An optional path after `--` overrides the cached zlib. Use only a trusted,
+ABI-compatible build and trusted dependencies.
+
 ## Other examples
 
 - `cargo run --example load_exec -- /path/to/program`: map an ELF executable and

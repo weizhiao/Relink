@@ -36,7 +36,7 @@ pub struct LinkContext<Meta = (), Arch: RelocationArch = NativeArch, Tls: TlsRes
 }
 
 impl LinkContext<(), NativeArch, ()> {
-    /// Creates an empty namespace targeting the current native process.
+    /// Creates an empty namespace for the current native process with TLS disabled.
     ///
     /// Use [`new`](Self::new) when the namespace needs custom metadata, an
     /// explicit target architecture or TLS resolver, or another runtime domain.
@@ -167,7 +167,8 @@ where
             .meta_mut())
     }
 
-    /// Iterates committed modules in load order.
+    /// Iterates committed modules in publication order. The linker publishes
+    /// dependencies before their dependents except in cycles.
     #[inline]
     pub fn load_order(&self) -> impl Iterator<Item = ModuleId> + '_ {
         self.committed
@@ -224,8 +225,8 @@ where
         Ok(())
     }
 
-    /// Adds a module and its direct dependency closure to this namespace's
-    /// global symbol lookup order.
+    /// Promotes the root and its transitive dependencies to global visibility
+    /// in breadth-first order. Already visible modules keep their positions.
     ///
     /// Promotion changes visibility only. Existing leases and dependency
     /// reachability continue to control module lifetime.
@@ -360,9 +361,10 @@ impl<'a, Meta, Arch: RelocationArch> ModuleRef<'a, Meta, Arch> {
     /// Looks up an optional symbol for the lifetime of the context borrow.
     ///
     /// # Safety
-    /// `T` must match the symbol's type and calling convention. Only use TLS
-    /// addresses on the resolving thread while the module is initialized.
-    /// Names must not contain NUL bytes.
+    /// `T` must match the export as required by [`Symbol::from_raw`]. Pass `name`
+    /// without NUL bytes. The module must be ready for lookup, including any
+    /// IFUNC calls. Keep it initialized while using copied pointers. Use TLS
+    /// addresses only on the resolving thread.
     pub unsafe fn get<T>(&self, name: impl AsRef<[u8]>) -> Result<Option<Symbol<'a, T>>> {
         unsafe { self.as_module().get(name) }
     }
@@ -378,7 +380,7 @@ impl<'a, Meta, Arch: RelocationArch> ModuleRef<'a, Meta, Arch> {
     /// Looks up an optional symbol with a specific version.
     ///
     /// # Safety
-    /// The requirements of [`Self::get`] apply.
+    /// The requirements of [`Self::get`] apply. Pass `version` without NUL bytes.
     #[cfg(feature = "version")]
     pub unsafe fn get_version<T>(
         &self,

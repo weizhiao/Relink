@@ -89,12 +89,16 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
     env_logger::init();
     let mut context = LinkContext::for_process();
-    let lease = Linker::new()
-        .map_loader(|loader| loader.with_data::<UserData>())
-        .run()
-        .with_observer(Observer::default())
-        .load(&mut context, PathBuf::from(LIBRARY))?
-        .lease;
+    // SAFETY: The hooks log events without changing the native library's bindings
+    // or the constructor and finalizer defined in example.c.
+    let lease = unsafe {
+        Linker::new()
+            .map_loader(|loader| loader.with_data::<UserData>())
+            .run()
+            .with_observer(Observer::default())
+            .load(&mut context, PathBuf::from(LIBRARY))
+    }?
+    .lease;
 
     let module = context.module(lease.id())?;
     // SAFETY: examples/library/example.c defines int example_value(void).

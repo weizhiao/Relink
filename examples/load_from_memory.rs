@@ -12,7 +12,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let raw = Loader::new()
         .run(Domain::native(AddressSpaceId::PROCESS))
         .load_dynamic(ElfBinary::new(LIBRARY, &bytes))?;
-    let library = Relocator::new().run(raw).relocate()?;
+    // SAFETY: These bytes come from our self-contained native build of example.c.
+    let library = unsafe { Relocator::new().run(raw).relocate() }?;
 
     // SAFETY: examples/library/example.c defines int example_add(int, int).
     let value = unsafe {

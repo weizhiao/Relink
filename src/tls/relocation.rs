@@ -55,7 +55,7 @@ where
     ) -> Result<RelocOutcome> {
         let kind = rel.r_type();
         let index = rel.r_symbol();
-        let addend = rel.read_addend(self.core.segments(), place)?;
+        let addend = unsafe { rel.read_addend(self.core.segments(), place)? };
         let descriptor = Arch::tlsdesc_relocation(kind);
         let key = (index, addend);
         if let Some(part) = descriptor

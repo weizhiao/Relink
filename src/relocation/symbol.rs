@@ -221,11 +221,15 @@ impl<'lib, Arch: RelocationArch> SymDef<'lib, Arch> {
 
     #[inline]
     pub(crate) fn resolve<M: Module<Arch> + ?Sized>(&self, local: &M) -> Result<VmAddr> {
-        match self {
-            Self::Local { symbol } => local.resolve_symbol(symbol),
-            Self::Defined { symbol, source } => source.resolve_symbol(symbol),
-            Self::Unique { symbol, source } => source.resolve_symbol(symbol),
-            Self::WeakUndef => Ok(VmAddr::null()),
+        // SAFETY: each definition is paired with its provider, and relocation
+        // requires its resolvers to remain callable through deferred binding.
+        unsafe {
+            match self {
+                Self::Local { symbol } => local.resolve_symbol(symbol),
+                Self::Defined { symbol, source } => source.resolve_symbol(symbol),
+                Self::Unique { symbol, source } => source.resolve_symbol(symbol),
+                Self::WeakUndef => Ok(VmAddr::null()),
+            }
         }
     }
 }

@@ -29,8 +29,8 @@ fn load_plugin() -> Result<()> {
     let LoadResult {
         lease: independent,
         modules,
-    } = linker.run().load(&mut target, plugin.clone())?;
-    let plugin = linker.run().load(&mut context, plugin)?;
+    } = unsafe { linker.run().load(&mut target, plugin.clone()) }?;
+    let plugin = unsafe { linker.run().load(&mut context, plugin) }?;
     assert_eq!(plugin.modules.len(), 2);
     let plugin = plugin.lease;
     let module = context.module(plugin.id())?;
@@ -42,7 +42,7 @@ fn load_plugin() -> Result<()> {
     assert!(!module.ptr_eq(target.module(independent.id())?.as_module()));
 
     // Holding the dependency open lets us inspect it after unloading the plugin.
-    let points = linker.run().load(&mut context, points)?.lease;
+    let points = unsafe { linker.run().load(&mut context, points) }?.lease;
     assert_eq!(context.module(points.id())?.loader(), Some(caller.owner));
     let plugin = target.release(plugin).unwrap_err().acquisition;
     let snapshot = context.load_group(plugin.id())?;
@@ -122,10 +122,12 @@ fn cyclic_dependencies() -> Result<()> {
     let mut search = SearchPathResolver::new();
     search.push_rpath().push_runpath();
     let mut context = LinkContext::for_process();
-    let load = Linker::new()
-        .with_resolver(search)
-        .run()
-        .load(&mut context, path)?;
+    let load = unsafe {
+        Linker::new()
+            .with_resolver(search)
+            .run()
+            .load(&mut context, path)
+    }?;
     let root = load.lease.id();
     let dep = context.module_id("libcycle_b.so").unwrap();
     assert_eq!(*load.modules, [dep, root]);
@@ -154,9 +156,11 @@ fn external_image_sharing() -> Result<()> {
     let mut loader = loader.run(a.domain().clone());
     let raw = loader.load_dynamic(path.clone())?;
     let handle = ModuleHandle::from(&*raw);
-    let linked = Linker::new()
-        .run()
-        .load_mapped(&mut a, "points".into(), raw)?;
+    let linked = unsafe {
+        Linker::new()
+            .run()
+            .load_mapped(&mut a, "points".into(), raw)
+    }?;
     assert_eq!(a.module_id_for(&*handle), Some(linked.lease.id()));
     assert!(handle.state().is_initialized());
     drop(a);
@@ -164,9 +168,7 @@ fn external_image_sharing() -> Result<()> {
 
     let mut a = LinkContext::for_process();
     let mut b = LinkContext::for_process();
-    let loaded = Relocator::new()
-        .run(loader.load_dynamic(path)?)
-        .relocate()?;
+    let loaded = unsafe { Relocator::new().run(loader.load_dynamic(path)?).relocate() }?;
     let weak = loaded.downgrade();
     let external = ExternalModule::try_from(loaded)?;
     assert!(external.downcast_ref::<LoadedCore>().is_some());
@@ -219,7 +221,7 @@ fn interpreter_path() -> Result<()> {
 
     assert_eq!(mapped.entry(), None);
     assert_eq!(from_scan.entry(), None);
-    let LoadedElf::Dynamic(loaded) = Relocator::new().run(mapped).relocate()? else {
+    let LoadedElf::Dynamic(loaded) = unsafe { Relocator::new().run(mapped).relocate() }? else {
         panic!("expected a dynamic image");
     };
     assert_eq!(loaded.entry(), None);
@@ -271,12 +273,12 @@ fn load_scanned_static() -> Result<()> {
     };
     assert_eq!(image.entry(), Some(entry));
     assert_eq!(observed.0, [Some(entry)]);
-    assert_lazy_unsupported(
+    assert_lazy_unsupported(unsafe {
         elf_loader::Relocator::new()
             .run(RawElf::Static(image))
             .with_binding(elf_loader::relocation::BindingMode::Lazy)
-            .relocate(),
-    );
+            .relocate()
+    });
     Ok(())
 }
 
@@ -292,7 +294,7 @@ fn thread_local_counter() -> Result<()> {
     );
     let domain = Domain::native(AddressSpaceId::PROCESS).with_tls(DefaultTlsResolver::new())?;
     let raw = Loader::new().run(domain).load_dynamic(path)?;
-    let counter = Relocator::new().run(raw).relocate()?;
+    let counter = unsafe { Relocator::new().run(raw).relocate() }?;
     let increment = unsafe { counter.require::<extern "C" fn() -> u64>("tls_increment") }?;
 
     assert_eq!(increment(), 8);
@@ -326,18 +328,20 @@ fn link_objects() -> Result<()> {
     let loader = Loader::new();
     let mut run = loader.run(domain);
     let points = compile("tests/fixtures/points.c", "points.o", &["-c"]);
-    assert_lazy_unsupported(
+    assert_lazy_unsupported(unsafe {
         Relocator::new()
             .run(run.load_object(points.clone())?)
             .with_binding(elf_loader::relocation::BindingMode::Lazy)
-            .relocate(),
-    );
-    let points = Relocator::new().run(run.load_object(points)?).relocate()?;
+            .relocate()
+    });
+    let points = unsafe { Relocator::new().run(run.load_object(points)?).relocate() }?;
     let plugin = compile("tests/fixtures/plugin.c", "plugin.o", &["-c"]);
-    let plugin = Relocator::new()
-        .run(run.load_object(plugin)?)
-        .with_modules([&points])?
-        .relocate()?;
+    let plugin = unsafe {
+        Relocator::new()
+            .run(run.load_object(plugin)?)
+            .with_modules([&points])?
+            .relocate()
+    }?;
 
     let score = unsafe { plugin.require::<extern "C" fn() -> i32>("score") }?;
     assert_eq!(score(), 42);
@@ -356,7 +360,7 @@ fn object_symbols() -> Result<()> {
     );
     let loader = Loader::new();
     let mut run = loader.run(Domain::native(AddressSpaceId::PROCESS));
-    let object = Relocator::new().run(run.load_object(path)?).relocate()?;
+    let object = unsafe { Relocator::new().run(run.load_object(path)?).relocate() }?;
 
     let answer = unsafe { object.require::<*const u8>("answer") }?;
     let read_slot = unsafe { object.require::<extern "C" fn() -> i32>("read_slot") }?;
@@ -398,7 +402,7 @@ fn native_constructor_args() -> Result<()> {
     let executor = unsafe { NativeCodeExecutor::with_init_args(args) };
     let mut finalized = 0;
     let mut context = LinkContext::<()>::new(Domain::new(AddressSpaceId::PROCESS, executor));
-    let lease = Linker::new().run().load(&mut context, path)?.lease;
+    let lease = unsafe { Linker::new().run().load(&mut context, path) }?.lease;
     let module = context.module(lease.id())?;
     assert!(module.state().is_initialized());
     let observe = unsafe { module.require::<unsafe extern "C" fn(*mut i32) -> i32>("observe") }?;

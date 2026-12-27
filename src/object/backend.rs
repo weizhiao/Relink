@@ -38,7 +38,11 @@ pub trait ObjectBackend<A: RelocationArch>: Default {
         Ok(())
     }
     /// Applies one relocation to the target image.
-    fn relocate(
+    ///
+    /// # Safety
+    /// The entry must belong to this object. `place` must be its exclusively
+    /// writable target, readable and initialized for any implicit addend.
+    unsafe fn relocate(
         &mut self,
         ctx: &ObjectContext<'_, A>,
         rel: &ElfRelType<A>,
@@ -59,7 +63,10 @@ impl<A: RelocationArch> ObjectContext<'_, A> {
     pub fn memory(&self) -> &dyn ImageMemory {
         self.memory
     }
-    /// Bound address for an ELF symbol index.
+    /// Returns the bound address, or the null address for symbol index zero.
+    ///
+    /// # Panics
+    /// Panics if a nonzero index is outside the symbol table.
     pub fn symbol_addr(&self, index: usize) -> VmAddr {
         self.symbols.object_symbol_addr(self.memory.base(), index)
     }
