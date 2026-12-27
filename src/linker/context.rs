@@ -347,6 +347,7 @@ where
 }
 
 /// A validated, read-only view of a committed module in a [`LinkContext`].
+/// Symbols borrow the context directly and can outlive this view.
 pub struct ModuleRef<'a, Meta = (), Arch: RelocationArch = NativeArch> {
     storage: &'a CommittedStorage<Meta, Arch>,
     entry: &'a StoredEntry<Meta, Arch>,
@@ -358,13 +359,10 @@ impl<'a, Meta, Arch: RelocationArch> ModuleRef<'a, Meta, Arch> {
         &*self.entry.module
     }
 
-    /// Looks up an optional symbol for the lifetime of the context borrow.
+    /// Looks up an export by name, returning `Ok(None)` if absent.
     ///
     /// # Safety
-    /// `T` must match the export as required by [`Symbol::from_raw`]. Pass `name`
-    /// without NUL bytes. The module must be ready for lookup, including any
-    /// IFUNC calls. Keep it initialized while using copied pointers. Use TLS
-    /// addresses only on the resolving thread.
+    /// See [`dyn Module::get`](Module#method.get).
     pub unsafe fn get<T>(&self, name: impl AsRef<[u8]>) -> Result<Option<Symbol<'a, T>>> {
         unsafe { self.as_module().get(name) }
     }
@@ -372,7 +370,7 @@ impl<'a, Meta, Arch: RelocationArch> ModuleRef<'a, Meta, Arch> {
     /// Looks up a required symbol and reports its name if missing.
     ///
     /// # Safety
-    /// The requirements of [`Self::get`] apply.
+    /// See [`dyn Module::get`](Module#method.get).
     pub unsafe fn require<T>(&self, name: impl AsRef<[u8]>) -> Result<Symbol<'a, T>> {
         unsafe { self.as_module().require(name) }
     }
@@ -380,7 +378,7 @@ impl<'a, Meta, Arch: RelocationArch> ModuleRef<'a, Meta, Arch> {
     /// Looks up an optional symbol with a specific version.
     ///
     /// # Safety
-    /// The requirements of [`Self::get`] apply. Pass `version` without NUL bytes.
+    /// See [`dyn Module::get`](Module#method.get). Pass `version` without NUL bytes.
     #[cfg(feature = "version")]
     pub unsafe fn get_version<T>(
         &self,

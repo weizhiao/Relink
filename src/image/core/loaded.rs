@@ -115,10 +115,7 @@ impl<
     /// Looks up an export by name, returning `Ok(None)` if absent.
     ///
     /// # Safety
-    /// `T` must match the export as required by [`Symbol::from_raw`]. Pass `name`
-    /// without NUL bytes. The module must be ready for lookup, including any
-    /// IFUNC calls. Keep it initialized while using copied pointers. Use TLS
-    /// addresses only on the resolving thread.
+    /// See [`dyn Module::get`](Module#method.get).
     ///
     /// ```no_run
     /// # fn inspect(lib: &elf_loader::image::LoadedCore) -> elf_loader::Result<()> {
@@ -132,17 +129,14 @@ impl<
     /// # }
     /// ```
     #[inline]
-    pub unsafe fn get<'lib, T>(
-        &'lib self,
-        name: impl AsRef<[u8]>,
-    ) -> Result<Option<Symbol<'lib, T>>> {
+    pub unsafe fn get<T>(&self, name: impl AsRef<[u8]>) -> Result<Option<Symbol<'_, T>>> {
         unsafe { <dyn Module<Arch>>::get(self, name) }
     }
 
     /// Looks up a required export and reports its name if missing.
     ///
     /// # Safety
-    /// The requirements of [`Self::get`] apply.
+    /// See [`dyn Module::get`](Module#method.get).
     ///
     /// ```no_run
     /// # fn run(lib: &elf_loader::image::LoadedCore) -> elf_loader::Result<()> {
@@ -154,6 +148,7 @@ impl<
     /// # Ok(())
     /// # }
     /// ```
+    #[inline]
     pub unsafe fn require<T>(&self, name: impl AsRef<[u8]>) -> Result<Symbol<'_, T>> {
         unsafe { <dyn Module<Arch>>::require(self, name) }
     }
@@ -161,7 +156,7 @@ impl<
     /// Looks up an export by name and version, returning `Ok(None)` if absent.
     ///
     /// # Safety
-    /// The requirements of [`Self::get`] apply. Pass `version` without NUL bytes.
+    /// See [`dyn Module::get`](Module#method.get). Pass `version` without NUL bytes.
     ///
     /// ```no_run
     /// # fn lookup(lib: &elf_loader::image::LoadedCore) -> elf_loader::Result<()> {
@@ -172,11 +167,11 @@ impl<
     /// ```
     #[cfg(feature = "version")]
     #[inline]
-    pub unsafe fn get_version<'lib, T>(
-        &'lib self,
+    pub unsafe fn get_version<T>(
+        &self,
         name: impl AsRef<[u8]>,
         version: impl AsRef<[u8]>,
-    ) -> Result<Option<Symbol<'lib, T>>> {
+    ) -> Result<Option<Symbol<'_, T>>> {
         unsafe { <dyn Module<Arch>>::get_version(self, name, version) }
     }
 

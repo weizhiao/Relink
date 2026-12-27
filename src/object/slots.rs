@@ -84,7 +84,7 @@ impl RelocationSlots {
     ) {
         let mapped_address = |id| {
             sections
-                .mapped_section(id)
+                .mapped(id)
                 .map(|section| VmAddr::new(section.sh_addr()))
         };
         if let Some(base) = got.and_then(mapped_address) {
@@ -92,8 +92,8 @@ impl RelocationSlots {
         } else {
             self.got.clear();
             self.got_base = sections
-                .find_section(".got")
-                .and_then(mapped_address)
+                .find(".got")
+                .and_then(|section| mapped_address(section.id()))
                 .unwrap_or_else(VmAddr::null);
         }
         if let Some(base) = plt.and_then(mapped_address) {

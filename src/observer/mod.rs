@@ -3,12 +3,12 @@
 mod event;
 mod traits;
 
+#[cfg(feature = "object")]
+pub use crate::object::{SectionGroup, SectionGroups, SectionLifetime, SectionPlacement};
+#[cfg(feature = "object")]
+pub use event::RelocatedObject;
 pub use event::{
     AfterLoadEvent, BeforeLoadEvent, LifecycleEvent, LifecycleHandlers, LoadHeaders,
     RelocatedEvent, RelocatedImage, RelocationEvent, SymbolBindingEvent,
-};
-#[cfg(feature = "object")]
-pub use event::{
-    RelocatedObject, SectionGroup, SectionGroups, SectionLayoutEvent, SectionLifetime,
 };
 pub use traits::{HandleResult, LoadObserver, RelocationObserver};

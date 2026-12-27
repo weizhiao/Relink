@@ -19,10 +19,10 @@ use std::{ffi::OsStr, fs, os::unix::ffi::OsStrExt};
 #[test]
 fn observe_dynamic_and_object() -> Result<()> {
     use elf_loader::{
-        elf::ElfSectionId,
+        elf::{ElfSection, ElfSectionId},
         image::SymbolMap,
         memory::ImageMemory,
-        observer::{BeforeLoadEvent, LoadHeaders, RelocatedImage, SectionLayoutEvent},
+        observer::{BeforeLoadEvent, LoadHeaders, RelocatedImage, SectionPlacement},
     };
 
     struct Observe;
@@ -34,10 +34,10 @@ fn observe_dynamic_and_object() -> Result<()> {
                     assert!(event.is_dynamic());
                 }
                 LoadHeaders::Object(sections) => {
-                    let text = sections.find_section(".text").unwrap();
-                    assert!(sections.mapped_section(text).is_none());
+                    let text = sections.find(".text").unwrap();
+                    assert!(sections.mapped(text.id()).is_none());
                     let mut scratch = Vec::new();
-                    let bytes = sections.read_section_bytes(event.reader(), text, &mut scratch)?;
+                    let bytes = text.read_bytes(event.reader(), &mut scratch)?;
                     assert!(!bytes.is_empty());
                     assert!(!event.is_dynamic());
                 }
@@ -46,10 +46,12 @@ fn observe_dynamic_and_object() -> Result<()> {
             Ok(())
         }
 
-        fn on_section_layout(&mut self, event: &mut SectionLayoutEvent<'_>) -> Result<()> {
-            // Skip the reserved null section.
-            event.skip(ElfSectionId::new(0));
-            Ok(())
+        fn section_placement(&mut self, section: ElfSection<'_>) -> Result<SectionPlacement> {
+            Ok(if section.id().index() == 0 {
+                SectionPlacement::Skip
+            } else {
+                SectionPlacement::Default
+            })
         }
     }
 
@@ -64,14 +66,14 @@ fn observe_dynamic_and_object() -> Result<()> {
                 RelocatedImage::Dynamic(image) => assert_ne!(image.dynamic_addr().get(), 0),
                 RelocatedImage::Object(object) => {
                     let sections = object.sections();
-                    assert!(sections.mapped_section(ElfSectionId::new(0)).is_none());
+                    assert!(sections.mapped(ElfSectionId::new(0)).is_none());
                     assert!(
                         sections
-                            .mapped_section(ElfSectionId::new(sections.headers().len()))
+                            .mapped(ElfSectionId::new(sections.iter().len()))
                             .is_none()
                     );
                     let text = sections
-                        .mapped_section(sections.find_section(".text").unwrap())
+                        .mapped(sections.find(".text").unwrap().id())
                         .unwrap();
                     assert!(
                         object
@@ -127,9 +129,10 @@ fn observe_dynamic_and_object() -> Result<()> {
 #[test]
 fn object_section_lifetimes() -> Result<()> {
     use elf_loader::{
+        elf::ElfSection,
         image::ModuleHandle,
-        object::{SectionGroups, SectionLifetime},
-        observer::{HandleResult, RelocationEvent, SectionGroup, SectionLayoutEvent},
+        object::{SectionGroup, SectionGroups, SectionLifetime},
+        observer::{HandleResult, RelocationEvent, SectionPlacement},
         os::ProtFlags,
     };
     use std::sync::{
@@ -139,12 +142,12 @@ fn object_section_lifetimes() -> Result<()> {
 
     struct Layout(SectionGroup);
     impl LoadObserver for Layout {
-        fn on_section_layout(&mut self, event: &mut SectionLayoutEvent<'_>) -> Result<()> {
-            let find = |name| event.sections().find_section(name).unwrap();
-            let (skip, init) = (find(".discard"), find(".temporary"));
-            event.skip(skip);
-            event.place(init, self.0);
-            Ok(())
+        fn section_placement(&mut self, section: ElfSection<'_>) -> Result<SectionPlacement> {
+            Ok(match section.name() {
+                b".discard" => SectionPlacement::Skip,
+                b".temporary" => SectionPlacement::Place(self.0),
+                _ => SectionPlacement::Default,
+            })
         }
     }
 
@@ -199,13 +202,13 @@ fn object_section_lifetimes() -> Result<()> {
     let path = compile_object("sections.o", "-DKEEP=0");
     let raw = run.load_object(path.clone())?;
     let sections = raw.sections();
-    let lifetime = |name| sections.lifetime(sections.find_section(name).unwrap());
+    let lifetime = |name| sections.lifetime(sections.find(name).unwrap().id());
     assert_eq!(lifetime(".discard"), None);
     assert_eq!(lifetime(".temporary"), Some(SectionLifetime::Init));
     assert_eq!(lifetime(".text"), Some(SectionLifetime::Core));
 
     let temporary = sections
-        .mapped_section(sections.find_section(".temporary").unwrap())
+        .mapped(sections.find(".temporary").unwrap().id())
         .unwrap();
     let expected = VmAddr::new(temporary.sh_addr());
     let mut observer = Init {

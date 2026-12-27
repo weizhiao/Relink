@@ -4,10 +4,8 @@ mod load;
 mod object;
 mod relocation;
 
-#[cfg(feature = "object")]
-pub use crate::object::layout::{SectionGroup, SectionGroups, SectionLifetime};
 pub use lifecycle::{LifecycleEvent, LifecycleHandlers};
 pub use load::{AfterLoadEvent, BeforeLoadEvent, LoadHeaders};
 #[cfg(feature = "object")]
-pub use object::{RelocatedObject, SectionLayoutEvent};
+pub use object::RelocatedObject;
 pub use relocation::{RelocatedEvent, RelocatedImage, RelocationEvent, SymbolBindingEvent};

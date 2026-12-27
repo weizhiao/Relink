@@ -282,6 +282,11 @@ impl<L: ElfLayout> ExportTable<L> {
         {
             return Some(symbol);
         }
+        self.lookup_export(lookup)
+    }
+
+    #[inline]
+    pub(super) fn lookup_export(&self, lookup: &mut SymbolLookup<'_>) -> Option<&ElfSymbol<L>> {
         self.lookup(lookup).filter(|symbol| symbol.is_exported())
     }
 

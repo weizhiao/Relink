@@ -1,9 +1,6 @@
 use crate::{
     Result,
-    elf::{
-        ElfLayout, ElfRelEntry, ElfRelType, ElfSectionId, ElfSectionType, Lifecycle,
-        SymbolTableView,
-    },
+    elf::{ElfLayout, ElfRelEntry, ElfRelType, ElfSectionType, Lifecycle, SymbolTableView},
     image::{GlobalScope, LoadedCore, ModuleScope, RawObject},
     lazy::LazyBinder,
     logging,
@@ -102,7 +99,7 @@ where
         };
         let mut backend = Arch::ObjectBackend::default();
         backend.prepare(&ctx, &self.sections)?;
-        for (target, table) in self.sections.relocation_sections() {
+        for (target, table) in self.sections.relocations() {
             let base = VmAddr::new(target.sh_addr());
             for rel in section_entries::<Arch::Layout, ElfRelType<Arch>, _>(memory, table)? {
                 let place = base + rel.r_offset();
@@ -129,17 +126,15 @@ fn object_lifecycle<L: ElfLayout>(
     // A relocatable file can contain separate .init_array.N and .fini_array.N
     // sections in any header order. Equal priorities retain their ELF order.
     let mut arrays = alloc::vec::Vec::new();
-    for (idx, shdr) in sections.headers().iter().enumerate() {
+    for section in sections.iter() {
+        let shdr = section.header();
         let prefix = match shdr.section_type() {
             ElfSectionType::INIT_ARRAY => ".init_array.",
             ElfSectionType::FINI_ARRAY => ".fini_array.",
             _ => continue,
         };
-        let id = ElfSectionId::new(idx);
-        if sections.mapped_section(id).is_some() {
-            let priority = sections
-                .section_name(id)
-                .to_str()
+        if sections.lifetime(section.id()).is_some() {
+            let priority = core::str::from_utf8(section.name())
                 .ok()
                 .and_then(|name| name.strip_prefix(prefix))
                 .and_then(|suffix| suffix.parse::<u16>().ok())

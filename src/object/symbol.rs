@@ -44,10 +44,10 @@ impl<'a, L: ElfLayout> ObjectSymbolTable<'a, L> {
         memory: &'a impl ImageMemory,
     ) -> Result<(NonNull<[ElfSymbol<L>]>, ElfStringTable<'a>)> {
         let header = sections
-            .mapped_section(id)
+            .mapped(id)
             .ok_or_else(|| ShdrError::malformed("object symbol table is not mapped"))?;
         let strings = sections
-            .mapped_section(ElfSectionId::new(header.sh_link() as usize))
+            .mapped(ElfSectionId::new(header.sh_link() as usize))
             .filter(|section| section.section_type() == ElfSectionType::STRTAB)
             .ok_or_else(|| {
                 ShdrError::malformed("object symbol table requires a mapped string table")
@@ -77,7 +77,7 @@ impl<'a, L: ElfLayout> ObjectSymbolTable<'a, L> {
             return Ok(None);
         }
         let mut used = alloc::vec![false; self.symbols.len()];
-        for (_, table) in sections.relocation_sections() {
+        for (_, table) in sections.relocations() {
             for rel in section_entries::<L, ElfRelType<Arch>, _>(memory, table)? {
                 if rel.r_type() != Arch::NONE && rel.r_symbol() != 0 {
                     *used.get_mut(rel.r_symbol()).ok_or_else(|| {
@@ -152,7 +152,7 @@ impl<'a, L: ElfLayout> ObjectSymbolTable<'a, L> {
                     else {
                         continue;
                     };
-                    let Some(section) = object.sections.mapped_section(section_id) else {
+                    let Some(section) = object.sections.mapped(section_id) else {
                         if referenced.as_ref().is_some_and(|used| !used[idx]) {
                             continue;
                         }

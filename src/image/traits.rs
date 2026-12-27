@@ -1,7 +1,4 @@
-use super::{
-    ExportTable, ModuleSearch, Symbol,
-    module::{ModuleState, lookup_symbol},
-};
+use super::{ExportTable, ModuleSearch, ModuleState, Symbol};
 use crate::{
     Result,
     arch::NativeArch,
@@ -79,21 +76,20 @@ where
     /// Looks up an export by name, returning `Ok(None)` if absent.
     ///
     /// # Safety
-    /// `T` must match the export as required by [`Symbol::from_raw`]. Pass `name`
-    /// without NUL bytes. The module must be ready for lookup, including any
-    /// IFUNC calls. Keep it initialized while using copied pointers. Use TLS
-    /// addresses only on the resolving thread.
-    /// For linker-managed modules, keep the owning context and a lease or pin alive.
+    /// `name` must contain no NUL bytes. The module must be ready for lookup,
+    /// including any IFUNC calls. `T` must satisfy [`Symbol::from_raw`].
+    /// Use TLS addresses only on the resolving thread. Keep the module initialized
+    /// while using copied pointers. For linker-managed modules, keep the owning
+    /// context and a lease or pin alive.
     #[inline]
     pub unsafe fn get<T>(&self, name: impl AsRef<[u8]>) -> Result<Option<Symbol<'_, T>>> {
-        let addr = unsafe { lookup_symbol(self, &mut SymbolLookup::new(name.as_ref()))? };
-        Ok(addr.map(|addr| unsafe { Symbol::from_raw(addr.as_mut_ptr()) }))
+        unsafe { self.lookup(SymbolLookup::new(&name)) }
     }
 
-    /// Resolves a required symbol, returning an error containing its name if absent.
+    /// Returns [`Error::SymbolNotFound`](crate::Error::SymbolNotFound) for a missing export.
     ///
     /// # Safety
-    /// The requirements of [`get`](#method.get) apply.
+    /// See [`get`](#method.get).
     #[inline]
     pub unsafe fn require<T>(&self, name: impl AsRef<[u8]>) -> Result<Symbol<'_, T>> {
         let name = name.as_ref();
@@ -109,7 +105,7 @@ where
     /// Looks up an export by name and version, returning `Ok(None)` if absent.
     ///
     /// # Safety
-    /// The requirements of [`get`](#method.get) apply. Pass `version` without NUL bytes.
+    /// See [`get`](#method.get). Pass `version` without NUL bytes.
     #[cfg(feature = "version")]
     #[inline]
     pub unsafe fn get_version<T>(
@@ -117,13 +113,17 @@ where
         name: impl AsRef<[u8]>,
         version: impl AsRef<[u8]>,
     ) -> Result<Option<Symbol<'_, T>>> {
-        let addr = unsafe {
-            lookup_symbol(
-                self,
-                &mut SymbolLookup::with_version(name.as_ref(), version.as_ref()),
-            )?
+        unsafe { self.lookup(SymbolLookup::with_version(&name, &version)) }
+    }
+
+    #[inline]
+    unsafe fn lookup<T>(&self, mut lookup: SymbolLookup<'_>) -> Result<Option<Symbol<'_, T>>> {
+        let Some(symbol) = self.exports().lookup_export(&mut lookup) else {
+            return Ok(None);
         };
-        Ok(addr.map(|addr| unsafe { Symbol::from_raw(addr.as_mut_ptr()) }))
+        // SAFETY: The export belongs to this module. The caller guarantees resolver safety and a matching `T`.
+        let addr = unsafe { self.resolve_symbol(symbol)? };
+        Ok(Some(unsafe { Symbol::from_raw(addr.as_mut_ptr()) }))
     }
 }
 

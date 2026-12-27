@@ -1,10 +1,15 @@
-//! ELF section-header types used when scanning image sections.
+//! ELF sections and section headers.
 
 use super::{
     layout::{ElfLayout, NativeElfLayout},
     raw::ElfShdrRaw,
     symbol::ElfSectionIndex,
 };
+use crate::{
+    IoError, Result,
+    input::{ElfReader, check_read_range},
+};
+use alloc::vec::Vec;
 use bitflags::bitflags;
 use core::fmt::{self, Display};
 use elf::abi::*;
@@ -150,6 +155,98 @@ impl ElfSectionId {
 impl Display for ElfSectionId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "ELF section {}", self.0)
+    }
+}
+
+/// A borrowed section from a scanned image or relocatable object.
+pub struct ElfSection<'a, L: ElfLayout = NativeElfLayout> {
+    id: ElfSectionId,
+    header: &'a ElfShdr<L>,
+    shstrtab: &'a [u8],
+}
+
+impl<L: ElfLayout> Copy for ElfSection<'_, L> {}
+
+impl<L: ElfLayout> Clone for ElfSection<'_, L> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<'a, L: ElfLayout> ElfSection<'a, L> {
+    #[inline]
+    pub(crate) fn iter(
+        headers: &'a [ElfShdr<L>],
+        shstrtab: &'a [u8],
+    ) -> impl ExactSizeIterator<Item = Self> {
+        headers.iter().enumerate().map(move |(index, header)| Self {
+            id: ElfSectionId::new(index),
+            header,
+            shstrtab,
+        })
+    }
+
+    /// Returns the section's ID in its table.
+    #[inline]
+    pub const fn id(&self) -> ElfSectionId {
+        self.id
+    }
+
+    /// Returns the name without its trailing NUL, or an empty slice for an unnamed section.
+    #[inline]
+    pub fn name(&self) -> &'a [u8] {
+        let offset = self.header.sh_name() as usize;
+        if offset == 0 {
+            return &[];
+        }
+        core::ffi::CStr::from_bytes_until_nul(&self.shstrtab[offset..])
+            .expect("validated section name must be NUL-terminated")
+            .to_bytes()
+    }
+
+    /// Returns the underlying section header.
+    #[inline]
+    pub const fn header(&self) -> &'a ElfShdr<L> {
+        self.header
+    }
+
+    /// Reads the section's file contents from the original ELF reader.
+    ///
+    /// Borrows bytes when possible, otherwise reuses `scratch`. Empty and
+    /// `SHT_NOBITS` sections return an empty slice.
+    pub fn read_bytes<'r>(
+        &self,
+        reader: &'r dyn ElfReader,
+        scratch: &'r mut Vec<u8>,
+    ) -> Result<&'r [u8]> {
+        let len = self.header.sh_size();
+        if len == 0 || self.header.section_type() == ElfSectionType::NOBITS {
+            return Ok(&[]);
+        }
+        let offset = self.header.sh_offset();
+        if let Some(bytes) = reader.borrow_bytes(offset, len)? {
+            return Ok(bytes);
+        }
+        check_read_range(offset, len, reader.len())?;
+        scratch
+            .try_reserve(len.saturating_sub(scratch.len()))
+            .map_err(|_| IoError::OutOfMemory)?;
+        scratch.resize(len, 0);
+        reader.read(scratch, offset)?;
+        Ok(scratch)
+    }
+}
+
+impl<L: ElfLayout> fmt::Debug for ElfSection<'_, L> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ElfSection")
+            .field("id", &self.id)
+            .field("name", &self.name())
+            .field("type", &self.header.section_type())
+            .field("size", &self.header.sh_size())
+            .field("align", &self.header.sh_addralign())
+            .finish()
     }
 }
 

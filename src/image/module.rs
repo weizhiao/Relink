@@ -2,9 +2,7 @@ use super::Module;
 use crate::{
     Result,
     arch::NativeArch,
-    elf::SymbolLookup,
     input::ModuleSourceId,
-    memory::VmAddr,
     relocation::{BindingDeps, BindingEffect, RelocationArch},
     runtime::DomainId,
     sync::{Arc, AtomicU8, AtomicUsize, Ordering, Weak, arc_unsize},
@@ -45,24 +43,6 @@ impl Drop for InitializationGuard<'_> {
         // Mark the attempt as failed on both error returns and unwinding.
         self.0.store(FAILED, Ordering::Release);
     }
-}
-
-#[inline]
-pub(super) unsafe fn lookup_symbol<Arch>(
-    module: &dyn Module<Arch>,
-    lookup: &mut SymbolLookup<'_>,
-) -> Result<Option<VmAddr>>
-where
-    Arch: RelocationArch,
-{
-    let Some(symbol) = module.exports().lookup(lookup) else {
-        return Ok(None);
-    };
-    if !symbol.is_exported() {
-        return Ok(None);
-    }
-    // The lookup selected this module's own export. The caller permits resolver execution.
-    unsafe { module.resolve_symbol(symbol) }.map(Some)
 }
 
 /// Tracks a module's identity, domain, lifecycle, and runtime bindings.

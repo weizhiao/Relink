@@ -24,7 +24,7 @@ pub use exports::{ExportTable, SymbolMap, SymbolVersion, SyntheticSymbol};
 pub(crate) use module::LazyScope;
 pub use module::{GlobalScope, ModuleHandle, ModuleInstanceId, ModuleScope, ModuleState};
 pub(crate) use scanned::ScannedLoadParts;
-pub use scanned::{ScannedDynamic, ScannedElf, ScannedExec, ScannedSection};
+pub use scanned::{ScannedDynamic, ScannedElf, ScannedExec};
 pub use search::{ModuleSearch, SearchPathPool};
 pub(crate) use search::{PathTokens, SharedDir, library_path_components, normalize_dir};
 pub use symbol_name::SymbolName;

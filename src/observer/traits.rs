@@ -1,9 +1,9 @@
-#[cfg(feature = "object")]
-use super::SectionLayoutEvent;
 use super::{AfterLoadEvent, BeforeLoadEvent, RelocatedEvent, RelocationEvent, SymbolBindingEvent};
 use crate::{
     Result, arch::NativeArch, memory::RegionAccess, relocation::RelocationArch, tls::TlsResolver,
 };
+#[cfg(feature = "object")]
+use crate::{elf::ElfSection, object::SectionPlacement};
 use alloc::boxed::Box;
 
 /// Result of a relocation hook.
@@ -31,14 +31,15 @@ pub trait LoadObserver<D: Send + Sync + 'static = (), Arch: RelocationArch = Nat
         Ok(())
     }
 
-    /// Called before relocatable-object section addresses are assigned.
+    /// Chooses the placement of each `ET_REL` section in table order, before
+    /// addresses are assigned. This includes any GOT and PLT sections added by the loader.
     #[cfg(feature = "object")]
     #[inline]
-    fn on_section_layout(
+    fn section_placement(
         &mut self,
-        _event: &mut SectionLayoutEvent<'_, Arch::Layout>,
-    ) -> Result<()> {
-        Ok(())
+        _section: ElfSection<'_, Arch::Layout>,
+    ) -> Result<SectionPlacement> {
+        Ok(SectionPlacement::Default)
     }
 
     /// Called once for each image after mapping and parsing, before any relocation.
@@ -121,11 +122,11 @@ macro_rules! impl_observer_forwarding {
 
                 #[cfg(feature = "object")]
                 #[inline]
-                fn on_section_layout(
+                fn section_placement(
                     &mut self,
-                    event: &mut SectionLayoutEvent<'_, Arch::Layout>,
-                ) -> Result<()> {
-                    (**self).on_section_layout(event)
+                    section: ElfSection<'_, Arch::Layout>,
+                ) -> Result<SectionPlacement> {
+                    (**self).section_placement(section)
                 }
 
                 #[inline]

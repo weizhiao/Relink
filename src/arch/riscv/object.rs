@@ -74,7 +74,7 @@ where
         helper: &ObjectContext<'_, A>,
         sections: &ObjectSections<A::Layout>,
     ) -> Result<()> {
-        for (target, relocation_shdr) in sections.relocation_sections() {
+        for (target, relocation_shdr) in sections.relocations() {
             let rels =
                 section_entries::<A::Layout, ElfRelType<A>, _>(helper.memory(), relocation_shdr)?;
             for rel in rels {

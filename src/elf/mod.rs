@@ -41,7 +41,7 @@ pub use note::{ElfNhdr, ElfNote, ElfNotes};
 pub use phdr::{ElfPhdr, ElfProgramFlags, ElfProgramType};
 pub use raw::{Elf32Sym, ElfWord};
 pub use rel::{ElfRel, ElfRelEntry, ElfRelType, ElfRela, ElfRelocationType, ElfRelr};
-pub use shdr::{ElfSectionFlags, ElfSectionId, ElfSectionType, ElfShdr};
+pub use shdr::{ElfSection, ElfSectionFlags, ElfSectionId, ElfSectionType, ElfShdr};
 pub use symbol::{
     ElfSectionIndex, ElfSymbol, ElfSymbolBind, ElfSymbolType, ElfSymbolVisibility, SymbolEntry,
     SymbolLookup,

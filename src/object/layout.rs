@@ -1,11 +1,11 @@
 use super::{ObjectSections, RelocationSlots};
 use crate::{
     MmapError, Result, ShdrError,
-    elf::{ElfLayout, ElfSectionFlags, ElfSectionType, ElfShdr, ElfWord},
+    elf::{ElfLayout, ElfSectionFlags, ElfSectionId, ElfSectionType, ElfShdr, ElfWord},
     entity::{EntityRef, PrimaryMap},
     input::ElfReader,
     memory::{ImageMemory, RegionAccess, VmAddr, VmOffset, roundup},
-    observer::{LoadObserver, SectionLayoutEvent},
+    observer::LoadObserver,
     os::{Mmap, ProtFlags, SpaceInit, SpaceLayout},
     relocation::RelocationArch,
     segment::{
@@ -202,7 +202,7 @@ const WRITE_SECTION_GROUP: SectionGroup = SectionGroup(1);
 const EXEC_SECTION_GROUP: SectionGroup = SectionGroup(2);
 const WRITE_EXEC_SECTION_GROUP: SectionGroup = SectionGroup(3);
 /// Loader-managed init-only group used for non-allocated staging metadata.
-pub(crate) const STAGING_SECTION_GROUP: SectionGroup = SectionGroup(4);
+const STAGING_SECTION_GROUP: SectionGroup = SectionGroup(4);
 
 /// Lifetime class for sections placed in a runtime layout group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -279,13 +279,22 @@ impl SectionGroups {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum SectionPlacement {
+/// Placement of one relocatable-object section chosen by [`LoadObserver::section_placement`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SectionPlacement {
+    /// Group allocated sections by permissions and stage other sections until initialization.
+    #[default]
+    Default,
+    /// Use a group defined in the [`SectionGroups`] for this loader run.
     Place(SectionGroup),
+    /// Omit the section and its exports. Relocations that still need its definitions fail.
     Skip,
 }
 
 fn default_section_group(flags: ElfSectionFlags) -> SectionGroup {
+    if !flags.contains(ElfSectionFlags::ALLOC) {
+        return STAGING_SECTION_GROUP;
+    }
     let prot = section_prot(flags);
     let index = usize::from(prot.contains(ProtFlags::PROT_WRITE))
         | (usize::from(prot.contains(ProtFlags::PROT_EXEC)) << 1);
@@ -406,51 +415,48 @@ impl SectionSegments {
     {
         let mut slots = RelocationSlots::reserve::<Arch>(sections.headers(), object)?;
         let (got, plt) = slots.create_sections::<Arch>(sections)?;
-        let mut event = SectionLayoutEvent::new(sections);
-        observer.on_section_layout(&mut event)?;
         // Index by group until all sections have been assigned, then sort for mapping.
         let mut units: Vec<_> = groups
             .defs
             .iter()
             .map(|(_, def)| SectionUnit::new(*def))
             .collect();
-        let placements = event.into_placements();
-        let mut lifetimes = Vec::with_capacity(placements.len());
-        for (shdr, placement) in sections.headers_mut().iter_mut().zip(placements) {
-            let group = match placement {
-                Some(SectionPlacement::Skip) => {
+        let mut lifetimes = Vec::with_capacity(sections.headers().len());
+        for section in sections.iter() {
+            let shdr = section.header();
+            let group = match observer.section_placement(section)? {
+                SectionPlacement::Default => default_section_group(shdr.flags()),
+                SectionPlacement::Place(group) => group,
+                SectionPlacement::Skip => {
                     lifetimes.push(None);
                     continue;
                 }
-                Some(SectionPlacement::Place(group)) => group,
-                None if shdr.flags().contains(ElfSectionFlags::ALLOC) => {
-                    default_section_group(shdr.flags())
-                }
-                None => STAGING_SECTION_GROUP,
             };
             let unit = units
                 .get_mut(group.index())
                 .ok_or_else(|| ShdrError::malformed("section layout group is not defined"))?;
             lifetimes.push(Some(unit.def.lifetime));
-            unit.add_section(shdr);
+            unit.add_section(section.id(), shdr.section_type());
         }
         units.sort_by_key(|unit| (unit.def.order, unit.def.lifetime == SectionLifetime::Init));
         let mut core = SectionSegmentSet::default();
         let mut init = SectionSegmentSet::default();
-        for unit in &mut units {
+        let headers = sections.headers_mut();
+        for unit in units {
             let segment_set = match unit.def.lifetime {
                 SectionLifetime::Core => &mut core,
                 SectionLifetime::Init => &mut init,
             };
-            if let Some(segment) = unit.create_segment(&mut segment_set.total_size, page_size) {
+            if let Some(segment) =
+                unit.create_segment(headers, &mut segment_set.total_size, page_size)
+            {
                 segment_set.push(segment, unit.def.final_prot);
             }
         }
-        drop(units);
 
         let section_segments = Self { core, init };
         let segments = section_segments.load_segments(mapper, object)?;
-        Self::rebase_loaded_sections(sections.headers_mut(), &lifetimes, &segments)?;
+        Self::rebase_loaded_sections(headers, &lifetimes, &segments)?;
         sections.set_lifetimes(lifetimes.into_boxed_slice());
         slots.bind_sections(sections, got, plt);
         Ok(ObjectLayout {
@@ -527,13 +533,13 @@ impl SectionSegments {
     }
 }
 
-struct SectionUnit<'shdr, L: ElfLayout> {
+struct SectionUnit {
     def: SectionGroupDef,
-    content_sections: Vec<&'shdr mut ElfShdr<L>>,
-    zero_sections: Vec<&'shdr mut ElfShdr<L>>,
+    content_sections: Vec<ElfSectionId>,
+    zero_sections: Vec<ElfSectionId>,
 }
 
-impl<'shdr, L: ElfLayout> SectionUnit<'shdr, L> {
+impl SectionUnit {
     fn new(def: SectionGroupDef) -> Self {
         Self {
             def,
@@ -542,20 +548,26 @@ impl<'shdr, L: ElfLayout> SectionUnit<'shdr, L> {
         }
     }
 
-    fn add_section(&mut self, shdr: &'shdr mut ElfShdr<L>) {
-        if shdr.section_type() == ElfSectionType::NOBITS {
-            self.zero_sections.push(shdr);
+    fn add_section(&mut self, id: ElfSectionId, section_type: ElfSectionType) {
+        if section_type == ElfSectionType::NOBITS {
+            self.zero_sections.push(id);
         } else {
-            self.content_sections.push(shdr);
+            self.content_sections.push(id);
         }
     }
 
-    fn create_segment(&mut self, base_offset: &mut usize, page_size: usize) -> Option<ElfSegment> {
+    fn create_segment<L: ElfLayout>(
+        &self,
+        headers: &mut [ElfShdr<L>],
+        base_offset: &mut usize,
+        page_size: usize,
+    ) -> Option<ElfSegment> {
         let segment_start = *base_offset;
 
         let mut current_offset = segment_start;
         let mut copy_regions = Vec::new();
-        for shdr in &mut self.content_sections {
+        for id in &self.content_sections {
+            let shdr = &mut headers[id.index()];
             if shdr.sh_size() == 0 {
                 continue;
             }
@@ -569,7 +581,8 @@ impl<'shdr, L: ElfLayout> SectionUnit<'shdr, L> {
             current_offset += shdr.sh_size();
         }
 
-        for shdr in &mut self.zero_sections {
+        for id in &self.zero_sections {
+            let shdr = &mut headers[id.index()];
             current_offset = roundup(current_offset, shdr.sh_addralign());
             shdr.set_sh_addr(current_offset);
             current_offset += shdr.sh_size();

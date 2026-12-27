@@ -35,7 +35,7 @@ impl LoadObserver<UserData> for Observer {
         let (count, table) = match event.headers() {
             LoadHeaders::Program(phdrs) => (phdrs.len(), "program headers"),
             #[cfg(feature = "object")]
-            LoadHeaders::Object(sections) => (sections.headers().len(), "sections"),
+            LoadHeaders::Object(sections) => (sections.iter().len(), "sections"),
         };
         println!(
             "loading #{}: {} with {count} {table}",
