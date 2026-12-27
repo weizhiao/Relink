@@ -8,15 +8,15 @@ use crate::{
     tls::TlsResolver,
 };
 #[cfg(feature = "object")]
-use crate::{image::RawObject, object::ObjectSections};
+use crate::{elf::SectionTable, image::RawObject};
 
 /// The headers used to map an ELF input.
 pub enum LoadHeaders<'a, L: ElfLayout = NativeElfLayout> {
     /// Program headers for a shared object or executable.
     Program(&'a [ElfPhdr<L>]),
-    /// Validated sections for a relocatable object.
+    /// Original section table before the loader adds sections or assigns addresses.
     #[cfg(feature = "object")]
-    Object(&'a ObjectSections<L>),
+    Object(&'a SectionTable<L>),
 }
 
 /// An ELF input with parsed headers, before its contents are mapped.

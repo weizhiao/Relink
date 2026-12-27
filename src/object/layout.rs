@@ -1,7 +1,9 @@
 use super::{ObjectSections, RelocationSlots};
 use crate::{
     MmapError, Result, ShdrError,
-    elf::{ElfLayout, ElfSectionFlags, ElfSectionId, ElfSectionType, ElfShdr, ElfWord},
+    elf::{
+        ElfLayout, ElfSectionFlags, ElfSectionId, ElfSectionType, ElfShdr, ElfWord, SectionTable,
+    },
     entity::{EntityRef, PrimaryMap},
     input::ElfReader,
     memory::{ImageMemory, RegionAccess, VmAddr, VmOffset, roundup},
@@ -46,8 +48,9 @@ pub(crate) struct SectionSegments {
     init: SectionSegmentSet,
 }
 
-pub(crate) struct ObjectLayout<R: RegionAccess> {
-    pub(crate) sections: SectionSegments,
+pub(crate) struct ObjectLayout<L: ElfLayout, R: RegionAccess> {
+    pub(crate) sections: ObjectSections<L>,
+    pub(crate) protections: SectionSegments,
     pub(crate) segments: ObjectSegments<R>,
     pub(crate) slots: RelocationSlots,
 }
@@ -401,28 +404,28 @@ impl SectionSegmentSet {
 
 impl SectionSegments {
     pub(crate) fn load<Arch: RelocationArch, D, Obs, M>(
-        sections: &mut ObjectSections<Arch::Layout>,
+        mut table: SectionTable<Arch::Layout>,
         object: &impl ElfReader,
         page_size: usize,
         groups: &SectionGroups,
         observer: &mut Obs,
         mapper: &M,
-    ) -> Result<ObjectLayout<M::Region>>
+    ) -> Result<ObjectLayout<Arch::Layout, M::Region>>
     where
         D: Send + Sync + 'static,
         Obs: LoadObserver<D, Arch>,
         M: Mmap + ?Sized,
     {
-        let mut slots = RelocationSlots::reserve::<Arch>(sections.headers(), object)?;
-        let (got, plt) = slots.create_sections::<Arch>(&mut sections.table)?;
+        let mut slots = RelocationSlots::reserve::<Arch>(table.headers(), object)?;
+        let (got, plt) = slots.create_sections::<Arch>(&mut table)?;
         // Index by group until all sections have been assigned, then sort for mapping.
         let mut units: Vec<_> = groups
             .defs
             .iter()
             .map(|(_, def)| SectionUnit::new(*def))
             .collect();
-        let mut lifetimes = Vec::with_capacity(sections.headers().len());
-        for section in sections.iter() {
+        let mut lifetimes = Vec::with_capacity(table.headers().len());
+        for section in table.iter() {
             let shdr = section.header();
             let group = match observer.section_placement(section)? {
                 SectionPlacement::Default => default_section_group(shdr.flags()),
@@ -441,7 +444,7 @@ impl SectionSegments {
         units.sort_by_key(|unit| (unit.def.order, unit.def.lifetime == SectionLifetime::Init));
         let mut core = SectionSegmentSet::default();
         let mut init = SectionSegmentSet::default();
-        let headers = sections.table.headers_mut();
+        let headers = table.headers_mut();
         for unit in units {
             let segment_set = match unit.def.lifetime {
                 SectionLifetime::Core => &mut core,
@@ -454,13 +457,17 @@ impl SectionSegments {
             }
         }
 
-        let section_segments = Self { core, init };
-        let segments = section_segments.load_segments(mapper, object)?;
+        let protections = Self { core, init };
+        let segments = protections.load_segments(mapper, object)?;
         Self::rebase_loaded_sections(headers, &lifetimes, &segments)?;
-        sections.set_lifetimes(lifetimes.into_boxed_slice());
-        slots.bind_sections(sections, got, plt);
+        let sections = ObjectSections {
+            table,
+            lifetimes: lifetimes.into_boxed_slice(),
+        };
+        slots.bind_sections(&sections, got, plt);
         Ok(ObjectLayout {
-            sections: section_segments,
+            sections,
+            protections,
             segments,
             slots,
         })
@@ -516,6 +523,7 @@ impl SectionSegments {
     where
         R: RegionAccess,
     {
+        debug_assert_eq!(shdrs.len(), lifetimes.len());
         for (shdr, lifetime) in shdrs.iter_mut().zip(lifetimes) {
             let Some(lifetime) = lifetime else { continue };
             let base = segments.base_for(*lifetime);

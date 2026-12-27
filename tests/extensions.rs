@@ -35,7 +35,6 @@ fn observe_dynamic_and_object() -> Result<()> {
                 }
                 LoadHeaders::Object(sections) => {
                     let text = sections.find(".text").unwrap();
-                    assert!(sections.mapped(text.id()).is_none());
                     let mut scratch = Vec::new();
                     let bytes = text.read_bytes(event.reader(), &mut scratch)?;
                     assert!(!bytes.is_empty());

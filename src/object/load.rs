@@ -1,7 +1,4 @@
-use super::{
-    ObjectSections,
-    layout::{SectionGroups, SectionSegments},
-};
+use super::layout::{SectionGroups, SectionSegments};
 use crate::{
     Result, ShdrError,
     elf::{ElfFileType, ElfHeader, ElfRelEntry, ElfSectionId, ElfSectionType, SectionTable},
@@ -70,7 +67,6 @@ where
     ) -> Result<RawObject<D, Arch, M::Region, Tls>> {
         let table = SectionTable::read(&object, &ehdr)?.ok_or(ShdrError::MissingSectionHeaders)?;
         let symtab_id = validate_object_shdrs::<Arch>(&table, object.len())?;
-        let mut sections = ObjectSections::new(table);
         let mut user_data = D::default();
         let path = ModulePath::try_from(PathBuf::from(object.path()))
             .map_err(|_| crate::IoError::NullByteInPath)?;
@@ -82,11 +78,11 @@ where
         observer.on_before_load(BeforeLoadEvent::new(
             &object,
             &ehdr,
-            LoadHeaders::Object(&sections),
+            LoadHeaders::Object(&table),
             &mut user_data,
         ))?;
         let layout = SectionSegments::load::<Arch, D, _, _>(
-            &mut sections,
+            table,
             &object,
             page_size,
             object_groups,
@@ -96,7 +92,6 @@ where
         let mut raw = RawObject::new(
             path,
             source_id,
-            sections,
             symtab_id,
             layout,
             user_data,

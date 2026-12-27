@@ -35,7 +35,7 @@ pub struct RawObject<
     /// Section ID of the symbol table used during relocation.
     pub(crate) symtab_id: ElfSectionId,
 
-    /// Rebased section headers paired with their section-name string table.
+    /// Section headers and lifetimes after layout.
     pub(crate) sections: ObjectSections<Arch::Layout>,
 
     /// PLT/GOT section information.
@@ -64,14 +64,13 @@ where
     pub(crate) fn new(
         path: ModulePath,
         source_id: ModuleSourceId,
-        sections: ObjectSections<Arch::Layout>,
         symtab_id: ElfSectionId,
-        layout: ObjectLayout<R>,
+        layout: ObjectLayout<Arch::Layout, R>,
         user_data: D,
         domain: Domain<Arch, Tls>,
     ) -> Result<Self> {
         // Report unusable symbol metadata before publishing the raw image to load observers.
-        ObjectSymbolTable::locate(symtab_id, &sections, &layout.segments.view())?;
+        ObjectSymbolTable::locate(symtab_id, &layout.sections, &layout.segments.view())?;
         let (segments, init_segments) = layout.segments.into_parts();
         let inner = Arc::new_cyclic(|owner| ElfModule {
             runtime: CoreRuntime::new(owner, None),
@@ -88,16 +87,16 @@ where
         Ok(Self {
             core: ElfCore { inner },
             symtab_id,
-            sections,
+            sections: layout.sections,
             slots: layout.slots,
             init: ObjectInit {
-                protections: layout.sections,
+                protections: layout.protections,
                 segments: init_segments,
             },
         })
     }
 
-    /// Returns the retained object section metadata.
+    /// Returns the section table and mapping lifetimes after layout.
     #[inline]
     pub fn sections(&self) -> &ObjectSections<Arch::Layout> {
         &self.sections
