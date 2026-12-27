@@ -4,12 +4,9 @@ use super::{
 };
 use crate::{
     Result, ShdrError,
-    elf::{
-        ElfFileType, ElfHeader, ElfLayout, ElfRelEntry, ElfRelType, ElfSectionId, ElfSectionType,
-        ElfShdr,
-    },
+    elf::{ElfFileType, ElfHeader, ElfRelEntry, ElfSectionId, ElfSectionType, SectionTable},
     image::RawObject,
-    input::{ElfReader, ElfReaderExt, IntoElfReader, ModulePath, PathBuf},
+    input::{ElfReader, IntoElfReader, ModulePath, PathBuf},
     loader::LoaderRun,
     logging,
     observer::{AfterLoadEvent, BeforeLoadEvent, LoadHeaders, LoadObserver},
@@ -71,10 +68,9 @@ where
         object: impl ElfReader,
         ehdr: ElfHeader<Arch::Layout>,
     ) -> Result<RawObject<D, Arch, M::Region, Tls>> {
-        let shdrs = read_object_shdrs(&ehdr, &object)?.ok_or(ShdrError::MissingSectionHeaders)?;
-        let symtab_id = validate_object_shdrs::<Arch>(&ehdr, &shdrs, &object)?;
-        let shstrtab = read_section_name_table(&ehdr, &shdrs, &object)?;
-        let mut sections = ObjectSections::new(shdrs, shstrtab);
+        let table = SectionTable::read(&object, &ehdr)?.ok_or(ShdrError::MissingSectionHeaders)?;
+        let symtab_id = validate_object_shdrs::<Arch>(&table, object.len())?;
+        let mut sections = ObjectSections::new(table);
         let mut user_data = D::default();
         let path = ModulePath::try_from(PathBuf::from(object.path()))
             .map_err(|_| crate::IoError::NullByteInPath)?;
@@ -115,69 +111,40 @@ where
     }
 }
 
-fn read_object_shdrs<L: ElfLayout>(
-    ehdr: &ElfHeader<L>,
-    object: &impl ElfReader,
-) -> Result<Option<alloc::vec::Vec<ElfShdr<L>>>> {
-    let Some((start, _size)) = ehdr.checked_shdr_layout(object.len())? else {
-        return Ok(None);
-    };
-    object.read_to_vec(start, ehdr.e_shnum()).map(Some)
-}
-
-fn read_section_name_table<L: ElfLayout>(
-    ehdr: &ElfHeader<L>,
-    shdrs: &[ElfShdr<L>],
-    object: &impl ElfReader,
-) -> Result<alloc::vec::Vec<u8>> {
-    // validate_object_shdrs has already checked this index.
-    let shstrtab = &shdrs[ehdr.e_shstrndx()];
-    object.read_to_vec(shstrtab.sh_offset(), shstrtab.sh_size())
-}
-
-fn validate_object_shdrs<Arch>(
-    ehdr: &ElfHeader<Arch::Layout>,
-    shdrs: &[ElfShdr<Arch::Layout>],
-    object: &impl ElfReader,
-) -> Result<ElfSectionId>
-where
-    Arch: RelocationArch,
-{
-    let first = &shdrs[0];
-    if first.section_type() != ElfSectionType::NULL || first.sh_size() != 0 {
-        return Err(ShdrError::malformed("section 0 must be an empty SHT_NULL section").into());
+fn validate_object_shdrs<Arch: RelocationArch>(
+    table: &SectionTable<Arch::Layout>,
+    object_len: usize,
+) -> Result<ElfSectionId> {
+    if !table.has_name_table() {
+        return Err(ShdrError::malformed("section name string table is empty").into());
     }
 
     let mut symtab = None;
-    let shstrtab = shdrs
-        .get(ehdr.e_shstrndx())
-        .ok_or_else(|| ShdrError::malformed("e_shstrndx is out of range"))?;
-    let shstrtab_size = shstrtab.sh_size();
-    if shstrtab_size == 0 {
-        return Err(ShdrError::malformed("section name string table is empty").into());
-    }
-    for (index, shdr) in shdrs.iter().enumerate() {
-        match shdr.section_type() {
+    for section in table.iter() {
+        let shdr = section.header();
+        let kind = shdr.section_type();
+        match kind {
             ElfSectionType::SYMTAB => {
-                symtab.get_or_insert(ElfSectionId::new(index));
+                symtab.get_or_insert(section.id());
             }
             ElfSectionType::REL | ElfSectionType::RELA => {
-                validate_relocation_shdr::<Arch>(shdr, shdrs)?
+                if kind != Arch::Relocation::SECTION_TYPE {
+                    return Err(ShdrError::malformed(
+                        "relocation section type does not match target architecture",
+                    )
+                    .into());
+                }
+                // Check against the original table before appending GOT and PLT sections.
+                if shdr.sh_info() as usize >= table.headers().len() {
+                    return Err(
+                        ShdrError::malformed("relocation target section is out of range").into(),
+                    );
+                }
             }
             _ => {}
         }
 
-        if shdr.sh_name() as usize >= shstrtab_size {
-            return Err(ShdrError::malformed(
-                "section name offset exceeds section name string table",
-            )
-            .into());
-        }
-    }
-
-    let object_len = object.len();
-    for shdr in shdrs {
-        if shdr.sh_size() == 0 || shdr.section_type() == ElfSectionType::NOBITS {
+        if shdr.sh_size() == 0 || kind == ElfSectionType::NOBITS {
             continue;
         }
         let end = shdr
@@ -189,41 +156,5 @@ where
         }
     }
 
-    let last = shstrtab
-        .sh_offset()
-        .checked_add(shstrtab_size - 1)
-        .ok_or_else(|| ShdrError::malformed("section name string table range overflows"))?;
-    let mut last_byte = [0];
-    object.read(&mut last_byte, last)?;
-    if last_byte[0] != 0 {
-        return Err(ShdrError::malformed("section name string table must end with NUL").into());
-    }
-
     symtab.ok_or_else(|| ShdrError::MissingSymbolTable.into())
-}
-
-fn validate_relocation_shdr<Arch>(
-    shdr: &ElfShdr<Arch::Layout>,
-    shdrs: &[ElfShdr<Arch::Layout>],
-) -> Result<()>
-where
-    Arch: RelocationArch,
-{
-    debug_assert!(matches!(
-        shdr.section_type(),
-        ElfSectionType::REL | ElfSectionType::RELA
-    ));
-
-    if shdr.section_type() != <ElfRelType<Arch> as ElfRelEntry<Arch::Layout>>::SECTION_TYPE {
-        return Err(ShdrError::malformed(
-            "relocation section type does not match target architecture",
-        )
-        .into());
-    }
-
-    shdrs
-        .get(shdr.sh_info() as usize)
-        .ok_or_else(|| ShdrError::malformed("relocation target section is out of range"))?;
-
-    Ok(())
 }

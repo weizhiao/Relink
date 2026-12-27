@@ -1,13 +1,14 @@
 //! ELF sections and section headers.
 
 use super::{
+    ElfHeader,
     layout::{ElfLayout, NativeElfLayout},
     raw::ElfShdrRaw,
     symbol::ElfSectionIndex,
 };
 use crate::{
-    IoError, Result,
-    input::{ElfReader, check_read_range},
+    IoError, Result, ShdrError,
+    input::{ElfReader, ElfReaderExt, check_read_range},
 };
 use alloc::vec::Vec;
 use bitflags::bitflags;
@@ -158,6 +159,108 @@ impl Display for ElfSectionId {
     }
 }
 
+/// Section headers and names in ELF table order.
+///
+/// Scanned images expose the original table. Relocatable objects also include
+/// any sections added by the loader and retain headers for skipped sections.
+pub struct SectionTable<L: ElfLayout = NativeElfLayout> {
+    headers: Vec<ElfShdr<L>>,
+    shstrtab: Vec<u8>,
+}
+
+impl<L: ElfLayout> SectionTable<L> {
+    pub(crate) fn read(reader: &dyn ElfReader, ehdr: &ElfHeader<L>) -> Result<Option<Self>> {
+        if ehdr.e_shnum() == 0 {
+            return Ok(None);
+        }
+        let Some((start, _)) = ehdr.checked_shdr_layout(reader.len())? else {
+            return Ok(None);
+        };
+        let headers = reader.read_to_vec(start, ehdr.e_shnum())?;
+        let shstrtab = Self::read_shstrtab(reader, ehdr.e_shstrndx(), &headers)?;
+        Ok(Some(Self { headers, shstrtab }))
+    }
+
+    fn read_shstrtab(
+        reader: &dyn ElfReader,
+        mut index: usize,
+        headers: &[ElfShdr<L>],
+    ) -> Result<Vec<u8>> {
+        if index == usize::from(SHN_XINDEX) {
+            index = headers[0].sh_link() as usize;
+        }
+        if index == 0 {
+            return Ok(Vec::new());
+        }
+        let header = headers
+            .get(index)
+            .ok_or_else(|| ShdrError::malformed("e_shstrndx is out of range"))?;
+        reader.read_to_vec(header.sh_offset(), header.sh_size())
+    }
+
+    #[cfg(feature = "object")]
+    pub(crate) fn has_name_table(&self) -> bool {
+        !self.shstrtab.is_empty()
+    }
+
+    /// Returns the raw headers in section ID order.
+    #[inline]
+    pub fn headers(&self) -> &[ElfShdr<L>] {
+        &self.headers
+    }
+
+    /// Iterates over sections with their IDs and names.
+    #[inline]
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = ElfSection<'_, L>> {
+        self.headers
+            .iter()
+            .enumerate()
+            .map(|(index, header)| ElfSection {
+                id: ElfSectionId::new(index),
+                header,
+                shstrtab: &self.shstrtab,
+            })
+    }
+
+    /// Returns the section with this ID, or `None` if the ID is out of bounds.
+    #[inline]
+    pub fn get(&self, id: ElfSectionId) -> Option<ElfSection<'_, L>> {
+        self.iter().nth(id.index())
+    }
+
+    /// Finds the first section with this exact name. Omit the trailing NUL.
+    ///
+    /// # Panics
+    /// Panics if [`ElfSection::name`] encounters a malformed name during the search.
+    #[inline]
+    pub fn find(&self, name: impl AsRef<[u8]>) -> Option<ElfSection<'_, L>> {
+        let name = name.as_ref();
+        self.iter().find(|section| section.name() == name)
+    }
+
+    #[cfg(feature = "object")]
+    pub(crate) fn headers_mut(&mut self) -> &mut [ElfShdr<L>] {
+        &mut self.headers
+    }
+
+    #[cfg(feature = "object")]
+    pub(crate) fn push_section(
+        &mut self,
+        name: &str,
+        mut header: ElfShdr<L>,
+    ) -> Result<ElfSectionId> {
+        let offset = u32::try_from(self.shstrtab.len())
+            .map_err(|_| ShdrError::malformed("section name offset exceeds u32"))?;
+        self.shstrtab.extend_from_slice(name.as_bytes());
+        self.shstrtab.push(0);
+        header.set_sh_name(offset);
+
+        let id = ElfSectionId::new(self.headers.len());
+        self.headers.push(header);
+        Ok(id)
+    }
+}
+
 /// A borrowed section from a scanned image or relocatable object.
 pub struct ElfSection<'a, L: ElfLayout = NativeElfLayout> {
     id: ElfSectionId,
@@ -175,18 +278,6 @@ impl<L: ElfLayout> Clone for ElfSection<'_, L> {
 }
 
 impl<'a, L: ElfLayout> ElfSection<'a, L> {
-    #[inline]
-    pub(crate) fn iter(
-        headers: &'a [ElfShdr<L>],
-        shstrtab: &'a [u8],
-    ) -> impl ExactSizeIterator<Item = Self> {
-        headers.iter().enumerate().map(move |(index, header)| Self {
-            id: ElfSectionId::new(index),
-            header,
-            shstrtab,
-        })
-    }
-
     /// Returns the section's ID in its table.
     #[inline]
     pub const fn id(&self) -> ElfSectionId {
@@ -194,6 +285,9 @@ impl<'a, L: ElfLayout> ElfSection<'a, L> {
     }
 
     /// Returns the name without its trailing NUL, or an empty slice for an unnamed section.
+    ///
+    /// # Panics
+    /// Panics if a nonzero `sh_name` is out of bounds or the name lacks a terminating NUL.
     #[inline]
     pub fn name(&self) -> &'a [u8] {
         let offset = self.header.sh_name() as usize;
@@ -201,7 +295,7 @@ impl<'a, L: ElfLayout> ElfSection<'a, L> {
             return &[];
         }
         core::ffi::CStr::from_bytes_until_nul(&self.shstrtab[offset..])
-            .expect("validated section name must be NUL-terminated")
+            .expect("section name must be NUL-terminated")
             .to_bytes()
     }
 

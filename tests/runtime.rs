@@ -203,15 +203,10 @@ fn interpreter_path() -> Result<()> {
     let loader = Loader::new();
     let mut run = loader.run(Domain::native(AddressSpaceId::PROCESS));
     let scanned = run.scan(path.clone())?;
-    assert_eq!(
-        scanned.sections().len(),
-        scanned.section_headers().unwrap().len()
-    );
-    let interp = scanned
-        .sections()
-        .find(|section| section.name() == b".interp")
-        .unwrap();
-    assert_eq!(scanned.section(interp.id()).unwrap().name(), b".interp");
+    let sections = scanned.sections().unwrap();
+    assert_eq!(sections.iter().len(), sections.headers().len());
+    let interp = sections.find(".interp").unwrap();
+    assert_eq!(sections.get(interp.id()).unwrap().name(), b".interp");
     let mapped = run.load(path)?;
     assert_eq!(scanned.interp(), Some(b"/runtime/\xff".as_slice()));
     assert_eq!(mapped.interp(), scanned.interp());

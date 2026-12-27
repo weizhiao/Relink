@@ -1,7 +1,7 @@
 use super::{ObjectBackend, ObjectSections, SlotKind};
 use crate::{
     AlignedBytes, Result, ShdrError,
-    elf::{ElfLayout, ElfRelEntry, ElfSectionFlags, ElfSectionId, ElfShdr, ElfWord},
+    elf::{ElfLayout, ElfRelEntry, ElfSectionFlags, ElfSectionId, ElfShdr, ElfWord, SectionTable},
     input::{ElfReader, ElfReaderExt},
     memory::{ImageMemory, ImageMemoryExt, VmAddr, VmOffset},
     relocation::RelocationArch,
@@ -54,7 +54,7 @@ impl RelocationSlots {
 
     pub(super) fn create_sections<Arch: RelocationArch>(
         &self,
-        sections: &mut ObjectSections<Arch::Layout>,
+        sections: &mut SectionTable<Arch::Layout>,
     ) -> Result<(Option<ElfSectionId>, Option<ElfSectionId>)> {
         let word_size = size_of::<<Arch::Layout as ElfLayout>::Word>();
         let got = add_slot_section(
@@ -130,7 +130,7 @@ impl RelocationSlots {
 }
 
 fn add_slot_section<L: ElfLayout>(
-    sections: &mut ObjectSections<L>,
+    sections: &mut SectionTable<L>,
     name: &str,
     count: usize,
     entry_size: usize,
@@ -145,5 +145,5 @@ fn add_slot_section<L: ElfLayout>(
         .filter(|&size| size != 0 && L::Word::from_usize(size).to_usize() == size)
         .ok_or_else(|| ShdrError::malformed("invalid relocation slot section size"))?;
     let header = ElfShdr::nobits(ElfSectionFlags::ALLOC | flags, size, alignment, entry_size);
-    Ok(Some(sections.push_section(name, header)))
+    sections.push_section(name, header).map(Some)
 }

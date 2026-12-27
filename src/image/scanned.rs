@@ -1,11 +1,11 @@
 //! ELF headers, sections, and dependency metadata available before mapping.
 
 use crate::{
-    DynamicError, PhdrError, Result, ShdrError,
+    DynamicError, PhdrError, Result,
     arch::NativeArch,
     elf::{
-        ElfDyn, ElfDynamicTag, ElfHeader, ElfLayout, ElfPhdr, ElfProgramType, ElfSection,
-        ElfSectionId, ElfSectionType, ElfShdr, NativeElfLayout, parse_dynamic_entries,
+        ElfDyn, ElfDynamicTag, ElfHeader, ElfLayout, ElfPhdr, ElfProgramType, SectionTable,
+        parse_dynamic_entries,
     },
     image::{ModuleSearch, SearchPathPool},
     input::{ElfReader, ElfReaderExt, ModulePath, ModuleSourceId, Path},
@@ -100,59 +100,6 @@ fn vaddr_to_file_offset<L: ElfLayout>(
     Err(PhdrError::malformed("virtual range is outside file-backed PT_LOAD segments").into())
 }
 
-struct SectionTable<L: ElfLayout = NativeElfLayout> {
-    sections: Box<[ElfShdr<L>]>,
-    shstrtab: Box<[u8]>,
-}
-
-impl<L: ElfLayout> SectionTable<L> {
-    fn new(object: &dyn ElfReader, ehdr: &ElfHeader<L>) -> Result<Option<Self>> {
-        if ehdr.e_shnum() == 0 {
-            return Ok(None);
-        }
-
-        let Some((start, _)) = ehdr.checked_shdr_layout(object.len())? else {
-            return Ok(None);
-        };
-
-        let shdrs = object.read_to_vec::<ElfShdr<L>>(start, ehdr.e_shnum())?;
-        let mut name_table = ehdr.e_shstrndx();
-        if name_table == usize::from(elf::abi::SHN_XINDEX) {
-            name_table = shdrs[0].sh_link() as usize;
-        }
-        let shstrtab = match name_table {
-            0 => Vec::new(),
-            index => {
-                let shdr = shdrs
-                    .get(index)
-                    .filter(|shdr| shdr.section_type() == ElfSectionType::STRTAB)
-                    .ok_or_else(|| ShdrError::malformed("invalid section name table"))?;
-                object.read_to_vec(shdr.sh_offset(), shdr.sh_size())?
-            }
-        };
-        // Offset zero means no name. Every other offset needs a NUL at or after it.
-        let last_nul = shstrtab.iter().rposition(|&byte| byte == 0).unwrap_or(0);
-        if shdrs
-            .iter()
-            .any(|header| header.sh_name() as usize > last_nul)
-        {
-            return Err(ShdrError::malformed("invalid section name").into());
-        }
-
-        Ok(Some(Self {
-            sections: shdrs.into_boxed_slice(),
-            shstrtab: shstrtab.into_boxed_slice(),
-        }))
-    }
-
-    fn iter(table: Option<&Self>) -> impl ExactSizeIterator<Item = ElfSection<'_, L>> {
-        match table {
-            Some(table) => ElfSection::iter(&table.sections, &table.shstrtab),
-            None => ElfSection::iter(&[], &[]),
-        }
-    }
-}
-
 /// A dynamic ELF image that has been parsed but not yet mapped into memory.
 pub struct ScannedDynamic<Arch: RelocationArch = NativeArch> {
     source_id: ModuleSourceId,
@@ -197,7 +144,10 @@ impl<Arch: RelocationArch> fmt::Debug for ScannedDynamic<Arch> {
             .field("path", &self.path())
             .field("soname", &self.search().soname())
             .field("needed_libs", &self.needed_libs().collect::<Vec<_>>())
-            .field("sections", &self.sections().len())
+            .field(
+                "sections",
+                &self.sections().map_or(0, |table| table.headers().len()),
+            )
             .finish()
     }
 }
@@ -206,7 +156,10 @@ impl<Arch: RelocationArch> fmt::Debug for ScannedExec<Arch> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ScannedExec")
             .field("path", &self.path())
-            .field("sections", &self.sections().len())
+            .field(
+                "sections",
+                &self.sections().map_or(0, |table| table.headers().len()),
+            )
             .finish()
     }
 }
@@ -220,7 +173,7 @@ macro_rules! scanned_accessors {
             self.path().file_name()
         }
 
-        /// Borrows the original input for [`ElfSection::read_bytes`].
+        /// Borrows the original input for [`ElfSection::read_bytes`](crate::elf::ElfSection::read_bytes).
         #[inline]
         pub fn reader(&self) -> &dyn ElfReader {
             self.metadata().mapping.reader.as_ref()
@@ -244,25 +197,10 @@ macro_rules! scanned_accessors {
             self.metadata().interp.as_deref()
         }
 
-        /// Returns the raw ELF section headers, when the section table is usable.
+        /// Returns the section table, or `None` if the image has no section headers.
         #[inline]
-        pub fn section_headers(&self) -> Option<&[ElfShdr<Arch::Layout>]> {
-            self.metadata()
-                .section_table
-                .as_ref()
-                .map(|table| table.sections.as_ref())
-        }
-
-        /// Returns one scanned section by id.
-        #[inline]
-        pub fn section(&self, id: ElfSectionId) -> Option<ElfSection<'_, Arch::Layout>> {
-            self.sections().nth(id.index())
-        }
-
-        /// Iterates over all scanned sections together with stable ids.
-        #[inline]
-        pub fn sections(&self) -> impl ExactSizeIterator<Item = ElfSection<'_, Arch::Layout>> {
-            SectionTable::iter(self.metadata().section_table.as_ref())
+        pub fn sections(&self) -> Option<&SectionTable<Arch::Layout>> {
+            self.metadata().section_table.as_ref()
         }
     };
 }
@@ -302,7 +240,7 @@ impl<Arch: RelocationArch> ScannedElf<Arch> {
         let dynamic = crate::elf::has_dynamic_phdr(&mapping.phdrs)
             .then(|| DynamicScanParts::new::<Arch>(reader, &mapping.phdrs))
             .transpose()?;
-        let section_table = SectionTable::new(reader, &mapping.ehdr)?;
+        let section_table = SectionTable::read(reader, &mapping.ehdr)?;
         let metadata = ScannedMetadata {
             mapping,
             interp,

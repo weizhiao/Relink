@@ -414,7 +414,7 @@ impl SectionSegments {
         M: Mmap + ?Sized,
     {
         let mut slots = RelocationSlots::reserve::<Arch>(sections.headers(), object)?;
-        let (got, plt) = slots.create_sections::<Arch>(sections)?;
+        let (got, plt) = slots.create_sections::<Arch>(&mut sections.table)?;
         // Index by group until all sections have been assigned, then sort for mapping.
         let mut units: Vec<_> = groups
             .defs
@@ -441,7 +441,7 @@ impl SectionSegments {
         units.sort_by_key(|unit| (unit.def.order, unit.def.lifetime == SectionLifetime::Init));
         let mut core = SectionSegmentSet::default();
         let mut init = SectionSegmentSet::default();
-        let headers = sections.headers_mut();
+        let headers = sections.table.headers_mut();
         for unit in units {
             let segment_set = match unit.def.lifetime {
                 SectionLifetime::Core => &mut core,
