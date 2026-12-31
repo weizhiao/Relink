@@ -29,7 +29,7 @@ members = [
 	"crates/mini-loader",
 	"tools/gen-elf",
 ]
-exclude = ["examples/xtensa-qemu"]
+exclude = ["examples/amdgpu-rocr", "examples/xtensa-qemu"]
 
 [workspace.dependencies]
 syscalls = { version = "0.8.1", default-features = false }

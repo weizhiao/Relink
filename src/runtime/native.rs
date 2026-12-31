@@ -1,5 +1,7 @@
 use super::traits::{CodeContext, CodeExecutor};
-use crate::{CodeError, Result, memory::VmAddr, relocation::RelocationArch, tls::TlsIndex};
+use crate::{
+    CodeError, MmapError, Result, memory::VmAddr, relocation::RelocationArch, tls::TlsIndex,
+};
 use core::{
     ffi::{c_char, c_int},
     ptr::NonNull,
@@ -213,6 +215,12 @@ pub struct InitArgs {
 }
 
 /// Code executor for images mapped into the current process.
+///
+/// Calls use target VM addresses directly, even when the host accesses
+/// data through a different alias. This executor rejects calls for non-native
+/// architectures. To run code in another address space, supply a custom
+/// [`CodeExecutor`] even when the architecture matches.
+///
 /// With `std` on Linux/glibc, the default executor passes the host's argument
 /// vector and current environment to initializers. Other defaults call them without arguments.
 /// The glibc default panics if an initializer runs before Relink's startup hook.
@@ -262,7 +270,10 @@ impl NativeCodeExecutor {
         addr: VmAddr,
     ) -> Result<NonNull<u8>> {
         Self::ensure_supported::<Arch>()?;
-        ctx.code_ptr(addr)
+        if !ctx.contains_addr(addr) {
+            return Err(MmapError::InvalidRange.into());
+        }
+        NonNull::new(addr.as_mut_ptr()).ok_or(MmapError::InvalidRange.into())
     }
 }
 

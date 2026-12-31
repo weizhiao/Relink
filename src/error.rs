@@ -1,7 +1,7 @@
 //! Error types returned by Relink APIs.
 
 use crate::{
-    elf::{ElfClass, ElfDataEncoding, ElfDynamicTag, ElfFileType, ElfMachine},
+    elf::{ElfDynamicTag, ElfFileType, ElfMachine, ElfTarget},
     image::ModuleInstanceId,
     input::ModuleSourceId,
     linker::{ContextId, ModuleId},
@@ -441,46 +441,20 @@ impl Display for NoteError {
 pub enum EhdrError {
     /// The ELF magic bytes do not match `0x7fELF`.
     InvalidMagic,
-    /// `invalid ELF class: {found}`
-    InvalidClass {
-        /// ELF class found in the file header.
-        found: ElfClass,
+    /// The ELF class, byte order, or version in `e_ident` is invalid.
+    InvalidIdent,
+    /// The ELF class, byte order, or machine differs from the loader's target.
+    TargetMismatch {
+        /// Target required by the loader.
+        expected: ElfTarget,
+        /// Target identified in the file header.
+        found: ElfTarget,
     },
-    /// `invalid ELF data encoding: {found}`
-    InvalidDataEncoding {
-        /// ELF data encoding found in the file header.
-        found: ElfDataEncoding,
-    },
-    /// `file class mismatch: expected {expected}, found {found}`
-    ClassMismatch {
-        /// ELF class expected by the selected loader configuration.
-        expected: ElfClass,
-        /// ELF class found in the file header.
-        found: ElfClass,
-    },
-    /// `file endian mismatch: expected {expected}, found {found}`
-    EndianMismatch {
-        /// ELF data encoding expected by this build.
-        expected: ElfDataEncoding,
-        /// ELF data encoding found in the file header.
-        found: ElfDataEncoding,
-    },
-    /// The ELF version is not `EV_CURRENT`.
-    InvalidVersion,
-    /// `file arch mismatch: expected {expected}, found {found}`
-    ArchMismatch {
-        /// Machine type expected by the selected target architecture.
-        expected: ElfMachine,
-        /// Machine type found in the file header.
-        found: ElfMachine,
-    },
-    /// The target-specific ELF header flags are unsupported.
-    InvalidFlags {
-        /// Machine type whose `e_flags` were rejected.
+    /// The ELF ABI is incompatible with the target.
+    UnsupportedAbi {
+        /// Machine type from the ELF header.
         machine: ElfMachine,
-        /// Raw `e_flags` value from the ELF header.
-        flags: u32,
-        /// Static detail describing why the flags are unsupported.
+        /// Reason the ABI is unsupported.
         detail: &'static str,
     },
     /// The file type is not accepted by the requested loading operation.
@@ -498,31 +472,13 @@ impl Display for EhdrError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidMagic => f.write_str("invalid ELF magic"),
-            Self::InvalidClass { found } => write!(f, "invalid ELF class: {found}"),
-            Self::InvalidDataEncoding { found } => {
-                write!(f, "invalid ELF data encoding: {found}")
+            Self::InvalidIdent => f.write_str("invalid ELF class, byte order, or version"),
+            Self::TargetMismatch { expected, found } => {
+                write!(f, "ELF target mismatch: expected {expected}, found {found}")
             }
-            Self::ClassMismatch { expected, found } => {
-                write!(f, "file class mismatch: expected {expected}, found {found}")
+            Self::UnsupportedAbi { machine, detail } => {
+                write!(f, "unsupported ELF ABI for {machine}: {detail}")
             }
-            Self::EndianMismatch { expected, found } => write!(
-                f,
-                "file endian mismatch: expected {expected}, found {found}"
-            ),
-            Self::InvalidVersion => f.write_str("invalid ELF version"),
-            Self::ArchMismatch { expected, found } => write!(
-                f,
-                "file arch mismatch: expected {}, found {}",
-                expected, found,
-            ),
-            Self::InvalidFlags {
-                machine,
-                flags,
-                detail,
-            } => write!(
-                f,
-                "invalid ELF header flags for {machine}: 0x{flags:x} ({detail})"
-            ),
             Self::UnexpectedFileType { expected, found } => {
                 f.write_str("file type mismatch: expected ")?;
                 for (index, file_type) in expected.iter().enumerate() {

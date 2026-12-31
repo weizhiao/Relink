@@ -54,17 +54,22 @@ impl<'a, Arch: RelocationArch> CodeContext<'a, Arch> {
             .ok_or(MmapError::HostPointerUnavailable.into())
     }
 
-    /// Translates an image address for native instruction fetch.
+    /// Checks whether `addr` falls within an image range. This does not
+    /// check execution permissions or exclude gaps between load segments.
     #[inline]
-    pub fn code_ptr(&self, addr: VmAddr) -> Result<core::ptr::NonNull<u8>> {
+    pub fn contains_addr(&self, addr: VmAddr) -> bool {
+        let mut found = false;
         self.memory
-            .code_ptr(addr)
-            .ok_or(MmapError::HostPointerUnavailable.into())
+            .visit_ranges(&mut |range| found |= range.contains(&addr));
+        found
     }
 }
 
 /// Executes code in the target runtime.
-/// Implement this for remote, guest, or other non-native execution environments.
+///
+/// The executor interprets function and resolver addresses in the target
+/// address space. [`CodeContext::host_ptr`] provides data access only and
+/// may point to a different address or a separate copy of the image.
 pub trait CodeExecutor<Arch: RelocationArch = NativeArch>: Send + Sync + 'static {
     /// Executes an initialization function.
     ///

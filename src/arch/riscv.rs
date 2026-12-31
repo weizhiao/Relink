@@ -1,14 +1,10 @@
-use crate::{EhdrError, Result, elf::ElfMachine};
+use crate::{Result, elf::ElfMachine};
 use elf::abi::*;
 
 #[inline]
 pub(crate) fn validate_native_float_abi(machine: ElfMachine, flags: u32) -> Result<()> {
     if flags & EF_RISCV_FLOAT_ABI_MASK != native_float_abi() {
-        return invalid_flags(
-            machine,
-            flags,
-            "floating-point ABI does not match native target",
-        );
+        return super::unsupported_abi(machine, "floating-point ABI does not match native target");
     }
     Ok(())
 }
@@ -26,16 +22,6 @@ pub(super) const fn native_float_abi() -> u32 {
         // On other architectures this native-only validation is not called.
         EF_RISCV_FLOAT_ABI_SOFT
     }
-}
-
-#[cold]
-pub(crate) fn invalid_flags<T>(machine: ElfMachine, flags: u32, detail: &'static str) -> Result<T> {
-    Err(EhdrError::InvalidFlags {
-        machine,
-        flags,
-        detail,
-    }
-    .into())
 }
 
 #[cfg(feature = "object")]

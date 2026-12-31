@@ -50,6 +50,17 @@ pub trait ObjectBackend<A: RelocationArch>: Default {
     ) -> Result<()>;
 }
 
+impl<A: RelocationArch> ObjectBackend<A> for () {
+    unsafe fn relocate(
+        &mut self,
+        ctx: &ObjectContext<'_, A>,
+        rel: &ElfRelType<A>,
+        _place: VmAddr,
+    ) -> Result<()> {
+        Err(ctx.unsupported(rel))
+    }
+}
+
 /// Bound symbols, target memory and reserved GOT/PLT slots for one object.
 pub struct ObjectContext<'a, A: RelocationArch> {
     pub(crate) memory: &'a dyn ImageMemory,

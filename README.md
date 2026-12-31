@@ -124,6 +124,11 @@ More examples: [memory loading](https://github.com/weizhiao/Relink/blob/main/exa
 | `riscv32` | ✅ | ✅ |
 | `loongarch64` | ✅ | ✅ |
 | `xtensa` | ✅ | ✅ |
+| `amdgpu` | ✅ | — |
+
+`AmdGpuArch` loads and relocates HSA code objects (`.hsaco`, ELF64, `ET_DYN`).
+The [ROCr example](https://github.com/weizhiao/Relink/tree/main/examples/amdgpu-rocr)
+uploads the image and dispatches a kernel on a simulated `gfx942`.
 
 Object loading covers code and data references, including calls between objects. Object-file TLS relocations are currently unsupported.
 

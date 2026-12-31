@@ -91,9 +91,9 @@ where
                 return Ok(RelocOutcome::Unhandled(RelocReason::MissingTlsModuleId));
             };
             self.bind_tlsdesc(place, part, key, TlsDescRequest::Defined { module, offset })?;
-        } else if kind == Arch::DTPOFF {
+        } else if Arch::DTPOFF == Some(kind) {
             self.write_word(place, offset.wrapping_sub(Arch::TLS_DTV_OFFSET))?;
-        } else if kind == Arch::TPOFF {
+        } else if Arch::TPOFF == Some(kind) {
             let Some(tp) = module.as_ref().and_then(TlsModule::tp_offset) else {
                 return Ok(RelocOutcome::Unhandled(RelocReason::MissingTlsTpOffset));
             };

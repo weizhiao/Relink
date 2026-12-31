@@ -1,9 +1,7 @@
 //! LoongArch 64-bit ELF relocation numbering.
 
-use elf::abi::EM_LOONGARCH;
-
 use crate::arch::ArchKind;
-use crate::elf::{Elf64Layout, ElfMachine, ElfRela, ElfRelocationType};
+use crate::elf::{Elf64Layout, ElfRela, ElfRelocationType};
 use crate::lazy::LazyPlacement;
 use crate::relocation::RelocationArch;
 
@@ -24,21 +22,18 @@ impl RelocationArch for LoongArch64Arch {
     #[cfg(feature = "object")]
     type ObjectBackend = Self;
     const KIND: ArchKind = ArchKind::LoongArch64;
-    const MACHINE: ElfMachine = ElfMachine::new(EM_LOONGARCH);
     type Layout = Elf64Layout;
     type Relocation = ElfRela<Self::Layout>;
 
-    const NONE: ElfRelocationType = ElfRelocationType::new(0);
     const RELATIVE: ElfRelocationType = ElfRelocationType::new(R_LARCH_RELATIVE);
-    const GOT: ElfRelocationType = ElfRelocationType::new(R_LARCH_64);
     const SYMBOLIC: ElfRelocationType = ElfRelocationType::new(R_LARCH_64);
-    const JUMP_SLOT: ElfRelocationType = ElfRelocationType::new(R_LARCH_JUMP_SLOT);
+    const JUMP_SLOT: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_LARCH_JUMP_SLOT));
     const IRELATIVE: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_LARCH_IRELATIVE));
     const COPY: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_LARCH_COPY));
 
     const DTPMOD: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_LARCH_TLS_DTPMOD64));
-    const DTPOFF: ElfRelocationType = ElfRelocationType::new(R_LARCH_TLS_DTPREL64);
-    const TPOFF: ElfRelocationType = ElfRelocationType::new(R_LARCH_TLS_TPREL64);
+    const DTPOFF: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_LARCH_TLS_DTPREL64));
+    const TPOFF: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_LARCH_TLS_TPREL64));
     const LAZY_BINDING: LazyPlacement = LazyPlacement::Slots {
         context: 1,
         resolver: 0,

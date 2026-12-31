@@ -9,7 +9,9 @@ use crate::{
     },
     image::{ModuleSearch, SearchPathPool},
     input::{ElfReader, ElfReaderExt, ModulePath, ModuleSourceId, Path},
+    os::{PageSize, SpaceLayout},
     relocation::RelocationArch,
+    segment::program::parse_segments,
 };
 use alloc::{boxed::Box, vec::Vec};
 use core::{ffi::CStr, fmt, ops::Range};
@@ -187,6 +189,20 @@ macro_rules! scanned_accessors {
         #[inline]
         pub fn phdrs(&self) -> &[ElfPhdr<Arch::Layout>] {
             &self.metadata().mapping.phdrs
+        }
+
+        /// Returns the mapping size and alignment for all `PT_LOAD` segments, including gaps.
+        ///
+        /// Use the target mapper's [page size](crate::os::Mmap::page_size).
+        /// The layout precedes any transparent huge-page alignment adjustments.
+        #[inline]
+        pub fn mapping_layout(&self, page_size: PageSize) -> Result<SpaceLayout> {
+            parse_segments(
+                self.phdrs(),
+                self.ehdr().is_dylib(),
+                page_size.bytes(),
+                Some(self.reader().len()),
+            )
         }
 
         /// Returns the bytes of the interpreter path, excluding the NUL terminator.

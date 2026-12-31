@@ -28,6 +28,10 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
             }
             _ => {}
         }
+        let Some(jump_slot) = Arch::JUMP_SLOT else {
+            args.binding.check_lazy_support(false)?;
+            return Ok(false);
+        };
         let setup = args
             .lazy_binder
             .prepare(LazyRuntime::new(&self.inner.runtime))?;
@@ -35,7 +39,7 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
         // when this image has no jump slots and can keep full RELRO.
         args.binding.check_lazy_support(setup.is_some())?;
         let Some(setup) = setup else { return Ok(false) };
-        if !plt.iter().any(|rel| rel.r_type() == Arch::JUMP_SLOT) {
+        if !plt.iter().any(|rel| rel.r_type() == jump_slot) {
             return Ok(false);
         }
 

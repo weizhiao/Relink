@@ -113,6 +113,8 @@ impl Display for ElfMachine {
             EM_RISCV => f.write_str("RISC-V"),
             EM_386 => f.write_str("x86"),
             EM_ARM => f.write_str("ARM"),
+            EM_AMDGPU => f.write_str("AMDGPU"),
+            EM_XTENSA => f.write_str("Xtensa"),
             258 => f.write_str("LoongArch"),
             raw => write!(f, "unknown ELF machine {raw}"),
         }
@@ -148,26 +150,26 @@ impl ElfTarget {
             )))
             .into());
         }
-        if !bytes.starts_with(&ELFMAGIC) {
+        Self::parse(&bytes[..EI_NIDENT], [bytes[18], bytes[19]])
+    }
+
+    #[inline]
+    fn parse(ident: &[u8], machine: [u8; 2]) -> Result<Self> {
+        if !ident.starts_with(&ELFMAGIC) {
             return Err(EhdrError::InvalidMagic.into());
         }
 
-        let class = ElfClass::new(bytes[EI_CLASS]);
-        if !matches!(class, ElfClass::ELF32 | ElfClass::ELF64) {
-            return Err(EhdrError::InvalidClass { found: class }.into());
+        let class = ElfClass::new(ident[EI_CLASS]);
+        if !matches!(class, ElfClass::ELF32 | ElfClass::ELF64) || ident[EI_VERSION] != EV_CURRENT {
+            return Err(EhdrError::InvalidIdent.into());
         }
 
-        let encoding = ElfDataEncoding::new(bytes[EI_DATA]);
+        let encoding = ElfDataEncoding::new(ident[EI_DATA]);
         let machine = match encoding {
-            ElfDataEncoding::LSB => u16::from_le_bytes([bytes[18], bytes[19]]),
-            ElfDataEncoding::MSB => u16::from_be_bytes([bytes[18], bytes[19]]),
-            _ => {
-                return Err(EhdrError::InvalidDataEncoding { found: encoding }.into());
-            }
+            ElfDataEncoding::LSB => u16::from_le_bytes(machine),
+            ElfDataEncoding::MSB => u16::from_be_bytes(machine),
+            _ => return Err(EhdrError::InvalidIdent.into()),
         };
-        if bytes[EI_VERSION] != EV_CURRENT {
-            return Err(EhdrError::InvalidVersion.into());
-        }
         Ok(Self::new(class, encoding, ElfMachine::new(machine)))
     }
 
@@ -195,30 +197,17 @@ impl ElfTarget {
     pub const fn machine(self) -> ElfMachine {
         self.machine
     }
+}
 
-    fn ensure_matches(self, expected: Self) -> Result<()> {
-        if self.class != expected.class {
-            return Err(EhdrError::ClassMismatch {
-                expected: expected.class,
-                found: self.class,
-            }
-            .into());
+impl Display for ElfTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ", self.class)?;
+        match self.encoding {
+            ElfDataEncoding::LSB => f.write_str("little-endian")?,
+            ElfDataEncoding::MSB => f.write_str("big-endian")?,
+            other => Display::fmt(&other, f)?,
         }
-        if self.encoding != expected.encoding {
-            return Err(EhdrError::EndianMismatch {
-                expected: expected.encoding,
-                found: self.encoding,
-            }
-            .into());
-        }
-        if self.machine != expected.machine {
-            return Err(EhdrError::ArchMismatch {
-                expected: expected.machine,
-                found: self.machine,
-            }
-            .into());
-        }
-        Ok(())
+        write!(f, " {}", self.machine)
     }
 }
 
@@ -297,9 +286,11 @@ impl<L: ElfLayout> ElfHeader<L> {
     /// selected relocation architecture.
     #[inline]
     pub(crate) fn from_raw(ehdr: L::Ehdr, expected: ElfTarget) -> Result<Self> {
-        let ehdr = Self { ehdr };
-        ehdr.validate(expected)?;
-        Ok(ehdr)
+        let found = ElfTarget::parse(ehdr.e_ident(), ehdr.e_machine().to_ne_bytes())?;
+        if found != expected {
+            return Err(EhdrError::TargetMismatch { expected, found }.into());
+        }
+        Ok(Self { ehdr })
     }
 
     pub(crate) fn check_file_type(&self, expected: &'static [ElfFileType]) -> Result<()> {
@@ -327,6 +318,18 @@ impl<L: ElfLayout> ElfHeader<L> {
     #[inline]
     pub fn data_encoding(&self) -> ElfDataEncoding {
         ElfDataEncoding::new(self.ehdr.e_ident()[EI_DATA])
+    }
+
+    /// Returns the OS ABI identifier (`EI_OSABI`).
+    #[inline]
+    pub fn os_abi(&self) -> u8 {
+        self.ehdr.e_ident()[EI_OSABI]
+    }
+
+    /// Returns the OS ABI version (`EI_ABIVERSION`).
+    #[inline]
+    pub fn abi_version(&self) -> u8 {
+        self.ehdr.e_ident()[EI_ABIVERSION]
     }
 
     /// Returns the parsed ELF machine type of this header.
@@ -357,23 +360,6 @@ impl<L: ElfLayout> ElfHeader<L> {
     #[inline]
     pub fn e_entry(&self) -> usize {
         self.ehdr.e_entry()
-    }
-
-    /// Validates the ELF header and its target against `expected`.
-    pub(crate) fn validate(&self, expected: ElfTarget) -> Result<()> {
-        // Check ELF magic bytes
-        if self.ehdr.e_ident()[0..4] != ELFMAGIC {
-            return Err(EhdrError::InvalidMagic.into());
-        }
-
-        self.target().ensure_matches(expected)?;
-
-        // Check ELF version
-        if self.ehdr.e_ident()[EI_VERSION] != EV_CURRENT {
-            return Err(EhdrError::InvalidVersion.into());
-        }
-
-        Ok(())
     }
 
     /// Returns the number of program headers.

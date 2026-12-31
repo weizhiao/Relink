@@ -192,6 +192,10 @@ pub(crate) fn parse_segments(
     page_size: usize,
     file_len: Option<usize>,
 ) -> Result<SpaceLayout> {
+    if !page_size.is_power_of_two() {
+        return Err(PhdrError::PageAlignmentMismatch { page_size }.into());
+    }
+    let page_mask = page_size - 1;
     let mut min_vaddr = usize::MAX;
     let mut max_vaddr = 0;
     let mut has_load_segment = false;
@@ -206,15 +210,12 @@ pub(crate) fn parse_segments(
                 check_read_range(phdr.p_offset(), phdr.p_filesz(), len)?;
             }
             let vaddr_start = phdr.p_vaddr();
-            if vaddr_start.get() % page_size != phdr.p_offset() % page_size {
+            if (vaddr_start.get() ^ phdr.p_offset()) & page_mask != 0 {
                 return Err(PhdrError::PageAlignmentMismatch { page_size }.into());
             }
 
             has_load_segment = true;
             alignment = alignment.max(phdr.p_align());
-            if phdr.p_filesz() > phdr.p_memsz() {
-                return Err(PhdrError::malformed("PT_LOAD p_filesz exceeds p_memsz").into());
-            }
 
             let vaddr_end = vaddr_start
                 .checked_add(phdr.p_memsz())
@@ -235,12 +236,11 @@ pub(crate) fn parse_segments(
     if !has_load_segment {
         return Err(PhdrError::malformed("program headers do not contain PT_LOAD").into());
     }
-    if !alignment.is_power_of_two() {
-        return Err(PhdrError::malformed("PT_LOAD alignment is not a power of two").into());
-    }
 
     // Align addresses to page boundaries
-    max_vaddr = roundup(max_vaddr, page_size);
+    max_vaddr = max_vaddr
+        .checked_next_multiple_of(page_size)
+        .ok_or(PhdrError::malformed("PT_LOAD page alignment overflows"))?;
     min_vaddr = rounddown(min_vaddr, page_size);
     let total_size = max_vaddr
         .checked_sub(min_vaddr)

@@ -3,8 +3,7 @@
 use elf::abi::*;
 
 use crate::arch::ArchKind;
-use crate::elf::{Elf32Layout, ElfMachine, ElfRel, ElfRelocationType};
-use crate::lazy::LazyPlacement;
+use crate::elf::{Elf32Layout, ElfRel, ElfRelocationType};
 use crate::relocation::RelocationArch;
 
 // Place all architecture-specific trait impls on the single `ArmArch` ZST
@@ -18,25 +17,19 @@ impl RelocationArch for ArmArch {
     #[cfg(feature = "object")]
     type ObjectBackend = Self;
     const KIND: ArchKind = ArchKind::Arm;
-    const MACHINE: ElfMachine = ElfMachine::new(EM_ARM);
     type Layout = Elf32Layout;
     type Relocation = ElfRel<Self::Layout>;
 
-    const NONE: ElfRelocationType = ElfRelocationType::new(0);
     const RELATIVE: ElfRelocationType = ElfRelocationType::new(R_ARM_RELATIVE);
     const GOT: ElfRelocationType = ElfRelocationType::new(R_ARM_GLOB_DAT);
     const SYMBOLIC: ElfRelocationType = ElfRelocationType::new(R_ARM_ABS32);
-    const JUMP_SLOT: ElfRelocationType = ElfRelocationType::new(R_ARM_JUMP_SLOT);
+    const JUMP_SLOT: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_ARM_JUMP_SLOT));
     const IRELATIVE: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_ARM_IRELATIVE));
     const COPY: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_ARM_COPY));
 
     const DTPMOD: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_ARM_TLS_DTPMOD32));
-    const DTPOFF: ElfRelocationType = ElfRelocationType::new(R_ARM_TLS_DTPOFF32);
-    const TPOFF: ElfRelocationType = ElfRelocationType::new(R_ARM_TLS_TPOFF32);
-    const LAZY_BINDING: LazyPlacement = LazyPlacement::Slots {
-        context: 1,
-        resolver: 2,
-    };
+    const DTPOFF: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_ARM_TLS_DTPOFF32));
+    const TPOFF: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_ARM_TLS_TPOFF32));
 
     // `true` only when this ZST is the host's relocation backend.
     const SUPPORTS_NATIVE_RUNTIME: bool = cfg!(target_arch = "arm");

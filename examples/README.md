@@ -49,4 +49,5 @@ ABI-compatible build and trusted dependencies.
 - `cargo run --example load_exec -- /path/to/program`: map an ELF executable and
   inspect its entry point without executing it.
 - `load_bench`: see [`benches/README.md`](../benches/README.md) for timing commands.
+- [`amdgpu-rocr`](amdgpu-rocr) loads a GPU kernel and dispatches it with ROCr.
 - [`xtensa-qemu`](xtensa-qemu): standalone cross-target example and setup.

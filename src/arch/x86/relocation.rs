@@ -1,10 +1,7 @@
 //! x86 (32-bit / i386) ELF relocation numbering.
 
-use elf::abi::EM_386;
-
 use crate::arch::ArchKind;
-use crate::elf::{Elf32Layout, ElfMachine, ElfRel, ElfRelocationType};
-use crate::lazy::LazyPlacement;
+use crate::elf::{Elf32Layout, ElfRel, ElfRelocationType};
 use crate::relocation::RelocationArch;
 
 const R_386_32: u32 = 1;
@@ -25,25 +22,19 @@ impl RelocationArch for X86Arch {
     #[cfg(feature = "object")]
     type ObjectBackend = Self;
     const KIND: ArchKind = ArchKind::X86;
-    const MACHINE: ElfMachine = ElfMachine::new(EM_386);
     type Layout = Elf32Layout;
     type Relocation = ElfRel<Self::Layout>;
 
-    const NONE: ElfRelocationType = ElfRelocationType::new(0);
     const RELATIVE: ElfRelocationType = ElfRelocationType::new(R_386_RELATIVE);
     const GOT: ElfRelocationType = ElfRelocationType::new(R_386_GLOB_DAT);
     const SYMBOLIC: ElfRelocationType = ElfRelocationType::new(R_386_32);
-    const JUMP_SLOT: ElfRelocationType = ElfRelocationType::new(R_386_JMP_SLOT);
+    const JUMP_SLOT: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_386_JMP_SLOT));
     const IRELATIVE: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_386_IRELATIVE));
     const COPY: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_386_COPY));
 
     const DTPMOD: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_386_TLS_DTPMOD32));
-    const DTPOFF: ElfRelocationType = ElfRelocationType::new(R_386_TLS_DTPOFF32);
-    const TPOFF: ElfRelocationType = ElfRelocationType::new(R_386_TLS_TPOFF);
-    const LAZY_BINDING: LazyPlacement = LazyPlacement::Slots {
-        context: 1,
-        resolver: 2,
-    };
+    const DTPOFF: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_386_TLS_DTPOFF32));
+    const TPOFF: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_386_TLS_TPOFF));
 
     // `true` only when this ZST is the host's relocation backend.
     const SUPPORTS_NATIVE_RUNTIME: bool = cfg!(target_arch = "x86");

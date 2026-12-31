@@ -195,7 +195,7 @@ where
                 continue;
             }
             let kind = rel.r_type();
-            let outcome = if likely(kind == Arch::JUMP_SLOT) {
+            let outcome = if likely(Arch::JUMP_SLOT == Some(kind)) {
                 if lazy {
                     rebase_jump_slot::<Arch, _>(memory, place)?;
                     continue;

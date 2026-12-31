@@ -9,8 +9,7 @@ use elf::abi::*;
 #[cfg(target_arch = "x86_64")]
 use crate::arch::TlsDescResolvers;
 use crate::arch::{ArchKind, TlsDescRelocation};
-use crate::elf::{Elf64Layout, ElfMachine, ElfRela, ElfRelocationType};
-use crate::lazy::LazyPlacement;
+use crate::elf::{Elf64Layout, ElfRela, ElfRelocationType};
 use crate::relocation::RelocationArch;
 
 /// x86-64 (AMD64) architecture marker.
@@ -21,27 +20,21 @@ impl RelocationArch for X86_64Arch {
     #[cfg(feature = "object")]
     type ObjectBackend = Self;
     const KIND: ArchKind = ArchKind::X86_64;
-    const MACHINE: ElfMachine = ElfMachine::new(EM_X86_64);
     type Layout = Elf64Layout;
     type Relocation = ElfRela<Self::Layout>;
 
-    const NONE: ElfRelocationType = ElfRelocationType::new(0);
     const RELATIVE: ElfRelocationType = ElfRelocationType::new(R_X86_64_RELATIVE);
     const GOT: ElfRelocationType = ElfRelocationType::new(R_X86_64_GLOB_DAT);
     const SYMBOLIC: ElfRelocationType = ElfRelocationType::new(R_X86_64_64);
-    const JUMP_SLOT: ElfRelocationType = ElfRelocationType::new(R_X86_64_JUMP_SLOT);
+    const JUMP_SLOT: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_X86_64_JUMP_SLOT));
     const IRELATIVE: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_X86_64_IRELATIVE));
     const COPY: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_X86_64_COPY));
 
     const DTPMOD: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_X86_64_DTPMOD64));
-    const DTPOFF: ElfRelocationType = ElfRelocationType::new(R_X86_64_DTPOFF64);
-    const TPOFF: ElfRelocationType = ElfRelocationType::new(R_X86_64_TPOFF64);
+    const DTPOFF: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_X86_64_DTPOFF64));
+    const TPOFF: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_X86_64_TPOFF64));
     #[cfg(target_arch = "x86_64")]
     const TLSDESC_RESOLVERS: Option<TlsDescResolvers> = Some(super::tls::RESOLVERS);
-    const LAZY_BINDING: LazyPlacement = LazyPlacement::Slots {
-        context: 1,
-        resolver: 2,
-    };
 
     // `true` only when this ZST is the host's relocation backend (i.e. the
     // crate is compiled for x86_64). When used as a cross-arch backend on

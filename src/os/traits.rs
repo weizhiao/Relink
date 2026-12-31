@@ -30,8 +30,10 @@ impl SpaceLayout {
             .ok_or(MmapError::InvalidRange.into())
     }
 
+    /// Returns whether `addr` is congruent to [`Self::offset`] modulo [`Self::align`].
+    /// This does not check the placement preference in [`Self::addr`].
     #[inline]
-    pub(crate) fn is_aligned(self, addr: VmAddr) -> bool {
+    pub fn is_aligned(self, addr: VmAddr) -> bool {
         self.padding_at(addr) == 0
     }
 

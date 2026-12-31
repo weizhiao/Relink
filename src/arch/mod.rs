@@ -7,7 +7,14 @@ use crate::{
     elf::{ElfClass, ElfMachine, ElfTarget},
     relocation::RelocationArch,
 };
-use elf::abi::{EM_386, EM_AARCH64, EM_ARM, EM_LOONGARCH, EM_RISCV, EM_X86_64, EM_XTENSA};
+use elf::abi::{
+    EM_386, EM_AARCH64, EM_AMDGPU, EM_ARM, EM_LOONGARCH, EM_RISCV, EM_X86_64, EM_XTENSA,
+};
+
+#[cold]
+fn unsupported_abi(machine: ElfMachine, detail: &'static str) -> crate::Result<()> {
+    Err(crate::EhdrError::UnsupportedAbi { machine, detail }.into())
+}
 
 /// Runtime tag for a supported target architecture.
 ///
@@ -31,6 +38,8 @@ pub enum ArchKind {
     Arm,
     /// 32-bit Xtensa (`EM_XTENSA`).
     Xtensa,
+    /// 64-bit AMD GPU (`EM_AMDGPU`).
+    AmdGpu,
 }
 
 impl ArchKind {
@@ -51,6 +60,7 @@ impl ArchKind {
             Self::X86 => ElfMachine::new(EM_386),
             Self::Arm => ElfMachine::new(EM_ARM),
             Self::Xtensa => ElfMachine::new(EM_XTENSA),
+            Self::AmdGpu => ElfMachine::new(EM_AMDGPU),
         }
     }
 
@@ -71,6 +81,7 @@ impl ArchKind {
             (EM_386, ElfClass::ELF32) => Some(Self::X86),
             (EM_ARM, ElfClass::ELF32) => Some(Self::Arm),
             (EM_XTENSA, ElfClass::ELF32) => Some(Self::Xtensa),
+            (EM_AMDGPU, ElfClass::ELF64) => Some(Self::AmdGpu),
             _ => None,
         }
     }
@@ -101,6 +112,7 @@ impl core::fmt::Display for ArchKind {
             Self::X86 => f.write_str("x86"),
             Self::Arm => f.write_str("arm"),
             Self::Xtensa => f.write_str("xtensa"),
+            Self::AmdGpu => f.write_str("amdgpu"),
         }
     }
 }
@@ -133,6 +145,7 @@ pub struct TlsDescResolvers {
 }
 
 pub mod aarch64;
+pub mod amdgpu;
 pub mod arm;
 pub mod loongarch64;
 pub(crate) mod riscv;

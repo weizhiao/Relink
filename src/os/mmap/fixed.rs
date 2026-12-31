@@ -8,9 +8,7 @@ use crate::{
 
 /// A fixed-capacity mapping backed by caller-owned, host-accessible memory.
 ///
-/// `FixedMmap` is useful on bare-metal and Harvard-architecture targets where
-/// an image has one address for execution and another address for data access.
-/// It does not allocate or release memory and supports one fixed VM range.
+/// The mapper never allocates or releases memory.
 #[derive(Clone, Copy, Debug)]
 pub struct FixedMmap {
     addr: VmAddr,
@@ -21,14 +19,18 @@ pub struct FixedMmap {
 impl FixedMmap {
     /// Creates a mapper over a caller-owned fixed memory range.
     ///
-    /// `addr` is the image VM address and supplies the instruction address for
-    /// native execution. Relink reads and writes the same storage through `host`.
+    /// Relink relocates the image for `addr` and reads and writes it through
+    /// `host`. The two ranges can alias the same storage or `host` can be a
+    /// separate buffer for upload to the target.
     ///
     /// # Safety
     ///
     /// - `host..host + len` must remain valid and exclusively owned by this
     ///   mapper while any returned mapping exists.
-    /// - `addr` and `host` must refer to the same storage.
+    /// - Reserve `addr..addr + len` in the target address space. If the ranges
+    ///   do not alias, copy the image to the target before executing any code,
+    ///   including resolvers and initializers. Any callbacks must run in the
+    ///   target address space.
     /// - Both addresses must be aligned to [`PageSize::Base`](crate::os::PageSize::Base).
     /// - The caller must prevent overlapping live mappings over the same range.
     #[inline]
@@ -47,37 +49,33 @@ impl FixedMmap {
             return Err(MmapError::InvalidRange.into());
         }
 
-        Ok(FixedRegion {
+        Ok(FixedRegion(Self {
             addr,
             host: VmAddr::new(self.host.get() + offset),
             len,
-        })
+        }))
     }
 }
 
 /// One mapped view produced by [`FixedMmap`].
-pub struct FixedRegion {
-    addr: VmAddr,
-    host: VmAddr,
-    len: usize,
-}
+pub struct FixedRegion(FixedMmap);
 
 impl FixedRegion {
     #[inline]
     unsafe fn data_ptr(&self, offset: usize) -> *mut u8 {
-        unsafe { self.host.as_mut_ptr::<u8>().add(offset) }
+        unsafe { self.0.host.as_mut_ptr::<u8>().add(offset) }
     }
 }
 
 impl RegionAccess for FixedRegion {
     #[inline]
     fn addr(&self) -> VmAddr {
-        self.addr
+        self.0.addr
     }
 
     #[inline]
     fn len(&self) -> usize {
-        self.len
+        self.0.len
     }
 
     unsafe fn mprotect(&self, _addr: VmAddr, _len: usize, _prot: ProtFlags) -> Result<()> {
@@ -101,10 +99,6 @@ impl RegionAccess for FixedRegion {
     unsafe fn host_ptr(&self, offset: usize) -> Option<NonNull<u8>> {
         NonNull::new(unsafe { self.data_ptr(offset) })
     }
-
-    unsafe fn code_ptr(&self, offset: usize) -> Option<NonNull<u8>> {
-        NonNull::new(self.addr.as_mut_ptr::<u8>().wrapping_add(offset))
-    }
 }
 
 impl Mmap for FixedMmap {
@@ -124,7 +118,7 @@ impl Mmap for FixedMmap {
             return Err(MmapError::InvalidRange.into());
         }
         let region = self.region(addr, layout.len)?;
-        unsafe { write_bytes(region.host.as_mut_ptr::<u8>(), 0, layout.len) };
+        unsafe { region.zero_bytes(0, layout.len)? };
         Ok(region)
     }
 
@@ -140,8 +134,7 @@ impl Mmap for FixedMmap {
         _flags: MapFlags,
     ) -> Result<()> {
         let region = self.region(addr, len)?;
-        unsafe { write_bytes(region.host.as_mut_ptr::<u8>(), 0, len) };
-        Ok(())
+        unsafe { region.zero_bytes(0, len) }
     }
 
     unsafe fn madvise(&self, _addr: VmAddr, _len: usize, _behavior: MadviseAdvice) -> Result<()> {

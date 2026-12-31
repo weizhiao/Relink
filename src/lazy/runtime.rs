@@ -80,7 +80,7 @@ impl<'a, Arch: RelocationArch> LazyRuntime<'a, Arch> {
     pub fn jump_slot(&self, index: usize) -> Option<LazyPltReloc<'_, Arch>> {
         let rel = self.runtime.plt()?.as_slice().get(index)?;
         let symbol_index = rel.r_symbol();
-        if rel.r_type() != Arch::JUMP_SLOT || symbol_index == 0 {
+        if Arch::JUMP_SLOT != Some(rel.r_type()) || symbol_index == 0 {
             return None;
         }
         let symbols = self.runtime.module().exports().elf_symbols().view();

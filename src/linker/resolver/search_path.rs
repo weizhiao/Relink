@@ -337,12 +337,7 @@ impl SearchPathResolver {
     fn is_incompatible(err: &Error) -> bool {
         matches!(
             err,
-            Error::Ehdr(
-                EhdrError::ClassMismatch { .. }
-                    | EhdrError::EndianMismatch { .. }
-                    | EhdrError::ArchMismatch { .. }
-                    | EhdrError::InvalidFlags { .. }
-            )
+            Error::Ehdr(EhdrError::TargetMismatch { .. } | EhdrError::UnsupportedAbi { .. })
         )
     }
 

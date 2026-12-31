@@ -1,13 +1,11 @@
 //! Xtensa ELF relocation numbering.
 
-use elf::abi::EM_XTENSA;
-
 #[cfg(target_arch = "xtensa")]
 use crate::arch::TlsDescResolvers;
 use crate::{
     LazyBindingError, RelocationError, Result,
     arch::{ArchKind, TlsDescRelocation},
-    elf::{Elf32Layout, ElfMachine, ElfRela, ElfRelocationType},
+    elf::{Elf32Layout, ElfRela, ElfRelocationType},
     lazy::LazyPlacement,
     memory::{ImageMemory, ImageMemoryExt, RegionAccess},
     observer::{HandleResult, RelocationEvent},
@@ -41,21 +39,16 @@ impl RelocationArch for XtensaArch {
     #[cfg(feature = "object")]
     type ObjectBackend = Self;
     const KIND: ArchKind = ArchKind::Xtensa;
-    const MACHINE: ElfMachine = ElfMachine::new(EM_XTENSA);
     type Layout = Elf32Layout;
     type Relocation = ElfRela<Self::Layout>;
 
-    const NONE: ElfRelocationType = ElfRelocationType::new(R_XTENSA_NONE);
     const RELATIVE: ElfRelocationType = ElfRelocationType::new(R_XTENSA_RELATIVE);
     const GOT: ElfRelocationType = ElfRelocationType::new(R_XTENSA_GLOB_DAT);
     const SYMBOLIC: ElfRelocationType = ElfRelocationType::new(R_XTENSA_32);
-    const JUMP_SLOT: ElfRelocationType = ElfRelocationType::new(R_XTENSA_JMP_SLOT);
-    const IRELATIVE: Option<ElfRelocationType> = None;
-    const COPY: Option<ElfRelocationType> = None;
+    const JUMP_SLOT: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_XTENSA_JMP_SLOT));
 
-    const DTPMOD: Option<ElfRelocationType> = None;
-    const DTPOFF: ElfRelocationType = ElfRelocationType::new(R_XTENSA_TLS_DTPOFF);
-    const TPOFF: ElfRelocationType = ElfRelocationType::new(R_XTENSA_TLS_TPOFF);
+    const DTPOFF: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_XTENSA_TLS_DTPOFF));
+    const TPOFF: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_XTENSA_TLS_TPOFF));
     #[cfg(target_arch = "xtensa")]
     const TLSDESC_RESOLVERS: Option<TlsDescResolvers> = Some(super::tls::RESOLVERS);
     const SUPPORTS_NATIVE_RUNTIME: bool = cfg!(target_arch = "xtensa");

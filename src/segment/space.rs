@@ -62,6 +62,7 @@ impl<R: RegionAccess> ElfSegments<R> {
     }
 
     /// Returns whether the mapping contains `addr`.
+    #[cfg(feature = "object")]
     #[inline]
     pub(crate) fn contains_addr(&self, addr: VmAddr) -> bool {
         self.range().contains(&addr)
@@ -167,14 +168,6 @@ impl<R: RegionAccess> ImageMemory for ElfSegments<R> {
             return None;
         }
         unsafe { self.region.host_ptr(self.region_offset(addr)) }
-    }
-
-    #[inline]
-    fn code_ptr(&self, addr: VmAddr) -> Option<NonNull<u8>> {
-        if !self.contains_addr(addr) {
-            return None;
-        }
-        unsafe { self.region.code_ptr(self.region_offset(addr)) }
     }
 
     #[inline]

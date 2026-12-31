@@ -3,8 +3,8 @@
 use elf::abi::*;
 
 use crate::Result;
-use crate::arch::{ArchKind, riscv};
-use crate::elf::{Elf64Layout, ElfMachine, ElfRela, ElfRelocationType};
+use crate::arch::{ArchKind, riscv, unsupported_abi};
+use crate::elf::{Elf64Layout, ElfHeader, ElfRela, ElfRelocationType};
 use crate::lazy::LazyPlacement;
 use crate::relocation::RelocationArch;
 
@@ -18,23 +18,20 @@ impl RelocationArch for RiscV64Arch {
     #[cfg(feature = "object")]
     type ObjectBackend = crate::arch::riscv::RiscVObject;
     const KIND: ArchKind = ArchKind::RiscV64;
-    const MACHINE: ElfMachine = ElfMachine::new(EM_RISCV);
     #[cfg(target_arch = "riscv64")]
     const ELF_FLAGS: u32 = riscv::native_float_abi();
     type Layout = Elf64Layout;
     type Relocation = ElfRela<Self::Layout>;
 
-    const NONE: ElfRelocationType = ElfRelocationType::new(0);
     const RELATIVE: ElfRelocationType = ElfRelocationType::new(R_RISCV_RELATIVE);
-    const GOT: ElfRelocationType = ElfRelocationType::new(R_RISCV_64);
     const SYMBOLIC: ElfRelocationType = ElfRelocationType::new(R_RISCV_64);
-    const JUMP_SLOT: ElfRelocationType = ElfRelocationType::new(R_RISCV_JUMP_SLOT);
+    const JUMP_SLOT: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_RISCV_JUMP_SLOT));
     const IRELATIVE: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_RISCV_IRELATIVE));
     const COPY: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_RISCV_COPY));
 
     const DTPMOD: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_RISCV_TLS_DTPMOD64));
-    const DTPOFF: ElfRelocationType = ElfRelocationType::new(R_RISCV_TLS_DTPREL64);
-    const TPOFF: ElfRelocationType = ElfRelocationType::new(R_RISCV_TLS_TPREL64);
+    const DTPOFF: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_RISCV_TLS_DTPREL64));
+    const TPOFF: Option<ElfRelocationType> = Some(ElfRelocationType::new(R_RISCV_TLS_TPREL64));
     const TLS_DTV_OFFSET: usize = 0x800;
     const LAZY_BINDING: LazyPlacement = LazyPlacement::Slots {
         context: 1,
@@ -45,12 +42,13 @@ impl RelocationArch for RiscV64Arch {
     const SUPPORTS_NATIVE_RUNTIME: bool = cfg!(target_arch = "riscv64");
 
     #[inline]
-    fn validate_e_flags(flags: u32) -> Result<()> {
+    fn validate_header(header: &ElfHeader<Self::Layout>) -> Result<()> {
+        let flags = header.e_flags();
         if flags & EF_RISCV_RVE != 0 {
-            return riscv::invalid_flags(Self::MACHINE, flags, "RVE ABI is not supported");
+            return unsupported_abi(Self::MACHINE, "RVE ABI is not supported");
         }
         if flags & EF_RISCV_RV64ILP32 != 0 {
-            return riscv::invalid_flags(Self::MACHINE, flags, "RV64ILP32 ABI is not supported");
+            return unsupported_abi(Self::MACHINE, "RV64ILP32 ABI is not supported");
         }
         if Self::SUPPORTS_NATIVE_RUNTIME {
             riscv::validate_native_float_abi(Self::MACHINE, flags)?;

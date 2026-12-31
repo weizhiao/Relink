@@ -119,6 +119,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `riscv32` | ✅ | ✅ |
 | `loongarch64` | ✅ | ✅ |
 | `xtensa` | ✅ | ✅ |
+| `amdgpu` | ✅ | — |
+
+`AmdGpuArch` 支持加载和重定位 HSA 代码对象（`.hsaco`，ELF64，`ET_DYN`）。
+[ROCr 示例](https://github.com/weizhiao/Relink/tree/main/examples/amdgpu-rocr) 演示如何上传镜像，并在模拟的 `gfx942` 上执行内核。
 
 目标文件支持代码和数据引用，包括跨对象函数调用。目前尚未支持目标文件中的 TLS 重定位。
 
