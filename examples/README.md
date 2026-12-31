@@ -4,21 +4,19 @@ Run commands from the repository root.
 
 ## Build the example library
 
-The basic examples share [`library/example.c`](library/example.c), which has no
-external runtime dependencies. Use an ELF C compiler matching the Rust runner's
-architecture and calling convention:
+On Linux, run [`run.sh`](run.sh) with Rust and a native C compiler (`cc` or
+`$CC`). It builds [`library/example.c`](library/example.c) as both `example.o`
+and `libexample.so`, then runs `linker_load` by default.
 
 ```sh
-mkdir -p target/example-library
-cc -c -fPIC -fno-stack-protector -fno-asynchronous-unwind-tables \
-  examples/library/example.c -o target/example-library/example.o
-cc -shared -nostdlib target/example-library/example.o \
-  -o target/example-library/libexample.so
+sh examples/run.sh
 ```
 
 ## Run
 
-The five basic examples use fixed paths under `target/example-library`:
+To build and run a different basic example, pass its name to the script, e.g.
+`sh examples/run.sh load_object`. Once built, the files in `target/example-library`
+can be reused directly with Cargo.
 
 ```sh
 cargo run --example load_dylib
@@ -49,5 +47,5 @@ ABI-compatible build and trusted dependencies.
 - `cargo run --example load_exec -- /path/to/program`: map an ELF executable and
   inspect its entry point without executing it.
 - `load_bench`: see [`benches/README.md`](../benches/README.md) for timing commands.
-- [`amdgpu-rocr`](amdgpu-rocr) loads a GPU kernel and dispatches it with ROCr.
+- [`amdgpu-rocr`](amdgpu-rocr) (unreleased, `main`) loads a GPU kernel and dispatches it with ROCr.
 - [`xtensa-qemu`](xtensa-qemu): standalone cross-target example and setup.

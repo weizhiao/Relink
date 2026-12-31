@@ -18,71 +18,41 @@
 </p>
 
 <p align="center">
-  <strong>高性能 · 可定制 · 支持 no_std</strong>
+  <strong>高性能 · 跨架构 · 支持 no_std</strong>
 </p>
 
-Relink 是用 Rust 编写的 ELF 加载器与运行时链接器，面向插件、JIT 和自定义运行时。你可以自主控制依赖解析、符号绑定、内存布局与加载生命周期。
+Relink 是用 Rust 编写的 ELF 加载器与运行时链接器，适用于插件、JIT 和自定义运行时。
+你可以指定每个镜像的映射地址，选择由哪些模块提供符号。
 
-[快速开始](#快速开始) · [性能数据](#基准测试) · [平台支持](#平台支持) · [运行示例](https://github.com/weizhiao/Relink/blob/main/examples/README.md) · [API 文档](https://docs.rs/elf_loader)
+[快速开始](#快速开始) · [基准测试](#基准测试) · [平台支持](#平台支持) · [运行示例](https://github.com/weizhiao/Relink/blob/main/examples/README.md) · [API 文档](https://docs.rs/elf_loader)
 
 ## 核心能力
 
-- **多种输入**：从文件或内存加载共享库、可执行文件与可重定位目标文件（`.o` / `.ko`）。
-- **链接策略可控**：自定义依赖解析、符号作用域和重定位，通过 observer 跟踪或干预加载过程。
-- **适配你的运行时**：支持 `no_std`，可替换 mmap 与内存访问后端，接入内核、嵌入式或远程内存。
-
-## 基准测试
-
-本次测试中，Relink 加载 10 个系统库的耗时均低于 `libloading` 0.9.1（glibc），各库降幅为 **6.1%–41.1%**。
-下表以 `libloading` 为基准，对各库的加速比取等权几何平均。
-
-| 操作 | 几何平均加速比 | 耗时降幅 |
-| --- | ---: | ---: |
-| 加载 | **1.25×** | 20.0% |
-| 卸载 | 1.01× | 0.9% |
-| 符号命中 | **3.21×** | 68.8% |
-| 符号未命中 | **19.33×** | 94.8% |
-
-图中展示各库的平均耗时和 95% 置信区间，耗时越短越好。
-
-**加载与卸载 · µs**
-
-![Relink 与 libloading 的加载和卸载耗时对比](https://raw.githubusercontent.com/weizhiao/Relink/main/benches/figures/load-teardown.svg)
-
-计时不含上下文的创建、销毁和宿主模块的导入。
-
-**符号查找 · ns**
-
-![Relink 与 libloading 的符号命中和未命中耗时对比](https://raw.githubusercontent.com/weizhiao/Relink/main/benches/figures/symbol-lookup.svg)
-
-符号查找测试使用两者的公开 API。Relink 搜索根库导出的符号，`dlsym` 还可能搜索依赖库。未命中耗时包含各自的错误处理成本。
-
-运行 `taskset -c 2 bash ci/bench.sh` 即可复现。依赖与测量口径见[基准指南](https://github.com/weizhiao/Relink/blob/main/benches/README.md)。
-
-**透明大页优化**
-
-与 `libloading`（glibc）相比，Relink 启用 `ThpPolicy::Collapse` 后，
-Clang 的平均执行耗时从 480.2 ms 降至 456.4 ms，**缩短 4.96%**。
-LLVM 的平均执行耗时从 801.6 ms 降至 791.8 ms，**缩短 1.22%**。
-两项负载的指令 TLB 未命中次数分别减少 **99.97%** 和 **99.96%**。
-
-![Clang 和 LLVM 在默认 Relink、启用 THP 的 Relink 和 libloading（glibc）下的执行耗时和指令 TLB 未命中次数](https://raw.githubusercontent.com/weizhiao/Relink/main/benches/figures/thp-execution.svg)
-
-执行耗时不含加载、大页合并、准备、校验和卸载。指令 TLB 未命中次数覆盖整个进程的用户态执行，包括上述阶段，图中取两次测量的均值。
-
-以上测试于 2026-12-27 使用提交 `34e4028` 完成。测试环境为 Ryzen 9 7945HX、Linux 7.0.11 x86_64、
-glibc 2.43 和 Rust 1.96.0。测试固定在 CPU 2 上运行，使用热文件缓存。
-采样设置、THP 配置、内存开销与复现步骤见[基准指南](https://github.com/weizhiao/Relink/blob/main/benches/README.md#thp-figure)。
+- **从文件或内存加载**共享库、可执行文件和可重定位目标文件（`.o` / `.ko`）。
+- **自定义链接策略**，控制依赖搜索路径和符号作用域，支持懒绑定、TLS 和符号版本。
+- **跨架构加载**，可在主机缓冲区中按目标设备的地址完成重定位。
+- **适配裸机和内核**，可在 `no_std` 环境中接入自己的内存映射后端，通过观察器干预加载和重定位。
+- **在 Linux 上启用透明大页**，减少指令 TLB 未命中。参见[基准测试](#基准测试)。
 
 ## 快速开始
+
+在装有 Rust 和本机 C 编译器（`cc`）的 Linux 上，切换到 [Relink 仓库](https://github.com/weizhiao/Relink) 的 `main` 分支，在仓库根目录运行下面的命令。
+
+```sh
+sh examples/run.sh
+```
+
+脚本会编译 `libexample.so` 并运行 [`linker_load`](https://github.com/weizhiao/Relink/blob/main/examples/linker_load.rs)。输出应包含 `example_add(2, 3) = 5`。
+
+在自己的项目中，将以下依赖加入 `Cargo.toml`。
 
 ```toml
 [dependencies]
 elf_loader = "0.20.0"
 ```
 
-下面的例子加载动态库、调用函数并释放模块。先按[示例指南](https://github.com/weizhiao/Relink/blob/main/examples/README.md#build-the-example-library)
-编译 `libexample.so`，从仓库根目录运行；也可直接执行 `cargo run --example linker_load`。
+下面的代码加载刚才生成的动态库，调用导出函数后释放模块租约。
+使用自己的库时，请调整路径和函数签名，确保库及其依赖都可信且与宿主 ABI 兼容。
 
 ```rust
 use elf_loader::{LinkContext, Linker, input::PathBuf};
@@ -105,7 +75,56 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-更多用法：[内存加载](https://github.com/weizhiao/Relink/blob/main/examples/load_from_memory.rs) · [目标文件](https://github.com/weizhiao/Relink/blob/main/examples/load_object.rs) · [宿主库导入](https://github.com/weizhiao/Relink/blob/main/examples/host_import.rs)。
+[从内存加载](https://github.com/weizhiao/Relink/blob/main/examples/load_from_memory.rs) · [链接目标文件](https://github.com/weizhiao/Relink/blob/main/examples/load_object.rs) · [导入宿主符号](https://github.com/weizhiao/Relink/blob/main/examples/host_import.rs)
+
+## 基准测试
+
+在 Linux x86_64 上使用热文件缓存加载 10 个系统库时，Relink 比 `libloading` 0.9.1（glibc）节省 **6.1%–41.1%** 的加载时间。下表对各库的加速比取等权几何平均。
+
+| 操作 | 几何平均加速比 | 耗时降幅 |
+| --- | ---: | ---: |
+| 加载 | **1.25×** | 20.0% |
+| 卸载 | 1.01× | 0.9% |
+| 符号命中 | **3.21×** | 68.8% |
+| 符号未命中 | **19.33×** | 94.8% |
+
+加载和卸载计时不含上下文创建、销毁和宿主模块导入。查找符号时，Relink 只搜索根库的导出符号，`dlsym` 还可能搜索依赖库。未命中耗时包含各自的错误处理成本。
+
+<details>
+<summary>各库加载、卸载与符号查找耗时及测试环境</summary>
+
+以上测试于 2026-12-27 使用提交 `34e4028` 完成。测试环境为 Ryzen 9 7945HX、Linux 7.0.11 x86_64、
+glibc 2.43 和 Rust 1.96.0。测试固定在 CPU 2 上运行，使用热文件缓存。
+
+图中展示各库的平均耗时和 95% 置信区间，耗时越短越好。
+
+**加载与卸载 · µs**
+
+![Relink 与 libloading 的加载和卸载耗时对比](https://raw.githubusercontent.com/weizhiao/Relink/main/benches/figures/load-teardown.svg)
+
+**符号查找 · ns**
+
+![Relink 与 libloading 的符号命中和未命中耗时对比](https://raw.githubusercontent.com/weizhiao/Relink/main/benches/figures/symbol-lookup.svg)
+
+运行 `taskset -c 2 bash ci/bench.sh` 即可复现。依赖与测量口径见[基准指南](https://github.com/weizhiao/Relink/blob/main/benches/README.md)。
+
+</details>
+
+<details>
+<summary>透明大页对 Clang 和 LLVM 执行耗时的影响</summary>
+
+与 `libloading`（glibc）相比，Relink 启用 `ThpPolicy::Collapse` 后，
+Clang 的平均执行耗时从 480.2 ms 降至 456.4 ms，**缩短 4.96%**。
+LLVM 的平均执行耗时从 801.6 ms 降至 791.8 ms，**缩短 1.22%**。
+两项负载的指令 TLB 未命中次数分别减少 **99.97%** 和 **99.96%**。
+
+![Clang 和 LLVM 在默认 Relink、启用 THP 的 Relink 和 libloading（glibc）下的执行耗时和指令 TLB 未命中次数](https://raw.githubusercontent.com/weizhiao/Relink/main/benches/figures/thp-execution.svg)
+
+执行耗时不含加载、大页合并、准备、校验和卸载。指令 TLB 未命中次数覆盖整个进程的用户态执行，包括上述阶段，图中取两次测量的均值。
+
+采样设置、THP 配置、内存开销与复现步骤见[基准指南](https://github.com/weizhiao/Relink/blob/main/benches/README.md#thp-figure)。
+
+</details>
 
 ## 平台支持
 
@@ -119,14 +138,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `riscv32` | ✅ | ✅ |
 | `loongarch64` | ✅ | ✅ |
 | `xtensa` | ✅ | ✅ |
-| `amdgpu` | ✅ | — |
+| `amdgpu`（`main`） | ✅ | — |
+
+**仅限 `main` 分支**。已发布的 `0.20.0` 尚不包含 AMDGPU 支持和 `mapping_layout()`。
 
 `AmdGpuArch` 支持加载和重定位 HSA 代码对象（`.hsaco`，ELF64，`ET_DYN`）。
 [ROCr 示例](https://github.com/weizhiao/Relink/tree/main/examples/amdgpu-rocr) 演示如何上传镜像，并在模拟的 `gfx942` 上执行内核。
 
 目标文件支持代码和数据引用，包括跨对象函数调用。目前尚未支持目标文件中的 TLS 重定位。
 
-已在 QEMU 模拟的 ESP32 上验证 Xtensa 原生执行（窗口寄存器 ABI）。裸机应用通过 `TlsResolver` 提供线程存储。[ESP32 示例](examples/xtensa-qemu)
+已在 QEMU 模拟的 ESP32 上验证 Xtensa 原生执行（窗口寄存器 ABI）。裸机应用通过 `TlsResolver` 提供线程存储。[ESP32 示例](https://github.com/weizhiao/Relink/tree/main/examples/xtensa-qemu)
 
 ## Feature 开关
 

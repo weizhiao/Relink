@@ -18,76 +18,41 @@
 </p>
 
 <p align="center">
-  <strong>Fast · Customizable · no_std support</strong>
+  <strong>High Performance · Cross-Architecture · no_std</strong>
 </p>
 
-Relink is a Rust ELF loader and runtime linker for plugins, JITs, and custom runtimes. Take control of dependency resolution, symbol binding, memory layout, and the loading lifecycle.
+Relink is a Rust ELF loader and runtime linker for plugins, JITs, and custom runtimes.
+You choose where to map each image and which modules supply its symbols.
 
-[Quick start](#quick-start) · [Performance](#benchmarks) · [Platforms](#platform-support) · [Examples](https://github.com/weizhiao/Relink/blob/main/examples/README.md) · [API docs](https://docs.rs/elf_loader)
+[Quick start](#quick-start) · [Benchmarks](#benchmarks) · [Platforms](#platform-support) · [Examples](https://github.com/weizhiao/Relink/blob/main/examples/README.md) · [API docs](https://docs.rs/elf_loader)
 
 ## Highlights
 
-- **Flexible inputs:** load shared libraries, executables, and relocatable objects (`.o` / `.ko`) from files or memory.
-- **Control over linking:** customize dependency resolution, symbol scopes, and relocation; observe or intervene in loading through observers.
-- **Fit your runtime:** `no_std` support with replaceable mmap and memory-access backends for kernels, embedded systems, or remote memory.
-
-## Benchmarks
-
-Relink loaded all 10 system libraries faster than `libloading` 0.9.1 (glibc) in this run,
-with load times **6.1–41.1% lower**. Each library contributes equally to the geometric mean speedup.
-
-| Operation | Geometric mean speedup | Time reduction |
-| --- | ---: | ---: |
-| Load | **1.25×** | 20.0% |
-| Teardown | 1.01× | 0.9% |
-| Symbol hit | **3.21×** | 68.8% |
-| Symbol miss | **19.33×** | 94.8% |
-
-The charts show per-library means and 95% confidence intervals. Lower is better.
-
-**Load & teardown · µs**
-
-![Relink and libloading load and teardown times](https://raw.githubusercontent.com/weizhiao/Relink/main/benches/figures/load-teardown.svg)
-
-Timings exclude host imports and the time to create and destroy the context.
-
-**Symbol lookup · ns**
-
-![Relink and libloading symbol lookup hit and miss times](https://raw.githubusercontent.com/weizhiao/Relink/main/benches/figures/symbol-lookup.svg)
-
-The lookup benchmark compares public APIs. Relink searches root exports, while
-`dlsym` may also search dependencies. Misses include each API's error handling.
-
-Reproduce with `taskset -c 2 bash ci/bench.sh`. See the [benchmark guide](https://github.com/weizhiao/Relink/blob/main/benches/README.md)
-for dependencies and measurement scope.
-
-**Transparent Huge Page Optimization**
-
-Compared with `libloading` (glibc), Relink with `ThpPolicy::Collapse` reduced mean execution time
-by **4.96% for Clang** (480.2 to 456.4 ms) and **1.22% for LLVM** (801.6 to 791.8 ms).
-Instruction TLB misses fell by **99.97% for Clang** and **99.96% for LLVM**.
-
-![Clang and LLVM execution time and instruction TLB misses for Relink, Relink with THP, and libloading (glibc)](https://raw.githubusercontent.com/weizhiao/Relink/main/benches/figures/thp-execution.svg)
-
-Execution shows means and 95% confidence intervals, excluding loading, page
-collapse, setup, validation and teardown. iTLB counts cover the whole user-mode worker,
-including those stages, and show means of two runs. Lower is better.
-
-We tested commit `34e4028` on 2026-12-27 using a Ryzen 9 7945HX, Linux 7.0.11 x86_64,
-glibc 2.43 and Rust 1.96.0. All runs used CPU 2 and a warm file cache.
-See the [benchmark guide](https://github.com/weizhiao/Relink/blob/main/benches/README.md#thp-figure)
-for sampling settings, THP configuration, memory costs and reproduction steps.
+- **Load from files or memory** — Work with shared libraries, executables, and relocatable objects (`.o` / `.ko`).
+- **Control runtime linking** — Choose dependency search paths and symbol scopes. Use lazy binding, TLS, and versioned symbols.
+- **Load across architectures** — Relocate an image for another target, even when its runtime address differs from the host buffer address.
+- **Run on bare metal** — Supply a memory backend for a `no_std` kernel or firmware. Use observers to customize loading and relocation.
+- **Tune large workloads** — Enable transparent huge pages on Linux to reduce instruction TLB misses. See the [benchmarks](#benchmarks).
 
 ## Quick Start
+
+On Linux with Rust and a native C compiler (`cc`), run this command from the root of a [Relink checkout](https://github.com/weizhiao/Relink) on `main`.
+
+```sh
+sh examples/run.sh
+```
+
+The script builds `libexample.so` and runs [`linker_load`](https://github.com/weizhiao/Relink/blob/main/examples/linker_load.rs). Look for `example_add(2, 3) = 5` in the output.
+
+To use Relink in your own project, add this dependency to `Cargo.toml`.
 
 ```toml
 [dependencies]
 elf_loader = "0.20.0"
 ```
 
-Load a shared library, call a function, then release its modules. First
-[build the example library](https://github.com/weizhiao/Relink/blob/main/examples/README.md#build-the-example-library), then run
-from the repository root. You can also run `cargo run --example linker_load` directly.
+This example loads the library built above, calls an export, and releases the module lease.
+Adjust the path and function signature for your library. Only load trusted libraries and dependencies that match the host ABI.
 
 ```rust
 use elf_loader::{LinkContext, Linker, input::PathBuf};
@@ -110,7 +75,59 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-More examples: [memory loading](https://github.com/weizhiao/Relink/blob/main/examples/load_from_memory.rs) · [object files](https://github.com/weizhiao/Relink/blob/main/examples/load_object.rs) · [host imports](https://github.com/weizhiao/Relink/blob/main/examples/host_import.rs).
+[Load from memory](https://github.com/weizhiao/Relink/blob/main/examples/load_from_memory.rs) · [Link object files](https://github.com/weizhiao/Relink/blob/main/examples/load_object.rs) · [Import host symbols](https://github.com/weizhiao/Relink/blob/main/examples/host_import.rs)
+
+## Benchmarks
+
+With a warm file cache on Linux x86_64, Relink took **6.1–41.1% less time** to load each of 10 system libraries than `libloading` 0.9.1 (glibc). The geometric mean weights each library equally.
+
+| Operation | Geometric mean speedup | Time reduction |
+| --- | ---: | ---: |
+| Load | **1.25×** | 20.0% |
+| Teardown | 1.01× | 0.9% |
+| Symbol hit | **3.21×** | 68.8% |
+| Symbol miss | **19.33×** | 94.8% |
+
+Load and teardown timings exclude context creation, context destruction, and host imports. Relink looks up symbols in the root library, while `dlsym` may also search dependencies. Misses include each API's error handling.
+
+<details>
+<summary>Per-library charts and test environment</summary>
+
+We tested commit `34e4028` on 2026-12-27 using a Ryzen 9 7945HX, Linux 7.0.11 x86_64,
+glibc 2.43 and Rust 1.96.0. All runs used CPU 2 and a warm file cache.
+
+The charts show per-library means and 95% confidence intervals. Lower is better.
+
+**Load & teardown · µs**
+
+![Relink and libloading load and teardown times](https://raw.githubusercontent.com/weizhiao/Relink/main/benches/figures/load-teardown.svg)
+
+**Symbol lookup · ns**
+
+![Relink and libloading symbol lookup hit and miss times](https://raw.githubusercontent.com/weizhiao/Relink/main/benches/figures/symbol-lookup.svg)
+
+Reproduce with `taskset -c 2 bash ci/bench.sh`. See the [benchmark guide](https://github.com/weizhiao/Relink/blob/main/benches/README.md)
+for dependencies and measurement scope.
+
+</details>
+
+<details>
+<summary>Transparent huge pages and execution time for Clang and LLVM</summary>
+
+Compared with `libloading` (glibc), Relink with `ThpPolicy::Collapse` reduced mean execution time
+by **4.96% for Clang** (480.2 to 456.4 ms) and **1.22% for LLVM** (801.6 to 791.8 ms).
+Instruction TLB misses fell by **99.97% for Clang** and **99.96% for LLVM**.
+
+![Clang and LLVM execution time and instruction TLB misses for Relink, Relink with THP, and libloading (glibc)](https://raw.githubusercontent.com/weizhiao/Relink/main/benches/figures/thp-execution.svg)
+
+Execution shows means and 95% confidence intervals, excluding loading, page
+collapse, setup, validation and teardown. iTLB counts cover the whole user-mode worker,
+including those stages, and show means of two runs. Lower is better.
+
+See the [benchmark guide](https://github.com/weizhiao/Relink/blob/main/benches/README.md#thp-figure)
+for sampling settings, THP configuration, memory costs and reproduction steps.
+
+</details>
 
 ## Platform Support
 
@@ -124,7 +141,9 @@ More examples: [memory loading](https://github.com/weizhiao/Relink/blob/main/exa
 | `riscv32` | ✅ | ✅ |
 | `loongarch64` | ✅ | ✅ |
 | `xtensa` | ✅ | ✅ |
-| `amdgpu` | ✅ | — |
+| `amdgpu` (`main`) | ✅ | — |
+
+**Available on `main` only** — AMDGPU support and `mapping_layout()` are not included in `0.20.0`.
 
 `AmdGpuArch` loads and relocates HSA code objects (`.hsaco`, ELF64, `ET_DYN`).
 The [ROCr example](https://github.com/weizhiao/Relink/tree/main/examples/amdgpu-rocr)
@@ -133,7 +152,7 @@ uploads the image and dispatches a kernel on a simulated `gfx942`.
 Object loading covers code and data references, including calls between objects. Object-file TLS relocations are currently unsupported.
 
 Native Xtensa execution is tested on ESP32 (windowed ABI) in QEMU. Bare-metal
-applications supply a `TlsResolver` for their thread storage. [ESP32 example](examples/xtensa-qemu)
+applications supply a `TlsResolver` for their thread storage. [ESP32 example](https://github.com/weizhiao/Relink/tree/main/examples/xtensa-qemu)
 
 ## Feature Flags
 
