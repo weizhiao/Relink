@@ -1,5 +1,5 @@
-use elf_loader::{AddressSpaceId, Domain};
 use elf_loader::{
+    Domain,
     image::{SyntheticModule, SyntheticSymbol},
     relocation::Relocator,
 };
@@ -13,7 +13,7 @@ fn main() {
         println!("{}", s);
     }
     let host = SyntheticModule::new(
-        &Domain::native(AddressSpaceId::PROCESS)
+        &Domain::native()
             .with_tls(elf_loader::tls::DefaultTlsResolver::new())
             .unwrap(),
         "__host",

@@ -1,7 +1,7 @@
-use elf_loader::{AddressSpaceId, Domain};
 use std::ffi::CStr;
 
 use elf_loader::{
+    Domain,
     image::{ModuleHandle, SyntheticModule, SyntheticSymbol},
     relocation::Relocator,
 };
@@ -15,7 +15,7 @@ fn main() {
     }
 
     let host = ModuleHandle::from(SyntheticModule::new(
-        &Domain::native(AddressSpaceId::PROCESS)
+        &Domain::native()
             .with_tls(elf_loader::tls::DefaultTlsResolver::new())
             .unwrap(),
         "__host",

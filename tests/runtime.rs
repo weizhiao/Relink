@@ -193,7 +193,7 @@ fn external_image_sharing() -> Result<()> {
 
 #[test]
 fn interpreter_path() -> Result<()> {
-    use elf_loader::{AddressSpaceId, Domain, Loader, Relocator, image::LoadedElf};
+    use elf_loader::{Domain, Loader, Relocator, image::LoadedElf};
 
     let path = compile(
         "tests/fixtures/interpreter.c",
@@ -201,7 +201,7 @@ fn interpreter_path() -> Result<()> {
         &["-fPIC", "-shared", "-Wl,-e,0"],
     );
     let loader = Loader::new();
-    let mut run = loader.run(Domain::native(AddressSpaceId::PROCESS));
+    let mut run = loader.run(Domain::native());
     let scanned = run.scan(path.clone())?;
     let sections = scanned.sections().unwrap();
     assert_eq!(sections.iter().len(), sections.headers().len());
@@ -227,7 +227,7 @@ fn interpreter_path() -> Result<()> {
 #[test]
 fn load_scanned_static() -> Result<()> {
     use elf_loader::{
-        AddressSpaceId, Domain, Loader,
+        Domain, Loader,
         arch::NativeArch,
         image::RawElf,
         memory::RegionAccess,
@@ -257,9 +257,7 @@ fn load_scanned_static() -> Result<()> {
     );
     let loader = Loader::new();
     let mut observed = StaticEntries(Vec::new());
-    let mut run = loader
-        .run(Domain::native(AddressSpaceId::PROCESS))
-        .with_observer(&mut observed);
+    let mut run = loader.run(Domain::native()).with_observer(&mut observed);
     let scanned = run.scan(path.clone())?;
     let entry = VmAddr::new(scanned.ehdr().e_entry());
     std::fs::remove_file(OsStr::from_bytes(path.as_bytes())).unwrap();
@@ -280,14 +278,14 @@ fn load_scanned_static() -> Result<()> {
 #[cfg(feature = "std")]
 #[test]
 fn thread_local_counter() -> Result<()> {
-    use elf_loader::{AddressSpaceId, Domain, Loader, Relocator, tls::DefaultTlsResolver};
+    use elf_loader::{Domain, Loader, Relocator, tls::DefaultTlsResolver};
 
     let path = compile(
         "benches/fixtures/tls.c",
         "counter.so",
         &["-fPIC", "-shared"],
     );
-    let domain = Domain::native(AddressSpaceId::PROCESS).with_tls(DefaultTlsResolver::new())?;
+    let domain = Domain::native().with_tls(DefaultTlsResolver::new())?;
     let raw = Loader::new().run(domain).load_dynamic(path)?;
     let counter = unsafe { Relocator::new().run(raw).relocate() }?;
     let increment = unsafe { counter.require::<extern "C" fn() -> u64>("tls_increment") }?;
@@ -317,9 +315,9 @@ fn assert_lazy_unsupported<T>(result: Result<T>) {
 #[cfg(feature = "object")]
 #[test]
 fn link_objects() -> Result<()> {
-    use elf_loader::{AddressSpaceId, Domain, Loader, Relocator};
+    use elf_loader::{Domain, Loader, Relocator};
 
-    let domain = Domain::native(AddressSpaceId::PROCESS);
+    let domain = Domain::native();
     let loader = Loader::new();
     let mut run = loader.run(domain);
     let points = compile("tests/fixtures/points.c", "points.o", &["-c"]);
@@ -346,7 +344,7 @@ fn link_objects() -> Result<()> {
 #[cfg(all(feature = "object", target_arch = "x86_64"))]
 #[test]
 fn object_symbols() -> Result<()> {
-    use elf_loader::{AddressSpaceId, Domain, Loader, Relocator};
+    use elf_loader::{Domain, Loader, Relocator};
 
     let path = compile(
         "tests/fixtures/object_symbols.c",
@@ -354,7 +352,7 @@ fn object_symbols() -> Result<()> {
         &["-fPIC", "-c"],
     );
     let loader = Loader::new();
-    let mut run = loader.run(Domain::native(AddressSpaceId::PROCESS));
+    let mut run = loader.run(Domain::native());
     let object = unsafe { Relocator::new().run(run.load_object(path)?).relocate() }?;
 
     let answer = unsafe { object.require::<*const u8>("answer") }?;

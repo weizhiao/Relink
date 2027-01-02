@@ -301,7 +301,7 @@ fn deferred_release_retains_metadata_until_finalization() -> Result<()> {
     use std::sync::Mutex;
 
     let lock = Mutex::new(42);
-    let mut context = LinkContext::new(Domain::native(AddressSpaceId::PROCESS));
+    let mut context = LinkContext::new(Domain::native());
     let module = SyntheticModule::new(context.domain(), "host", []);
     let lease = context.insert(ModuleSpec::with_meta("host", module, lock.lock().unwrap()))?;
     assert_eq!(**context.module(lease.id())?.meta(), 42);

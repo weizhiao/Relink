@@ -2,7 +2,7 @@ use super::layout::{dyn_size, is_64, sym_size};
 use crate::{
     DsoBuildError, Result,
     elf::{
-        ElfLayout, ElfMachine,
+        ElfDataEncoding, ElfLayout, ElfMachine,
         abi::{EI_CLASS, EI_DATA, EI_NIDENT, EI_VERSION, ELFMAGIC, ET_DYN, EV_CURRENT},
     },
 };
@@ -10,12 +10,17 @@ use crate::{
 pub(super) struct ByteWriter<'a> {
     bytes: &'a mut [u8],
     offset: usize,
+    encoding: ElfDataEncoding,
 }
 
 impl<'a> ByteWriter<'a> {
     #[inline]
-    pub(super) fn new(bytes: &'a mut [u8]) -> Self {
-        Self { bytes, offset: 0 }
+    pub(super) fn new<L: ElfLayout>(bytes: &'a mut [u8]) -> Self {
+        Self {
+            bytes,
+            offset: 0,
+            encoding: L::DATA_ENCODING,
+        }
     }
 
     #[inline]
@@ -26,32 +31,17 @@ impl<'a> ByteWriter<'a> {
 
     #[inline]
     fn u16(&mut self, value: u16) {
-        self.bytes[self.offset..self.offset + 2].copy_from_slice(&value.to_le_bytes());
-        self.offset += 2;
+        self.bytes(&self.encoding.u16(value).to_ne_bytes());
     }
 
     #[inline]
     pub(super) fn u32(&mut self, value: u32) {
-        self.bytes[self.offset..self.offset + 4].copy_from_slice(&value.to_le_bytes());
-        self.offset += 4;
-    }
-
-    #[inline]
-    fn i32(&mut self, value: i32) {
-        self.bytes[self.offset..self.offset + 4].copy_from_slice(&value.to_le_bytes());
-        self.offset += 4;
+        self.bytes(&self.encoding.u32(value).to_ne_bytes());
     }
 
     #[inline]
     fn u64(&mut self, value: u64) {
-        self.bytes[self.offset..self.offset + 8].copy_from_slice(&value.to_le_bytes());
-        self.offset += 8;
-    }
-
-    #[inline]
-    fn i64(&mut self, value: i64) {
-        self.bytes[self.offset..self.offset + 8].copy_from_slice(&value.to_le_bytes());
-        self.offset += 8;
+        self.bytes(&self.encoding.u64(value).to_ne_bytes());
     }
 
     #[inline]
@@ -103,7 +93,7 @@ impl<'a> Writer<'a> {
         ident[EI_DATA] = L::DATA_ENCODING.raw();
         ident[EI_VERSION] = EV_CURRENT;
 
-        let mut out = ByteWriter::new(&mut self.bytes[self.offset..]);
+        let mut out = ByteWriter::new::<L>(&mut self.bytes[self.offset..]);
         out.bytes(&ident);
         out.u16(ET_DYN as u16);
         out.u16(machine.raw());
@@ -131,7 +121,7 @@ impl<'a> Writer<'a> {
     pub(super) fn write_phdr<L: ElfLayout>(&mut self, phdr: PhdrWrite) -> Result<()> {
         let is_64 = is_64::<L>();
         let size = if is_64 { 56 } else { 32 };
-        let mut out = ByteWriter::new(&mut self.bytes[self.offset..]);
+        let mut out = ByteWriter::new::<L>(&mut self.bytes[self.offset..]);
         if is_64 {
             out.u32(phdr.p_type);
             out.u32(phdr.p_flags);
@@ -166,7 +156,7 @@ impl<'a> Writer<'a> {
     ) -> Result<()> {
         let is_64 = is_64::<L>();
         let size = sym_size(is_64);
-        let mut out = ByteWriter::new(&mut self.bytes[self.offset..]);
+        let mut out = ByteWriter::new::<L>(&mut self.bytes[self.offset..]);
         out.u32(checked_u32(st_name)?);
         if is_64 {
             out.u8(st_info);
@@ -188,12 +178,12 @@ impl<'a> Writer<'a> {
     pub(super) fn write_dyn<L: ElfLayout>(&mut self, tag: i64, value: usize) -> Result<()> {
         let is_64 = is_64::<L>();
         let size = dyn_size(is_64);
-        let mut out = ByteWriter::new(&mut self.bytes[self.offset..]);
+        let mut out = ByteWriter::new::<L>(&mut self.bytes[self.offset..]);
         if is_64 {
-            out.i64(tag);
+            out.u64(tag as u64);
             out.u64(value as u64);
         } else {
-            out.i32(checked_i32(tag)?);
+            out.u32(checked_i32(tag)? as u32);
             out.u32(checked_u32(value)?);
         }
         self.offset += size;

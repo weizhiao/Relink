@@ -56,11 +56,10 @@ fn zlib_checksum() {
 #[test]
 fn host_interpreter() -> elf_loader::Result<()> {
     use elf_loader::{
-        AddressSpaceId, Domain, Loader, host::HostApi, image::SymbolLookup, memory::VmAddr,
-        tls::DefaultTlsResolver,
+        Domain, Loader, host::HostApi, image::SymbolLookup, memory::VmAddr, tls::DefaultTlsResolver,
     };
 
-    let domain = Domain::native(AddressSpaceId::PROCESS).with_tls(DefaultTlsResolver::new())?;
+    let domain = Domain::native().with_tls(DefaultTlsResolver::new())?;
     let exe = Loader::new()
         .run(domain.clone())
         .scan(Path::new("/proc/self/exe"))?;
@@ -82,13 +81,12 @@ fn host_interpreter() -> elf_loader::Result<()> {
 #[test]
 fn host_zlib() -> elf_loader::Result<()> {
     use elf_loader::{
-        AddressSpaceId, Domain, LinkContext, host, linker::ModuleSpec, memory::VmAddr,
-        tls::DefaultTlsResolver,
+        Domain, LinkContext, host, linker::ModuleSpec, memory::VmAddr, tls::DefaultTlsResolver,
     };
 
     let path = libraries::root_path(&libraries::LibraryCache::new(false), "libz.so.1");
     let path = Path::new(path.as_os_str().as_bytes());
-    let domain = Domain::native(AddressSpaceId::PROCESS).with_tls(DefaultTlsResolver::new())?;
+    let domain = Domain::native().with_tls(DefaultTlsResolver::new())?;
     let api = host::HostApi::default();
     let zlib = unsafe { api.open(&domain, path) }?;
     {

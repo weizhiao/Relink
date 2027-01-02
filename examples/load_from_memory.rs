@@ -1,4 +1,4 @@
-use elf_loader::{AddressSpaceId, Domain, Loader, Relocator, input::ElfBinary};
+use elf_loader::{Domain, Loader, Relocator, input::ElfBinary};
 use std::ffi::c_int;
 
 const LIBRARY: &str = concat!(
@@ -10,7 +10,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::init();
     let bytes = std::fs::read(LIBRARY)?;
     let raw = Loader::new()
-        .run(Domain::native(AddressSpaceId::PROCESS))
+        .run(Domain::native())
         .load_dynamic(ElfBinary::new(LIBRARY, &bytes))?;
     // SAFETY: These bytes come from our self-contained native build of example.c.
     let library = unsafe { Relocator::new().run(raw).relocate() }?;

@@ -1,4 +1,4 @@
-use elf_loader::{AddressSpaceId, Domain, Loader, Relocator};
+use elf_loader::{Domain, Loader, Relocator};
 use std::ffi::c_int;
 
 const LIBRARY: &str = concat!(
@@ -8,9 +8,7 @@ const LIBRARY: &str = concat!(
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::init();
-    let raw = Loader::new()
-        .run(Domain::native(AddressSpaceId::PROCESS))
-        .load_dynamic(LIBRARY)?;
+    let raw = Loader::new().run(Domain::native()).load_dynamic(LIBRARY)?;
     // SAFETY: libexample.so was built from example.c for the host ABI with -nostdlib.
     let library = unsafe { Relocator::new().run(raw).relocate() }?;
 

@@ -101,7 +101,9 @@ impl<L: ElfLayout> HashTable<L> {
     {
         Ok(match dynamic.hashtab {
             ElfDynamicHashTab::Gnu(offset) => HashTable::Gnu(ElfGnuHash::parse(segments, offset)?),
-            ElfDynamicHashTab::Elf(offset) => HashTable::Sysv(ElfHash::parse(segments, offset)?),
+            ElfDynamicHashTab::Elf(offset) => {
+                HashTable::Sysv(ElfHash::parse::<L, _>(segments, offset)?)
+            }
         })
     }
 

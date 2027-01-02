@@ -6,9 +6,8 @@ use core::{
     panic::PanicInfo,
     ptr::{addr_of_mut, null},
 };
-use elf_loader::{AddressSpaceId, Domain};
 use elf_loader::{
-    Loader, Result,
+    Domain, Loader, Result,
     arch::NativeArch,
     elf::{ElfDyn, ElfDynamicTag, ElfPhdr, ElfProgramType, ElfRela},
     image::RawElf,
@@ -59,9 +58,7 @@ fn print_decimal(mut value: usize) {
 fn load_elf(name: &[u8]) -> Result<RawElf<()>> {
     let loader = Loader::new();
     let object = ElfFile::from_path(Path::new(name))?;
-    loader
-        .run(Domain::native(AddressSpaceId::PROCESS))
-        .load(object)
+    loader.run(Domain::native()).load(object)
 }
 
 const AT_NULL: u64 = 0;

@@ -3,7 +3,7 @@
 mod fixtures;
 
 use elf_loader::{
-    AddressSpaceId, Domain, Loader, Relocator, Result,
+    Domain, Loader, Relocator, Result,
     arch::NativeArch,
     error::CustomError,
     input::ElfBinary,
@@ -89,9 +89,7 @@ fn observe_dynamic_and_object() -> Result<()> {
     }
 
     let loader = Loader::new().with_data::<usize>();
-    let mut run = loader
-        .run(Domain::native(AddressSpaceId::PROCESS))
-        .with_observer(Observe);
+    let mut run = loader.run(Domain::native()).with_observer(Observe);
     let so = compile(
         "tests/fixtures/points.c",
         "observe.so",
@@ -193,7 +191,7 @@ fn object_section_lifetimes() -> Result<()> {
     let init = groups.define(rw, rw, 0, SectionLifetime::Init);
     let loader = Loader::new();
     let mut run = loader
-        .run(Domain::native(AddressSpaceId::PROCESS))
+        .run(Domain::native())
         .with_object_section_groups(groups)
         .with_observer(Layout(init));
     let compile_object =
@@ -273,7 +271,7 @@ fn override_constructor_call() -> Result<()> {
     );
     let bytes = fs::read(OsStr::from_bytes(path.as_bytes())).unwrap();
     let raw = Loader::new()
-        .run(Domain::native(AddressSpaceId::PROCESS))
+        .run(Domain::native())
         .load_dynamic(ElfBinary::new("embedded.so", &bytes))?;
     let library = unsafe {
         Relocator::new()
@@ -393,9 +391,7 @@ fn lazy_constructor_calls_plt() -> Result<()> {
         "lazy-init.so",
         &["-shared", "-fPIC", "-Wl,-z,lazy"],
     );
-    let raw = Loader::new()
-        .run(Domain::native(AddressSpaceId::PROCESS))
-        .load_dynamic(path)?;
+    let raw = Loader::new().run(Domain::native()).load_dynamic(path)?;
     let library = unsafe {
         Relocator::new()
             .with_lazy_binder(NativeLazyBinder::new())
@@ -477,9 +473,7 @@ fn relro_is_read_only_without_jump_slots() -> Result<()> {
         "no-plt.so",
         &["-shared", "-fPIC", "-Wl,-z,relro,-z,lazy"],
     );
-    let raw = Loader::new()
-        .run(Domain::native(AddressSpaceId::PROCESS))
-        .load_dynamic(path)?;
+    let raw = Loader::new().run(Domain::native()).load_dynamic(path)?;
     let relro = raw
         .phdrs()
         .iter()

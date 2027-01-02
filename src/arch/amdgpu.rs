@@ -9,8 +9,8 @@
 
 use crate::{
     Result,
-    arch::{ArchKind, unsupported_abi},
-    elf::{Elf64Layout, ElfFileType, ElfHeader, ElfRela, ElfRelocationType},
+    arch::unsupported_abi,
+    elf::{Elf64Layout, ElfFileType, ElfHeader, ElfMachine, ElfRela, ElfRelocationType},
     relocation::RelocationArch,
 };
 
@@ -24,9 +24,8 @@ const R_AMDGPU_RELATIVE64: u32 = 13;
 pub struct AmdGpuArch;
 
 impl RelocationArch for AmdGpuArch {
-    #[cfg(feature = "object")]
     type ObjectBackend = ();
-    const KIND: ArchKind = ArchKind::AmdGpu;
+    const MACHINE: ElfMachine = ElfMachine::AMDGPU;
     type Layout = Elf64Layout;
     type Relocation = ElfRela<Self::Layout>;
 

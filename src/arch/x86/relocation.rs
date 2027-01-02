@@ -1,7 +1,6 @@
 //! x86 (32-bit / i386) ELF relocation numbering.
 
-use crate::arch::ArchKind;
-use crate::elf::{Elf32Layout, ElfRel, ElfRelocationType};
+use crate::elf::{Elf32Layout, ElfMachine, ElfRel, ElfRelocationType};
 use crate::relocation::RelocationArch;
 
 const R_386_32: u32 = 1;
@@ -19,9 +18,8 @@ const R_386_IRELATIVE: u32 = 42;
 pub struct X86Arch;
 
 impl RelocationArch for X86Arch {
-    #[cfg(feature = "object")]
     type ObjectBackend = Self;
-    const KIND: ArchKind = ArchKind::X86;
+    const MACHINE: ElfMachine = ElfMachine::X86;
     type Layout = Elf32Layout;
     type Relocation = ElfRel<Self::Layout>;
 

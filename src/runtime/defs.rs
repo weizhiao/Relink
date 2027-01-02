@@ -1,4 +1,4 @@
-use super::{CodeExecutor, NativeCodeExecutor};
+use super::CodeExecutor;
 use crate::{
     Error, Result,
     arch::NativeArch,
@@ -152,10 +152,14 @@ impl<Arch: RelocationArch> Domain<Arch, ()> {
     }
 }
 
+#[cfg(relink_native)]
 impl Domain<NativeArch, ()> {
-    /// Creates a TLS-disabled domain executing code in the current process.
-    pub fn native(address_space: AddressSpaceId) -> Self {
-        Self::new(address_space, NativeCodeExecutor::default())
+    /// Creates a TLS-disabled domain for the current process.
+    pub fn native() -> Self {
+        Self::new(
+            AddressSpaceId::PROCESS,
+            super::NativeCodeExecutor::default(),
+        )
     }
 }
 

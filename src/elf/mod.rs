@@ -15,7 +15,7 @@ mod layout;
 mod lifecycle;
 mod note;
 mod phdr;
-mod raw;
+pub mod raw;
 mod rel;
 mod shdr;
 mod symbol;
@@ -48,8 +48,10 @@ pub use symbol::{
     SymbolLookup,
 };
 
-unsafe impl<L: layout::ElfLayout> ByteRepr for dynamic::ElfDyn<L> {}
 unsafe impl ByteRepr for note::ElfNhdr {}
+
+// SAFETY: each wrapper is transparent over a ByteRepr record selected by L.
+unsafe impl<L: layout::ElfLayout> ByteRepr for dynamic::ElfDyn<L> {}
 unsafe impl<L: layout::ElfLayout> ByteRepr for phdr::ElfPhdr<L> {}
 unsafe impl<L: layout::ElfLayout> ByteRepr for shdr::ElfShdr<L> {}
 unsafe impl<L: layout::ElfLayout> ByteRepr for symbol::ElfSymbol<L> {}

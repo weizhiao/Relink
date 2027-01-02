@@ -39,30 +39,14 @@ unsafe impl crate::ByteRepr for ElfGnuHeader {}
 
 impl ElfGnuHeader {
     #[inline]
-    fn from_bytes(bytes: [u8; size_of::<Self>()]) -> Self {
-        let [
-            b0,
-            b1,
-            b2,
-            b3,
-            s0,
-            s1,
-            s2,
-            s3,
-            l0,
-            l1,
-            l2,
-            l3,
-            h0,
-            h1,
-            h2,
-            h3,
-        ] = bytes;
+    fn from_bytes<L: ElfLayout>(bytes: [u8; size_of::<Self>()]) -> Self {
+        let encoding = L::DATA_ENCODING;
+        let (words, _) = bytes.as_chunks::<4>();
         Self {
-            nbucket: u32::from_ne_bytes([b0, b1, b2, b3]),
-            symbias: u32::from_ne_bytes([s0, s1, s2, s3]),
-            nbloom: u32::from_ne_bytes([l0, l1, l2, l3]),
-            nshift: u32::from_ne_bytes([h0, h1, h2, h3]),
+            nbucket: encoding.read_u32(words[0]),
+            symbias: encoding.read_u32(words[1]),
+            nbloom: encoding.read_u32(words[2]),
+            nshift: encoding.read_u32(words[3]),
         }
     }
 }
@@ -93,7 +77,7 @@ impl<L: ElfLayout> ElfGnuHash<L> {
         start: VmOffset,
     ) -> Result<Self> {
         const HEADER_SIZE: usize = size_of::<ElfGnuHeader>();
-        let header = ElfGnuHeader::from_bytes(segments.read_array(start)?);
+        let header = ElfGnuHeader::from_bytes::<L>(segments.read_array(start)?);
 
         if header.nbloom == 0 {
             return Err(DynamicError::malformed_table(
@@ -154,6 +138,7 @@ impl<L: ElfLayout> ElfGnuHash<L> {
             .as_slice()
             .iter()
             .copied()
+            .map(|value| L::DATA_ENCODING.u32(value))
             .max()
             .map(|idx| idx as usize)
         else {
@@ -181,7 +166,7 @@ impl<L: ElfLayout> ElfGnuHash<L> {
             let offset = chains_off
                 .checked_add(offset)
                 .ok_or(DynamicError::AddressOverflow)?;
-            let value = u32::from_ne_bytes(segments.read_array(offset)?);
+            let value = L::DATA_ENCODING.read_u32(segments.read_array(offset)?);
             if value & 1 != 0 {
                 return Ok(idx.checked_add(1).ok_or(DynamicError::AddressOverflow)?);
             }
@@ -212,13 +197,13 @@ impl<L: ElfLayout> ElfGnuHash<L> {
 
         let chain_index = symbol_index.checked_sub(self.header.symbias as usize)?;
         let chains = self.chains.as_slice();
-        let hash = *chains.get(chain_index)? | 1;
+        let hash = L::DATA_ENCODING.u32(*chains.get(chain_index)?) | 1;
         // GNU hash chains follow symbol order. A terminal bit on the preceding
         // entry marks the start of this bucket. Any earlier same-name symbol
         // must have the same masked hash, including alternate symbol versions.
         let mut previous = chain_index;
         while previous != 0 {
-            let chain_hash = chains[previous - 1];
+            let chain_hash = L::DATA_ENCODING.u32(chains[previous - 1]);
             if chain_hash & 1 != 0 {
                 break;
             }
@@ -279,8 +264,9 @@ impl<L: ElfLayout> ElfGnuHash<L> {
 
         // Bloom filters passed, now check the actual hash chains
         let table_start_idx = self.header.symbias as usize;
-        let chain_start_idx =
-            *buckets.get((hash as usize) % self.header.nbucket as usize)? as usize;
+        let chain_start_idx = L::DATA_ENCODING
+            .u32(*buckets.get((hash as usize) % self.header.nbucket as usize)?)
+            as usize;
 
         // If bucket is empty, symbol is not present
         if chain_start_idx == 0 {
@@ -292,7 +278,7 @@ impl<L: ElfLayout> ElfGnuHash<L> {
         let mut cur_symbol_idx = chain_start_idx;
 
         loop {
-            let chain_hash = *chains.get(chain_idx)?;
+            let chain_hash = L::DATA_ENCODING.u32(*chains.get(chain_idx)?);
 
             // Check if this chain entry matches our hash (ignoring LSB)
             if hash | 1 == chain_hash | 1 {

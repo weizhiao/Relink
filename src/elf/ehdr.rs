@@ -78,6 +78,27 @@ impl Display for ElfClass {
 pub struct ElfMachine(u16);
 
 impl ElfMachine {
+    /// No machine specified (`EM_NONE`).
+    pub const NONE: Self = Self(EM_NONE);
+    /// 32-bit x86 (`EM_386`).
+    pub const X86: Self = Self(EM_386);
+    /// x86-64 (`EM_X86_64`).
+    pub const X86_64: Self = Self(EM_X86_64);
+    /// Arm (`EM_ARM`).
+    pub const ARM: Self = Self(EM_ARM);
+    /// AArch64 (`EM_AARCH64`).
+    pub const AARCH64: Self = Self(EM_AARCH64);
+    /// RISC-V (`EM_RISCV`). Use [`ElfTarget::class`] to distinguish RV32 and RV64.
+    pub const RISCV: Self = Self(EM_RISCV);
+    /// LoongArch (`EM_LOONGARCH`).
+    pub const LOONGARCH: Self = Self(EM_LOONGARCH);
+    /// Xtensa (`EM_XTENSA`).
+    pub const XTENSA: Self = Self(EM_XTENSA);
+    /// AMD GPU (`EM_AMDGPU`).
+    pub const AMDGPU: Self = Self(EM_AMDGPU);
+    /// NVIDIA CUDA (`EM_CUDA`).
+    pub const CUDA: Self = Self(EM_CUDA);
+
     /// Creates a machine wrapper from a raw `e_machine` value.
     #[inline]
     pub const fn new(raw: u16) -> Self {
@@ -107,22 +128,27 @@ impl From<ElfMachine> for u16 {
 
 impl Display for ElfMachine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            EM_X86_64 => f.write_str("x86_64"),
-            EM_AARCH64 => f.write_str("AArch64"),
-            EM_RISCV => f.write_str("RISC-V"),
-            EM_386 => f.write_str("x86"),
-            EM_ARM => f.write_str("ARM"),
-            EM_AMDGPU => f.write_str("AMDGPU"),
-            EM_CUDA => f.write_str("CUDA"),
-            EM_XTENSA => f.write_str("Xtensa"),
-            258 => f.write_str("LoongArch"),
-            raw => write!(f, "unknown ELF machine {raw}"),
+        match *self {
+            Self::NONE => f.write_str("EM_NONE"),
+            Self::X86 => f.write_str("x86"),
+            Self::X86_64 => f.write_str("x86_64"),
+            Self::ARM => f.write_str("ARM"),
+            Self::AARCH64 => f.write_str("AArch64"),
+            Self::RISCV => f.write_str("RISC-V"),
+            Self::LOONGARCH => f.write_str("LoongArch"),
+            Self::XTENSA => f.write_str("Xtensa"),
+            Self::AMDGPU => f.write_str("AMDGPU"),
+            Self::CUDA => f.write_str("CUDA"),
+            Self(raw) => write!(f, "unknown ELF machine {raw}"),
         }
     }
 }
 
-/// Architecture-relevant fields shared by every ELF header layout.
+/// ELF class, byte order and machine number.
+///
+/// Compare [`Self::from_bytes`] or [`Self::read`] results with
+/// [`RelocationArch::TARGET`](crate::relocation::RelocationArch::TARGET)
+/// to match all three fields. Use [`Self::machine`] for the machine number alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ElfTarget {
     class: ElfClass,
@@ -151,11 +177,14 @@ impl ElfTarget {
             )))
             .into());
         }
-        Self::parse(&bytes[..EI_NIDENT], [bytes[18], bytes[19]])
+        Self::parse(
+            &bytes[..EI_NIDENT],
+            u16::from_ne_bytes([bytes[18], bytes[19]]),
+        )
     }
 
     #[inline]
-    fn parse(ident: &[u8], machine: [u8; 2]) -> Result<Self> {
+    fn parse(ident: &[u8], machine: u16) -> Result<Self> {
         if !ident.starts_with(&ELFMAGIC) {
             return Err(EhdrError::InvalidMagic.into());
         }
@@ -166,12 +195,14 @@ impl ElfTarget {
         }
 
         let encoding = ElfDataEncoding::new(ident[EI_DATA]);
-        let machine = match encoding {
-            ElfDataEncoding::LSB => u16::from_le_bytes(machine),
-            ElfDataEncoding::MSB => u16::from_be_bytes(machine),
-            _ => return Err(EhdrError::InvalidIdent.into()),
-        };
-        Ok(Self::new(class, encoding, ElfMachine::new(machine)))
+        if !matches!(encoding, ElfDataEncoding::LSB | ElfDataEncoding::MSB) {
+            return Err(EhdrError::InvalidIdent.into());
+        }
+        Ok(Self::new(
+            class,
+            encoding,
+            ElfMachine::new(encoding.u16(machine)),
+        ))
     }
 
     /// Reads and parses the architecture fields from an ELF source.
@@ -283,18 +314,21 @@ pub struct ElfHeader<L: ElfLayout = NativeElfLayout> {
 impl<L: ElfLayout> ElfHeader<L> {
     /// Reads and validates the header against the selected target.
     ///
-    /// The caller selects a matching native-endian layout.
+    /// Raw field accessors decode values in the selected layout.
     #[inline]
     pub(crate) fn read(reader: &(impl ElfReader + ?Sized), expected: ElfTarget) -> Result<Self> {
         let ehdr: L::Ehdr = crate::aligned_bytes::read_value(|bytes| reader.read(bytes, 0))?;
-        let found = ElfTarget::parse(ehdr.e_ident(), ehdr.e_machine().to_ne_bytes())?;
+        // Recover the file bytes so a mismatched EI_DATA still reports the actual machine.
+        let machine = L::DATA_ENCODING.u16(ehdr.e_machine());
+        let found = ElfTarget::parse(ehdr.e_ident(), machine)?;
         if found != expected {
             return Err(EhdrError::TargetMismatch { expected, found }.into());
         }
         Ok(Self { ehdr })
     }
 
-    pub(crate) fn check_file_type(&self, expected: &'static [ElfFileType]) -> Result<()> {
+    /// Checks the file type against the formats supported by a target backend.
+    pub fn check_file_type(&self, expected: &'static [ElfFileType]) -> Result<()> {
         let found = self.file_type();
         if expected.contains(&found) {
             Ok(())

@@ -135,7 +135,10 @@ impl HostMemory {
                 let def = self.read_record::<VerDef>(addr)?;
                 if def.vd_flags & abi::VER_FLG_BASE == 0 {
                     let aux = self.read_record::<VerDefAux>(addr + def.vd_aux as usize)?;
-                    names.insert(def.index(), aux.vda_name as usize);
+                    names.insert(
+                        def.index(crate::elf::ElfDataEncoding::NATIVE),
+                        aux.vda_name as usize,
+                    );
                 }
                 addr += def.vd_next as usize;
             }
@@ -149,7 +152,10 @@ impl HostMemory {
                 let mut aux_addr = addr + need.vn_aux as usize;
                 for _ in 0..need.vn_cnt {
                     let aux = self.read_record::<VerNeedAux>(aux_addr)?;
-                    names.insert(aux.index(), aux.vna_name as usize);
+                    names.insert(
+                        aux.index(crate::elf::ElfDataEncoding::NATIVE),
+                        aux.vna_name as usize,
+                    );
                     aux_addr += aux.vna_next as usize;
                 }
                 addr += need.vn_next as usize;

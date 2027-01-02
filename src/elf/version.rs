@@ -1,8 +1,8 @@
 #[cfg(feature = "version")]
-use crate::elf::{ElfLayout, SymbolTableView};
+use crate::elf::SymbolTableView;
 use crate::{
     ByteRepr, DynamicError, Result,
-    elf::{ElfDynamicTag, ElfStringTable, hash::sysv_hash},
+    elf::{ElfDataEncoding, ElfDynamicTag, ElfLayout, ElfStringTable, hash::sysv_hash},
     memory::{ImageMemoryExt, MappedView, RegionAccess, VmAddr, VmOffset},
     segment::ElfSegments,
 };
@@ -27,8 +27,8 @@ pub(crate) struct VerDef {
 
 impl VerDef {
     #[inline]
-    pub(crate) fn index(self) -> usize {
-        (self.vd_ndx & abi::VER_NDX_VERSION) as usize
+    pub(crate) fn index(self, encoding: ElfDataEncoding) -> usize {
+        (encoding.u16(self.vd_ndx) & abi::VER_NDX_VERSION) as usize
     }
 }
 
@@ -61,12 +61,12 @@ pub(crate) struct VerNeedAux {
 
 impl VerNeedAux {
     #[inline]
-    pub(crate) fn index(self) -> usize {
-        (self.vna_other & abi::VER_NDX_VERSION) as usize
+    pub(crate) fn index(self, encoding: ElfDataEncoding) -> usize {
+        (encoding.u16(self.vna_other) & abi::VER_NDX_VERSION) as usize
     }
 }
 
-// Safety: these native-endian ELF records contain only integer fields, have no
+// Safety: these ELF records contain only integer fields, have no
 // padding, and accept every possible bit pattern.
 unsafe impl ByteRepr for VerDef {}
 unsafe impl ByteRepr for VerDefAux {}
@@ -92,12 +92,12 @@ struct VersionIndexTable(MappedView<u16>);
 
 impl VersionIndexTable {
     #[inline]
-    fn get(&self, symbol_index: usize) -> Option<VersionIndex> {
+    fn get<L: ElfLayout>(&self, symbol_index: usize) -> Option<VersionIndex> {
         self.0
             .as_slice()
             .get(symbol_index)
             .copied()
-            .map(VersionIndex)
+            .map(|id| VersionIndex(L::DATA_ENCODING.u16(id)))
     }
 }
 
@@ -112,7 +112,7 @@ pub(crate) struct ELFVersion {
 }
 
 impl ELFVersion {
-    pub(crate) fn new<R: RegionAccess>(
+    pub(crate) fn new<L: ElfLayout, R: RegionAccess>(
         version_ids: Option<VmOffset>,
         verneeds: Option<VmOffset>,
         verdefs: Option<VmOffset>,
@@ -128,10 +128,22 @@ impl ELFVersion {
         versions.resize_with(2, || None);
 
         if let Some(offset) = verneeds {
-            parse_verneeds(segments.base() + offset, strtab, segments, &mut versions)?;
+            parse_verneeds(
+                L::DATA_ENCODING,
+                segments.base() + offset,
+                strtab,
+                segments,
+                &mut versions,
+            )?;
         }
         if let Some(offset) = verdefs {
-            parse_verdefs(segments.base() + offset, strtab, segments, &mut versions)?;
+            parse_verdefs(
+                L::DATA_ENCODING,
+                segments.base() + offset,
+                strtab,
+                segments,
+                &mut versions,
+            )?;
         }
 
         Ok(Some(Self {
@@ -166,6 +178,7 @@ fn insert_version(versions: &mut Vec<Option<Version>>, index: usize, version: Ve
 }
 
 fn parse_verdefs<R: RegionAccess>(
+    encoding: ElfDataEncoding,
     mut addr: VmAddr,
     strtab: &ElfStringTable<'static>,
     segments: &ElfSegments<R>,
@@ -179,19 +192,21 @@ fn parse_verdefs<R: RegionAccess>(
             "entry is outside mapped ELF segments",
         )?;
 
-        if verdef.vd_flags & VER_FLG_BASE == 0 {
+        if encoding.u16(verdef.vd_flags) & VER_FLG_BASE == 0 {
             let aux: VerDefAux = read_record(
                 segments,
-                addr + VmOffset::new(verdef.vd_aux as usize),
+                addr + VmOffset::new(encoding.u32(verdef.vd_aux) as usize),
                 ElfDynamicTag::VERDEF,
                 "auxiliary entry is outside mapped ELF segments",
             )?;
             insert_version(
                 versions,
-                verdef.index(),
+                verdef.index(encoding),
                 Version {
-                    name: strtab.get_cstr(aux.vda_name as usize).to_bytes(),
-                    hash: verdef.vd_hash,
+                    name: strtab
+                        .get_cstr(encoding.u32(aux.vda_name) as usize)
+                        .to_bytes(),
+                    hash: encoding.u32(verdef.vd_hash),
                 },
             );
         }
@@ -199,12 +214,13 @@ fn parse_verdefs<R: RegionAccess>(
         if verdef.vd_next == 0 {
             break;
         }
-        addr = addr + VmOffset::new(verdef.vd_next as usize);
+        addr = addr + VmOffset::new(encoding.u32(verdef.vd_next) as usize);
     }
     Ok(())
 }
 
 fn parse_verneeds<R: RegionAccess>(
+    encoding: ElfDataEncoding,
     mut addr: VmAddr,
     strtab: &ElfStringTable<'static>,
     segments: &ElfSegments<R>,
@@ -216,7 +232,7 @@ fn parse_verneeds<R: RegionAccess>(
         ElfDynamicTag::VERNEED,
         "entry is outside mapped ELF segments",
     )?;
-    if verneed.vn_version != VERSION_CURRENT {
+    if encoding.u16(verneed.vn_version) != VERSION_CURRENT {
         return Err(DynamicError::malformed_table(
             ElfDynamicTag::VERNEED,
             "entry has an unsupported revision",
@@ -225,7 +241,7 @@ fn parse_verneeds<R: RegionAccess>(
     }
 
     loop {
-        let mut aux_addr = addr + VmOffset::new(verneed.vn_aux as usize);
+        let mut aux_addr = addr + VmOffset::new(encoding.u32(verneed.vn_aux) as usize);
         loop {
             let aux: VerNeedAux = read_record(
                 segments,
@@ -235,23 +251,25 @@ fn parse_verneeds<R: RegionAccess>(
             )?;
             insert_version(
                 versions,
-                aux.index(),
+                aux.index(encoding),
                 Version {
-                    name: strtab.get_cstr(aux.vna_name as usize).to_bytes(),
-                    hash: aux.vna_hash,
+                    name: strtab
+                        .get_cstr(encoding.u32(aux.vna_name) as usize)
+                        .to_bytes(),
+                    hash: encoding.u32(aux.vna_hash),
                 },
             );
 
             if aux.vna_next == 0 {
                 break;
             }
-            aux_addr = aux_addr + VmOffset::new(aux.vna_next as usize);
+            aux_addr = aux_addr + VmOffset::new(encoding.u32(aux.vna_next) as usize);
         }
 
         if verneed.vn_next == 0 {
             break;
         }
-        addr = addr + VmOffset::new(verneed.vn_next as usize);
+        addr = addr + VmOffset::new(encoding.u32(verneed.vn_next) as usize);
         verneed = read_record(
             segments,
             addr,
@@ -302,7 +320,7 @@ impl<'a> SymbolVersion<'a> {
 impl<'symtab, L: ElfLayout> SymbolTableView<'symtab, L> {
     pub(crate) fn get_requirement(&self, sym_idx: usize) -> Option<SymbolVersion<'symtab>> {
         let gnu_version = self.version?;
-        let version_index = gnu_version.version_ids.get(sym_idx)?;
+        let version_index = gnu_version.version_ids.get::<L>(sym_idx)?;
         if version_index.index() <= 1 {
             return None;
         }
@@ -318,7 +336,7 @@ impl<'symtab, L: ElfLayout> SymbolTableView<'symtab, L> {
         let Some(gnu_version) = self.version else {
             return requirement.is_none_or(SymbolVersion::accepts_unversioned);
         };
-        let Some(version_index) = gnu_version.version_ids.get(sym_idx) else {
+        let Some(version_index) = gnu_version.version_ids.get::<L>(sym_idx) else {
             return false;
         };
 

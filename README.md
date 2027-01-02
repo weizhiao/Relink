@@ -144,7 +144,11 @@ for sampling settings, THP configuration, memory costs and reproduction steps.
 | `amdgpu` (`main`) | ✅ | — |
 | `cuda` (`main`) | ✅ | — |
 
-**Available on `main` only** — GPU support and `mapping_layout()` are not included in `0.20.0`.
+**On `main`** — GPU support, `mapping_layout()` and the custom target API below are newer than `0.20.0`.
+
+To add a target in your own crate, implement [`RelocationArch`](https://github.com/weizhiao/Relink/blob/main/src/relocation/traits.rs)
+and select it with `Loader::with_arch` or `Linker::with_arch`. On hosts without a native backend,
+use `Domain::new` with an explicit target.
 
 `AmdGpuArch` loads and relocates HSA code objects (`.hsaco`, ELF64, `ET_DYN`).
 The [ROCr example](https://github.com/weizhiao/Relink/tree/main/examples/amdgpu-rocr)

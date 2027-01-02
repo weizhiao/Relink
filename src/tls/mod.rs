@@ -1,6 +1,6 @@
 //! TLS registration and per-thread storage.
 //!
-//! Use [`DefaultTlsResolver`] for native execution, or implement [`TlsResolver`]
+//! Use `DefaultTlsResolver` on hosts with a native backend, or implement [`TlsResolver`]
 //! for a custom runtime. [`TlsProvider`] supplies storage, including existing host TLS.
 //!
 //! [`TlsRegistration`] owns a registry entry and unregisters it on drop.
@@ -25,12 +25,13 @@
 //!
 //! ## Pointer Lifetimes
 //!
-//! [`DefaultTlsResolver::get_ptr_if_allocated`] does not allocate a TLS block.
+//! `DefaultTlsResolver::get_ptr_if_allocated` does not allocate a TLS block.
 //! With `std`, the lookup may initialize standard-library thread-local caches.
 //! Returned pointers are valid only for the corresponding thread and module lifetime.
 
 mod defs;
 mod dtv;
+#[cfg(relink_native)]
 mod manager;
 mod module;
 mod registry;
@@ -45,6 +46,7 @@ pub use defs::{
     TlsRequest, TlsTemplate, TlsTpOffset,
 };
 pub use dtv::{DtvLookup, ThreadDtv};
+#[cfg(relink_native)]
 pub use manager::DefaultTlsResolver;
 #[cfg(target_arch = "x86")]
 pub(crate) use manager::i386_tls_entry;

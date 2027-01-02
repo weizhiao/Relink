@@ -1,6 +1,6 @@
 //! Root library lookup and the shared, explicit host-runtime boundary.
 use elf_loader::{
-    AddressSpaceId, Domain, LinkContext, Loader, host,
+    Domain, LinkContext, Loader, host,
     input::{ElfFile, Path as ElfPath},
     linker::{ExternalModule, LdCache, ModuleSpec, SearchPathResolver},
     tls::DefaultTlsResolver,
@@ -55,7 +55,7 @@ impl LibraryCache {
     /// Finds the first installed candidate accepted by the native loader backend.
     pub fn find(&self, name: &str) -> Option<PathBuf> {
         let loader = Loader::new();
-        let run = loader.run(Domain::native(AddressSpaceId::PROCESS));
+        let run = loader.run(Domain::native());
         self.cache.candidates(name).find_map(|path| {
             let file = ElfFile::from_path(path).ok()?;
             run.read_ehdr(&file).ok()?;
@@ -100,7 +100,7 @@ pub struct HostLibraries {
 
 impl HostLibraries {
     pub fn new(cache: &LibraryCache) -> Self {
-        let domain = Domain::native(AddressSpaceId::PROCESS)
+        let domain = Domain::native()
             .with_tls(DefaultTlsResolver::new())
             .unwrap();
         let api = host::HostApi::default();

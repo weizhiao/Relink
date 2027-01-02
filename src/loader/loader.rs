@@ -19,10 +19,10 @@ use core::marker::PhantomData;
 /// # Examples
 ///
 /// ```no_run
-/// use elf_loader::{AddressSpaceId, Domain, Loader, Relocator};
+/// use elf_loader::{Domain, Loader, Relocator};
 ///
 /// let config = Loader::new();
-/// let domain = Domain::native(AddressSpaceId::PROCESS);
+/// let domain = Domain::native();
 /// let mut loader = config.run(domain);
 /// let raw = loader.load_dynamic("path/to/liba.so").unwrap();
 /// // SAFETY: This trusted native library needs no external symbols.
@@ -166,7 +166,7 @@ where
 
     /// Requests static storage for dynamic images with a `PT_TLS` segment.
     /// Static executables and images marked `DF_STATIC_TLS` always request it.
-    /// [`DefaultTlsResolver`](crate::tls::DefaultTlsResolver) cannot allocate
+    /// `DefaultTlsResolver` cannot allocate
     /// new static blocks. Supply a capable resolver via [`Domain::with_tls`].
     pub const fn with_static_tls(mut self, enabled: bool) -> Self {
         self.force_static_tls = enabled;

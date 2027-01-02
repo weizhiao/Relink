@@ -44,7 +44,7 @@ impl<L: ElfLayout> SymbolTable<L> {
         let strtab = ElfStringTable::new(strtab.as_slice());
 
         #[cfg(feature = "version")]
-        let version = ELFVersion::new(
+        let version = ELFVersion::new::<L, _>(
             dynamic.version_ids,
             dynamic.verneed,
             dynamic.verdef,

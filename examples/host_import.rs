@@ -5,7 +5,7 @@
 ))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use elf_loader::{
-        AddressSpaceId, Domain, LinkContext, Linker, Loader, host,
+        Domain, LinkContext, Linker, Loader, host,
         input::{ElfFile, PathBuf},
         linker::{LdCache, ModuleSpec, SearchConfig, SearchPathResolver},
         tls::DefaultTlsResolver,
@@ -14,7 +14,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     fn library_path(cache: &LdCache, name: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
         let loader = Loader::new();
-        let run = loader.run(Domain::native(AddressSpaceId::PROCESS));
+        let run = loader.run(Domain::native());
         cache
             .candidates(name)
             .find(|path| {
@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => library_path(&cache, "libz.so.1")?,
     };
     let libc_path = library_path(&cache, "libc.so.6")?;
-    let domain = Domain::native(AddressSpaceId::PROCESS).with_tls(DefaultTlsResolver::new())?;
+    let domain = Domain::native().with_tls(DefaultTlsResolver::new())?;
     let api = host::HostApi::default();
     // SAFETY: this dynamically linked executable uses the process's native loader.
     let main = unsafe { api.open_main(&domain) }?;

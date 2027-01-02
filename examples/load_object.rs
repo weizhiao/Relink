@@ -1,4 +1,4 @@
-use elf_loader::{AddressSpaceId, Domain, Loader, Relocator};
+use elf_loader::{Domain, Loader, Relocator};
 use std::ffi::c_int;
 
 const OBJECT: &str = concat!(
@@ -8,9 +8,7 @@ const OBJECT: &str = concat!(
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::init();
-    let raw = Loader::new()
-        .run(Domain::native(AddressSpaceId::PROCESS))
-        .load_object(OBJECT)?;
+    let raw = Loader::new().run(Domain::native()).load_object(OBJECT)?;
     // SAFETY: example.o targets the host ABI and needs no external symbols.
     let object = unsafe { Relocator::new().run(raw).relocate() }?;
 

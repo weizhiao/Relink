@@ -4,8 +4,8 @@
 use crate::arch::TlsDescResolvers;
 use crate::{
     LazyBindingError, RelocationError, Result,
-    arch::{ArchKind, TlsDescRelocation},
-    elf::{Elf32Layout, ElfRela, ElfRelocationType},
+    arch::TlsDescRelocation,
+    elf::{Elf32Layout, ElfMachine, ElfRela, ElfRelocationType},
     lazy::LazyPlacement,
     memory::{ImageMemory, ImageMemoryExt, RegionAccess},
     observer::{HandleResult, RelocationEvent},
@@ -36,9 +36,8 @@ const R_XTENSA_TLS_CALL: u32 = 56;
 pub struct XtensaArch;
 
 impl RelocationArch for XtensaArch {
-    #[cfg(feature = "object")]
     type ObjectBackend = Self;
-    const KIND: ArchKind = ArchKind::Xtensa;
+    const MACHINE: ElfMachine = ElfMachine::XTENSA;
     type Layout = Elf32Layout;
     type Relocation = ElfRela<Self::Layout>;
 

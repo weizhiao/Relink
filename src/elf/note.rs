@@ -1,6 +1,6 @@
 //! ELF note header and note payload views.
 
-use super::{ElfLayout, ElfPhdr, ElfProgramType, abi};
+use super::{ElfDataEncoding, ElfLayout, ElfPhdr, ElfProgramType, abi};
 use crate::{
     NoteError, Result,
     input::{ElfReader, ElfReaderExt},
@@ -51,12 +51,18 @@ pub(crate) fn find_note<'a, L: ElfLayout>(
         let len = phdr.p_filesz();
         let align = phdr.p_align();
         if let Some(bytes) = reader.borrow_bytes(offset, len)? {
-            if let Some(desc) = ElfNotes::with_align(bytes, align)?.find_desc(note_type)? {
+            if let Some(desc) = ElfNotes::with_align(bytes, align)?
+                .with_encoding(L::DATA_ENCODING)
+                .find_desc(note_type)?
+            {
                 return Ok(Some(Cow::Borrowed(desc)));
             }
         } else {
             reader.read_into(offset, len, &mut buffer)?;
-            if let Some(desc) = ElfNotes::with_align(&buffer, align)?.find_desc(note_type)? {
+            if let Some(desc) = ElfNotes::with_align(&buffer, align)?
+                .with_encoding(L::DATA_ENCODING)
+                .find_desc(note_type)?
+            {
                 return Ok(Some(Cow::Owned(desc.to_vec())));
             }
         }
@@ -173,6 +179,7 @@ pub struct ElfNotes<'a> {
     bytes: &'a [u8],
     offset: usize,
     align: usize,
+    encoding: ElfDataEncoding,
 }
 
 impl<'a> ElfNotes<'a> {
@@ -183,6 +190,7 @@ impl<'a> ElfNotes<'a> {
             bytes,
             offset: 0,
             align: NOTE_ALIGN,
+            encoding: ElfDataEncoding::NATIVE,
         }
     }
 
@@ -197,10 +205,15 @@ impl<'a> ElfNotes<'a> {
             _ => return Err(NoteError::InvalidAlign { align }.into()),
         };
         Ok(Self {
-            bytes,
-            offset: 0,
             align,
+            ..Self::new(bytes)
         })
+    }
+
+    /// Selects the byte order of note headers. Defaults to the host byte order.
+    pub const fn with_encoding(mut self, encoding: ElfDataEncoding) -> Self {
+        self.encoding = encoding;
+        self
     }
 
     fn find_desc(self, note_type: ElfNoteType<'_>) -> Result<Option<&'a [u8]>> {
@@ -239,12 +252,11 @@ impl<'a> Iterator for ElfNotes<'a> {
             }));
         }
 
-        let mut raw = [0; size_of::<ElfNhdr>()];
-        raw.copy_from_slice(&self.bytes[offset..header_end]);
+        let (words, _) = self.bytes[offset..header_end].as_chunks::<4>();
         let header = ElfNhdr {
-            n_namesz: u32::from_ne_bytes([raw[0], raw[1], raw[2], raw[3]]),
-            n_descsz: u32::from_ne_bytes([raw[4], raw[5], raw[6], raw[7]]),
-            n_type: u32::from_ne_bytes([raw[8], raw[9], raw[10], raw[11]]),
+            n_namesz: self.encoding.read_u32(words[0]),
+            n_descsz: self.encoding.read_u32(words[1]),
+            n_type: self.encoding.read_u32(words[2]),
         };
 
         let name_start = header_end;

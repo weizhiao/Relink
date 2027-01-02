@@ -1,7 +1,6 @@
 //! LoongArch 64-bit ELF relocation numbering.
 
-use crate::arch::ArchKind;
-use crate::elf::{Elf64Layout, ElfRela, ElfRelocationType};
+use crate::elf::{Elf64Layout, ElfMachine, ElfRela, ElfRelocationType};
 use crate::lazy::LazyPlacement;
 use crate::relocation::RelocationArch;
 
@@ -19,9 +18,8 @@ const R_LARCH_IRELATIVE: u32 = 12;
 pub struct LoongArch64Arch;
 
 impl RelocationArch for LoongArch64Arch {
-    #[cfg(feature = "object")]
     type ObjectBackend = Self;
-    const KIND: ArchKind = ArchKind::LoongArch64;
+    const MACHINE: ElfMachine = ElfMachine::LOONGARCH;
     type Layout = Elf64Layout;
     type Relocation = ElfRela<Self::Layout>;
 

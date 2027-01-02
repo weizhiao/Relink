@@ -7,9 +7,8 @@
 //! Relink's [`Loader`] and [`Domain`] APIs.
 #![warn(missing_docs)]
 
-use elf_loader::{AddressSpaceId, Domain};
 use elf_loader::{
-    Error, Loader,
+    Domain, Error, Loader,
     arch::NativeArch,
     image::RawDynamic,
     input::{ElfBinary, ElfFile, ElfReader},
@@ -48,7 +47,7 @@ impl WinElfLoader {
 
     fn load_reader(&self, object: impl ElfReader) -> Result<ElfDylib, Error> {
         self.loader
-            .run(Domain::native(AddressSpaceId::PROCESS).with_tls(DefaultTlsResolver::new())?)
+            .run(Domain::native().with_tls(DefaultTlsResolver::new())?)
             .load_dynamic(object)
     }
 }

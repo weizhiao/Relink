@@ -27,11 +27,10 @@
 
 mod relocate;
 
-use super::ArchKind;
 use crate::{
     MmapError, Result, ShdrError,
     elf::{
-        Elf64Layout, ElfClass, ElfDataEncoding, ElfFileType, ElfHeader, ElfSection,
+        Elf64Layout, ElfClass, ElfDataEncoding, ElfFileType, ElfHeader, ElfMachine, ElfSection,
         ElfSectionFlags, ElfSectionId, ElfSectionType, ElfStringTable, ElfSymbol, ElfSymbolType,
         ElfTarget, SectionTable,
     },
@@ -43,11 +42,7 @@ use crate::{
 use alloc::{boxed::Box, vec, vec::Vec};
 
 const STO_CUDA_ENTRY: u8 = 0x10;
-const TARGET: ElfTarget = ElfTarget::new(
-    ElfClass::ELF64,
-    ElfDataEncoding::LSB,
-    ArchKind::Cuda.e_machine(),
-);
+const TARGET: ElfTarget = ElfTarget::new(ElfClass::ELF64, ElfDataEncoding::LSB, ElfMachine::CUDA);
 
 /// A parsed module and its reusable section layout. All offsets are relative
 /// to the start of the GPU image. Original ELF section headers stay unchanged.

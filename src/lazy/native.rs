@@ -27,7 +27,8 @@ where
     }
 }
 
-/// Native same-process lazy PLT binder.
+/// Native same-process lazy PLT binder for [`NativeArch`].
+/// Other backends must supply a binder with a matching resolver trampoline.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NativeLazyBinder;
 
@@ -45,7 +46,8 @@ where
 {
     #[inline]
     fn prepare(&self, runtime: LazyRuntime<'_, Arch>) -> Result<Option<LazySetup>> {
-        if !Arch::SUPPORTS_NATIVE_RUNTIME {
+        // dl_fixup recovers a CoreRuntime<NativeArch> from this address.
+        if core::any::TypeId::of::<Arch>() != core::any::TypeId::of::<NativeArch>() {
             return Ok(None);
         }
         Ok(Some(LazySetup::new(

@@ -2,9 +2,7 @@
 #![no_main]
 
 use core::ptr::addr_of_mut;
-use elf_loader::{
-    AddressSpaceId, Domain, Loader, Relocator, input::ElfBinary, memory::VmAddr, os::FixedMmap,
-};
+use elf_loader::{Domain, Loader, Relocator, input::ElfBinary, memory::VmAddr, os::FixedMmap};
 use esp_backtrace as _;
 use esp_println::println;
 
@@ -33,7 +31,7 @@ fn main() -> ! {
 
     let raw = Loader::new()
         .with_mmap(plugin_memory())
-        .run(Domain::native(AddressSpaceId::PROCESS))
+        .run(Domain::native())
         .load_dynamic(ElfBinary::new("plugin.so", PLUGIN))
         .expect("load plugin");
     // SAFETY: build.rs compiles fixture.c for the ESP32 ABI without external libraries.

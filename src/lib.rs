@@ -27,8 +27,7 @@
 //!
 //! ```rust,no_run
 //! use elf_loader::{
-//!     Loader, Relocator, Result,
-//!     AddressSpaceId, Domain,
+//!     Domain, Loader, Relocator, Result,
 //!     image::{SyntheticSymbol, SyntheticModule},
 //! };
 //!
@@ -37,7 +36,7 @@
 //! }
 //!
 //! fn main() -> Result<()> {
-//!     let domain = Domain::native(AddressSpaceId::PROCESS);
+//!     let domain = Domain::native();
 //!     let host = SyntheticModule::new(
 //!         &domain,
 //!         "__host",
@@ -104,11 +103,10 @@
 //!
 //! ```rust,no_run
 //! use elf_loader::{
-//!     Loader, Result,
+//!     Domain, Loader, Result,
 //!     arch::NativeArch,
 //!     observer::{BeforeLoadEvent, LoadObserver},
 //!     relocation::RelocationArch,
-//!     AddressSpaceId, Domain,
 //! };
 //!
 //! struct TraceLoads;
@@ -126,7 +124,7 @@
 //!
 //! fn main() -> Result<()> {
 //!     let _raw = Loader::new()
-//!         .run(Domain::native(AddressSpaceId::PROCESS))
+//!         .run(Domain::native())
 //!         .with_observer(TraceLoads)
 //!         .load_dynamic("path/to/lib.so")?;
 //!
@@ -143,14 +141,16 @@
 //! TLS relocation support is always available. Domains start with TLS disabled.
 //! Enable it with [`Domain::with_tls`].
 //!
-//! - `lazy-binding` provides `NativeLazyBinder`. Binding stays eager until you
-//!   configure a binder with [`Relocator::with_lazy_binder`]. Custom [`lazy::LazyBinder`]
+//! - `lazy-binding` provides `NativeLazyBinder` on hosts with a native backend.
+//!   Binding stays eager until you configure a binder with
+//!   [`Relocator::with_lazy_binder`]. Custom [`lazy::LazyBinder`]
 //!   implementations work without this feature. See [`relocation::BindingMode`]
 //!   for the effect of lazy binding on GNU RELRO.
 //! - `object` enables `loader::LoaderRun::load_object` and `ET_REL` loading.
 //! - `version` enables versioned symbol lookups with `get_version`.
-//! - `std` enables standard-library integration and host imports on Linux with
-//!   glibc or dynamically linked musl, and on Android API 30 or later.
+//! - `std` enables standard-library integration. With a native backend, it also
+//!   enables host imports on Linux with glibc or dynamically linked musl and
+//!   on Android API 30 or later.
 //! - `log` enables diagnostics, `portable-atomic` supplies atomic operations,
 //!   and `use-syscall` selects direct Linux system calls.
 //!
@@ -159,11 +159,14 @@
 //! - The [`examples`](https://github.com/weizhiao/Relink/tree/main/examples) directory
 //!   covers loading from memory, `linker::LinkerRun::load`, observer hooks,
 //!   and object loading.
-//! - The crate currently targets `x86_64`, `x86`, `aarch64`, `arm`, `riscv64`, `riscv32`,
+//! - Built-in native backends cover `x86_64`, `x86`, `aarch64`, `arm`, `riscv64`, `riscv32`,
 //!   `loongarch64`, and little-endian `xtensa`.
 //! - Little-endian Xtensa ELF32 shared libraries support TLS relocations and lazy PLT
 //!   binding. Native ABI support is tested on the ESP32 windowed ABI in QEMU.
 //! - The CPU targets above support relocatable objects with the `object` feature.
+//! - For other targets, implement [`relocation::RelocationArch`] and select it
+//!   with [`Loader::with_arch`] or [`Linker::with_arch`]. Hosts without a native
+//!   backend require an explicit target and [`Domain::new`].
 //! - [`arch::amdgpu::AmdGpuArch`] loads linked AMD HSA code objects.
 //! - [`arch::cuda::Cubin`] loads linked NVIDIA CUBINs.
 //!
@@ -197,21 +200,6 @@ extern crate alloc;
 #[cfg(all(feature = "use-syscall", feature = "std"))]
 compile_error!(
     "use-syscall cannot be combined with std; disable default features for a syscall build"
-);
-
-/// Compile-time check for supported architectures
-#[cfg(not(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "riscv64",
-    target_arch = "riscv32",
-    target_arch = "loongarch64",
-    target_arch = "x86",
-    target_arch = "arm",
-    target_arch = "xtensa",
-)))]
-compile_error!(
-    "Unsupported target architecture. Supported architectures: x86_64, aarch64, riscv64, riscv32, loongarch64, x86, arm, xtensa"
 );
 
 mod aligned_bytes;

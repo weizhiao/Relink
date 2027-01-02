@@ -9,15 +9,14 @@ use super::BindingMode;
 ///
 /// ```rust,no_run
 /// use elf_loader::{
-///     Loader, Relocator, Result,
-///     AddressSpaceId, Domain,
+///     Domain, Loader, Relocator, Result,
 ///     image::{SyntheticModule, SyntheticSymbol},
 /// };
 ///
 /// extern "C" fn host_log(_value: i32) {}
 ///
 /// fn main() -> Result<()> {
-///     let domain = Domain::native(AddressSpaceId::PROCESS);
+///     let domain = Domain::native();
 ///     let host = SyntheticModule::new(
 ///         &domain,
 ///         "__host",

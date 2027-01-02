@@ -28,11 +28,12 @@ struct ElfHashHeader {
 
 impl ElfHashHeader {
     #[inline]
-    fn from_bytes(bytes: [u8; size_of::<Self>()]) -> Self {
-        let [n0, n1, n2, n3, c0, c1, c2, c3] = bytes;
+    fn from_bytes<L: ElfLayout>(bytes: [u8; size_of::<Self>()]) -> Self {
+        let encoding = L::DATA_ENCODING;
+        let (words, _) = bytes.as_chunks::<4>();
         Self {
-            nbucket: u32::from_ne_bytes([n0, n1, n2, n3]),
-            nchain: u32::from_ne_bytes([c0, c1, c2, c3]),
+            nbucket: encoding.read_u32(words[0]),
+            nchain: encoding.read_u32(words[1]),
         }
     }
 }
@@ -55,12 +56,12 @@ pub(crate) struct ElfHash {
 impl ElfHash {
     /// Parses a SYSV hash table from the mapped image.
     #[inline]
-    pub(crate) fn parse<R: RegionAccess>(
+    pub(crate) fn parse<L: ElfLayout, R: RegionAccess>(
         segments: &ElfSegments<R>,
         start: VmOffset,
     ) -> Result<ElfHash> {
         const HEADER_SIZE: usize = size_of::<ElfHashHeader>();
-        let header = ElfHashHeader::from_bytes(segments.read_array(start)?);
+        let header = ElfHashHeader::from_bytes::<L>(segments.read_array(start)?);
 
         if header.nbucket == 0 {
             return Err(DynamicError::malformed_table(
@@ -122,7 +123,7 @@ impl ElfHash {
 
         // Calculate the bucket index and get the first chain index
         let bucket_idx = (hash as usize) % self.header.nbucket as usize;
-        let mut chain_idx = *buckets.get(bucket_idx)? as usize;
+        let mut chain_idx = L::DATA_ENCODING.u32(*buckets.get(bucket_idx)?) as usize;
 
         // Traverse the chain to find the symbol
         loop {
@@ -132,7 +133,7 @@ impl ElfHash {
             }
 
             // Get the current symbol and its name
-            let next_chain = *chains.get(chain_idx)? as usize;
+            let next_chain = L::DATA_ENCODING.u32(*chains.get(chain_idx)?) as usize;
             let cur_symbol = table.get_raw(chain_idx)?;
             let name_matches = table
                 .strtab

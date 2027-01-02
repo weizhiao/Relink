@@ -8,12 +8,11 @@
 //! Libraries are opened locally and are never added to a Relink scope implicitly.
 //!
 //! ```no_run
-//! use elf_loader::{AddressSpaceId, Domain, Result, host};
+//! use elf_loader::{Domain, Result, host};
 //! use elf_loader::tls::DefaultTlsResolver;
 //!
 //! # fn main() -> Result<()> {
-//! let domain = Domain::native(AddressSpaceId::PROCESS)
-//!     .with_tls(DefaultTlsResolver::new())?;
+//! let domain = Domain::native().with_tls(DefaultTlsResolver::new())?;
 //! // SAFETY: The path names a trusted library for this process's native loader.
 //! let module = unsafe { host::HostApi::default().open(&domain, "/path/to/libhost.so")? };
 //! // Pass `module` to RelocatorRun::with_modules or insert it in a LinkContext.

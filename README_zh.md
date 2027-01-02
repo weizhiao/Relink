@@ -141,7 +141,10 @@ LLVM 的平均执行耗时从 801.6 ms 降至 791.8 ms，**缩短 1.22%**。
 | `amdgpu`（`main`） | ✅ | — |
 | `cuda`（`main`） | ✅ | — |
 
-**仅限 `main` 分支**。已发布的 `0.20.0` 尚不包含 GPU 支持和 `mapping_layout()`。
+**仅限 `main` 分支**。已发布的 `0.20.0` 尚不包含 GPU 支持、`mapping_layout()` 和下述自定义架构接口。
+
+在自己的 crate 中实现 [`RelocationArch`](https://github.com/weizhiao/Relink/blob/main/src/relocation/traits.rs)，
+即可通过 `Loader::with_arch` 或 `Linker::with_arch` 选择自定义架构。宿主机没有内置后端时，需显式选择目标并用 `Domain::new` 创建执行环境。
 
 `AmdGpuArch` 支持加载和重定位 HSA 代码对象（`.hsaco`，ELF64，`ET_DYN`）。
 [ROCr 示例](https://github.com/weizhiao/Relink/tree/main/examples/amdgpu-rocr) 演示如何上传镜像，并在模拟的 `gfx942` 上执行内核。

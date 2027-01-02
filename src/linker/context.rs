@@ -11,7 +11,7 @@ use crate::{
     linker::{AddressIndex, AddressMatch},
     memory::VmAddr,
     relocation::{RelocationArch, SymbolRegistry},
-    runtime::{AddressSpaceId, Domain},
+    runtime::Domain,
     sync::Arc,
     tls::TlsResolver,
 };
@@ -35,6 +35,7 @@ pub struct LinkContext<Meta = (), Arch: RelocationArch = NativeArch, Tls: TlsRes
     pub(crate) search_paths: SearchPathPool,
 }
 
+#[cfg(relink_native)]
 impl LinkContext<(), NativeArch, ()> {
     /// Creates an empty namespace for the current native process with TLS disabled.
     ///
@@ -42,7 +43,7 @@ impl LinkContext<(), NativeArch, ()> {
     /// explicit target architecture or TLS resolver, or another runtime domain.
     #[inline]
     pub fn for_process() -> Self {
-        Self::new(Domain::native(AddressSpaceId::PROCESS))
+        Self::new(Domain::native())
     }
 }
 

@@ -5,10 +5,10 @@
 
 use elf::abi::*;
 
+use crate::arch::TlsDescRelocation;
 #[cfg(target_arch = "aarch64")]
 use crate::arch::TlsDescResolvers;
-use crate::arch::{ArchKind, TlsDescRelocation};
-use crate::elf::{Elf64Layout, ElfRela, ElfRelocationType};
+use crate::elf::{Elf64Layout, ElfMachine, ElfRela, ElfRelocationType};
 use crate::relocation::RelocationArch;
 
 /// AArch64 (ARM64) architecture marker.
@@ -16,9 +16,8 @@ use crate::relocation::RelocationArch;
 pub struct AArch64Arch;
 
 impl RelocationArch for AArch64Arch {
-    #[cfg(feature = "object")]
     type ObjectBackend = Self;
-    const KIND: ArchKind = ArchKind::AArch64;
+    const MACHINE: ElfMachine = ElfMachine::AARCH64;
     type Layout = Elf64Layout;
     type Relocation = ElfRela<Self::Layout>;
 

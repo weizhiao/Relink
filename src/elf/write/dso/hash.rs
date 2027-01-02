@@ -1,5 +1,8 @@
 use super::writer::ByteWriter;
-use crate::{DsoBuildError, Result, elf::hash::sysv_hash};
+use crate::{
+    DsoBuildError, Result,
+    elf::{ElfLayout, hash::sysv_hash},
+};
 use alloc::vec;
 
 #[inline]
@@ -29,7 +32,7 @@ pub(super) fn sysv_hash_table_size(symbol_count: usize, bucket_count: usize) -> 
         })
 }
 
-pub(super) fn write_sysv_hash_table<'a>(
+pub(super) fn write_sysv_hash_table<'a, L: ElfLayout>(
     dest: &mut [u8],
     symbol_count: usize,
     bucket_count: usize,
@@ -45,7 +48,7 @@ pub(super) fn write_sysv_hash_table<'a>(
         buckets[bucket] = sym_idx as u32;
     }
 
-    let mut out = ByteWriter::new(dest);
+    let mut out = ByteWriter::new::<L>(dest);
     out.u32(bucket_count as u32);
     out.u32(symbol_count as u32);
     for bucket in buckets {

@@ -23,6 +23,45 @@ impl ElfDataEncoding {
     /// `ELFDATA2MSB`: big-endian two's-complement data.
     pub const MSB: Self = Self(ELFDATA2MSB);
 
+    /// Byte order used by native integers on the host.
+    pub const NATIVE: Self = if cfg!(target_endian = "little") {
+        Self::LSB
+    } else {
+        Self::MSB
+    };
+
+    #[inline]
+    pub(crate) const fn u16(self, value: u16) -> u16 {
+        if matches!(self, Self::NATIVE) {
+            value
+        } else {
+            value.swap_bytes()
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn u32(self, value: u32) -> u32 {
+        if matches!(self, Self::NATIVE) {
+            value
+        } else {
+            value.swap_bytes()
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn u64(self, value: u64) -> u64 {
+        if matches!(self, Self::NATIVE) {
+            value
+        } else {
+            value.swap_bytes()
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn read_u32(self, bytes: [u8; 4]) -> u32 {
+        self.u32(u32::from_ne_bytes(bytes))
+    }
+
     /// Creates an ELF data encoding wrapper from a raw `EI_DATA` byte.
     #[inline]
     pub const fn new(raw: u8) -> Self {
@@ -61,16 +100,22 @@ impl Display for ElfDataEncoding {
     }
 }
 
-/// Groups the raw ELF types/constants selected for one ELF class.
+/// Selects the on-disk records and relocation bit fields for one ELF class.
+///
+/// Most targets can use [`Elf32Layout`] or [`Elf64Layout`] directly. To
+/// customize a record, implement its [`raw`](super::raw) trait and forward
+/// the remaining types to a standard layout, for example
+/// `type Phdr = <Elf64Layout as ElfLayout>::Phdr;`.
+///
+/// Record sizes and field encodings must match the target ABI. For a different
+/// byte order, supply matching records and [`ElfWord`] conversions. Relink uses
+/// [`Self::DATA_ENCODING`] for fixed-width metadata such as symbol hashes.
+/// [`DsoBuilder`](super::write::DsoBuilder) emits standard ELF32/ELF64 records.
 pub trait ElfLayout: 'static {
     /// ELF class represented by this layout.
     const CLASS: ElfClass;
     /// ELF data encoding expected by this layout's raw field accessors.
-    const DATA_ENCODING: ElfDataEncoding = if cfg!(target_endian = "little") {
-        ElfDataEncoding::LSB
-    } else {
-        ElfDataEncoding::MSB
-    };
+    const DATA_ENCODING: ElfDataEncoding = ElfDataEncoding::NATIVE;
     /// Bit mask used to extract relocation type bits from `r_info`.
     const REL_MASK: usize;
     /// Bit shift used to extract relocation symbol bits from `r_info`.

@@ -39,11 +39,10 @@ where
     ///
     /// # Examples
     /// ```no_run
-    /// use elf_loader::{Loader, input::ElfBinary};
+    /// use elf_loader::{Domain, Loader, input::ElfBinary};
     ///
     /// let config = Loader::new();
-    /// use elf_loader::{AddressSpaceId, Domain};
-    /// let domain = Domain::native(AddressSpaceId::PROCESS);
+    /// let domain = Domain::native();
     /// let mut loader = config.run(domain);
     /// let bytes = &[]; // Relocatable ELF bytes
     /// let rel = loader.load_object(ElfBinary::new("liba.o", bytes)).unwrap();

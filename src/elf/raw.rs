@@ -1,4 +1,9 @@
-//! Raw ELF32/ELF64 field access used by layout-generic wrappers.
+//! Record accessors for custom [`super::ElfLayout`] implementations.
+//!
+//! Reuse standard records through associated types such as
+//! `<Elf64Layout as ElfLayout>::Phdr`. Implement only the traits for records
+//! that differ. Each record must satisfy [`ByteRepr`]. Accessors convert
+//! between the file representation and host integers.
 
 use crate::ByteRepr;
 
@@ -56,18 +61,31 @@ impl ElfWord for u64 {
     }
 }
 
+/// Field access for an ELF file header.
 pub trait ElfEhdrRaw: ByteRepr + 'static {
+    /// Returns `e_ident`.
     fn e_ident(&self) -> &[u8; elf::abi::EI_NIDENT];
+    /// Returns `e_type`.
     fn e_type(&self) -> u16;
+    /// Returns `e_machine`.
     fn e_machine(&self) -> u16;
+    /// Returns `e_flags`.
     fn e_flags(&self) -> u32;
+    /// Returns `e_entry`.
     fn e_entry(&self) -> usize;
+    /// Returns `e_phoff`.
     fn e_phoff(&self) -> usize;
+    /// Returns `e_shoff`.
     fn e_shoff(&self) -> usize;
+    /// Returns `e_phentsize`.
     fn e_phentsize(&self) -> usize;
+    /// Returns `e_phnum`.
     fn e_phnum(&self) -> usize;
+    /// Returns `e_shentsize`.
     fn e_shentsize(&self) -> usize;
+    /// Returns `e_shnum`.
     fn e_shnum(&self) -> usize;
+    /// Returns `e_shstrndx`.
     fn e_shstrndx(&self) -> usize;
 }
 
@@ -143,28 +161,48 @@ macro_rules! impl_ehdr_raw {
 impl_ehdr_raw!(elf::file::Elf32_Ehdr);
 impl_ehdr_raw!(elf::file::Elf64_Ehdr);
 
-pub trait ElfPhdrRaw: 'static {
+/// Field access for a program header.
+pub trait ElfPhdrRaw: ByteRepr + 'static {
+    /// Sets `p_type`.
     fn set_p_type(&mut self, value: u32);
+    /// Sets `p_flags`.
     fn set_p_flags(&mut self, value: u32);
+    /// Sets `p_offset`.
     fn set_p_offset(&mut self, value: usize);
+    /// Sets `p_vaddr`.
     fn set_p_vaddr(&mut self, value: usize);
+    /// Sets `p_paddr`.
     fn set_p_paddr(&mut self, value: usize);
+    /// Sets `p_filesz`.
     fn set_p_filesz(&mut self, value: usize);
+    /// Sets `p_memsz`.
     fn set_p_memsz(&mut self, value: usize);
+    /// Sets `p_align`.
     fn set_p_align(&mut self, value: usize);
 
+    /// Returns `p_type`.
     fn p_type(&self) -> u32;
+    /// Returns `p_flags`.
     fn p_flags(&self) -> u32;
+    /// Returns `p_offset`.
     fn p_offset(&self) -> usize;
+    /// Returns `p_vaddr`.
     fn p_vaddr(&self) -> usize;
+    /// Returns `p_paddr`.
     fn p_paddr(&self) -> usize;
+    /// Returns `p_filesz`.
     fn p_filesz(&self) -> usize;
+    /// Returns `p_memsz`.
     fn p_memsz(&self) -> usize;
+    /// Returns `p_align`.
     fn p_align(&self) -> usize;
 }
 
 macro_rules! impl_phdr_raw {
     ($ty:ty) => {
+        // SAFETY: the standard record consists of integer fields without padding.
+        unsafe impl ByteRepr for $ty {}
+
         impl ElfPhdrRaw for $ty {
             #[inline]
             fn set_p_type(&mut self, value: u32) {
@@ -252,33 +290,58 @@ macro_rules! impl_phdr_raw {
 impl_phdr_raw!(elf::segment::Elf32_Phdr);
 impl_phdr_raw!(elf::segment::Elf64_Phdr);
 
-pub trait ElfShdrRaw: 'static {
+/// Field access for a section header.
+pub trait ElfShdrRaw: ByteRepr + 'static {
+    /// Sets `sh_name`.
     fn set_sh_name(&mut self, value: u32);
+    /// Sets `sh_type`.
     fn set_sh_type(&mut self, value: u32);
+    /// Sets `sh_flags`.
     fn set_sh_flags(&mut self, value: u64);
+    /// Sets `sh_addr`.
     fn set_sh_addr(&mut self, value: usize);
+    /// Adds a byte offset to `sh_addr`.
     fn add_sh_addr(&mut self, value: usize);
+    /// Sets `sh_offset`.
     fn set_sh_offset(&mut self, value: usize);
+    /// Sets `sh_size`.
     fn set_sh_size(&mut self, value: usize);
+    /// Sets `sh_link`.
     fn set_sh_link(&mut self, value: u32);
+    /// Sets `sh_info`.
     fn set_sh_info(&mut self, value: u32);
+    /// Sets `sh_addralign`.
     fn set_sh_addralign(&mut self, value: usize);
+    /// Sets `sh_entsize`.
     fn set_sh_entsize(&mut self, value: usize);
 
+    /// Returns `sh_name`.
     fn sh_name(&self) -> u32;
+    /// Returns `sh_type`.
     fn sh_type(&self) -> u32;
+    /// Returns `sh_flags`.
     fn sh_flags(&self) -> u64;
+    /// Returns `sh_addr`.
     fn sh_addr(&self) -> usize;
+    /// Returns `sh_offset`.
     fn sh_offset(&self) -> usize;
+    /// Returns `sh_size`.
     fn sh_size(&self) -> usize;
+    /// Returns `sh_link`.
     fn sh_link(&self) -> u32;
+    /// Returns `sh_info`.
     fn sh_info(&self) -> u32;
+    /// Returns `sh_addralign`.
     fn sh_addralign(&self) -> usize;
+    /// Returns `sh_entsize`.
     fn sh_entsize(&self) -> usize;
 }
 
 macro_rules! impl_shdr_raw {
     ($ty:ty) => {
+        // SAFETY: the standard record consists of integer fields without padding.
+        unsafe impl ByteRepr for $ty {}
+
         impl ElfShdrRaw for $ty {
             #[inline]
             fn set_sh_name(&mut self, value: u32) {
@@ -391,15 +454,23 @@ macro_rules! impl_shdr_raw {
 impl_shdr_raw!(elf::section::Elf32_Shdr);
 impl_shdr_raw!(elf::section::Elf64_Shdr);
 
-pub trait ElfDynRaw: 'static {
+/// Field access for a dynamic table entry.
+pub trait ElfDynRaw: ByteRepr + 'static {
+    /// Sets `d_tag`.
     fn set_d_tag(&mut self, value: i64);
+    /// Sets `d_un`.
     fn set_d_un(&mut self, value: usize);
+    /// Returns `d_tag`.
     fn d_tag(&self) -> i64;
+    /// Returns `d_un`.
     fn d_un(&self) -> usize;
 }
 
 macro_rules! impl_dyn_raw {
     ($ty:ty) => {
+        // SAFETY: the standard record consists of integer fields without padding.
+        unsafe impl ByteRepr for $ty {}
+
         impl ElfDynRaw for $ty {
             #[inline]
             fn set_d_tag(&mut self, value: i64) {
@@ -427,8 +498,11 @@ macro_rules! impl_dyn_raw {
 impl_dyn_raw!(elf::dynamic::Elf32_Dyn);
 impl_dyn_raw!(elf::dynamic::Elf64_Dyn);
 
-pub trait ElfRelRaw: 'static {
+/// Field access for a relocation entry.
+pub trait ElfRelRaw: ByteRepr + 'static {
+    /// Returns `r_offset`.
     fn r_offset(&self) -> usize;
+    /// Returns `r_info`.
     fn r_info(&self) -> usize;
 
     /// Builds an entry from raw `r_offset`/`r_info` fields.
@@ -437,6 +511,9 @@ pub trait ElfRelRaw: 'static {
 
 macro_rules! impl_rel_raw {
     ($ty:ty) => {
+        // SAFETY: the standard record consists of integer fields without padding.
+        unsafe impl ByteRepr for $ty {}
+
         impl ElfRelRaw for $ty {
             #[inline]
             fn r_offset(&self) -> usize {
@@ -462,7 +539,9 @@ macro_rules! impl_rel_raw {
 impl_rel_raw!(elf::relocation::Elf32_Rel);
 impl_rel_raw!(elf::relocation::Elf64_Rel);
 
+/// Field access for a relocation entry with an explicit addend.
 pub trait ElfRelaRaw: ElfRelRaw {
+    /// Returns `r_addend`.
     fn r_addend(&self) -> isize;
 
     /// Builds an entry from its raw `r_offset`/`r_info`/`r_addend` fields, used
@@ -472,6 +551,9 @@ pub trait ElfRelaRaw: ElfRelRaw {
 
 macro_rules! impl_rela_raw {
     ($ty:ty) => {
+        // SAFETY: the standard record consists of integer fields without padding.
+        unsafe impl ByteRepr for $ty {}
+
         impl ElfRelRaw for $ty {
             #[inline]
             fn r_offset(&self) -> usize {
@@ -488,7 +570,7 @@ macro_rules! impl_rela_raw {
                 Self {
                     r_offset: r_offset as _,
                     r_info: r_info as _,
-                    r_addend: 0 as _,
+                    r_addend: 0,
                 }
             }
         }
@@ -514,7 +596,9 @@ macro_rules! impl_rela_raw {
 impl_rela_raw!(elf::relocation::Elf32_Rela);
 impl_rela_raw!(elf::relocation::Elf64_Rela);
 
-pub trait ElfSymRaw: Send + Sync + 'static {
+/// Field access for a symbol table entry.
+pub trait ElfSymRaw: ByteRepr + Send + Sync + 'static {
+    /// Creates a symbol from the supplied field values.
     fn from_fields(
         st_name: usize,
         st_value: usize,
@@ -523,17 +607,27 @@ pub trait ElfSymRaw: Send + Sync + 'static {
         st_other: u8,
         st_shndx: u16,
     ) -> Self;
+    /// Returns `st_name`.
     fn st_name(&self) -> usize;
+    /// Returns `st_value`.
     fn st_value(&self) -> usize;
+    /// Sets `st_value`.
     fn set_st_value(&mut self, value: usize);
+    /// Returns `st_size`.
     fn st_size(&self) -> usize;
+    /// Returns `st_info`.
     fn st_info(&self) -> u8;
+    /// Returns `st_other`.
     fn st_other(&self) -> u8;
+    /// Returns `st_shndx`.
     fn st_shndx(&self) -> u16;
 }
 
 macro_rules! impl_sym_raw {
     ($ty:ty) => {
+        // SAFETY: the standard record consists of integer fields without padding.
+        unsafe impl ByteRepr for $ty {}
+
         impl ElfSymRaw for $ty {
             #[inline]
             fn from_fields(
@@ -592,11 +686,8 @@ macro_rules! impl_sym_raw {
     };
 }
 
-#[allow(unused)]
+/// Native-endian ELF32 symbol table entry.
 #[repr(C)]
-/// 32-bit ELF symbol table entry.
-/// This struct represents the native 32-bit symbol format used in ELF32 files.
-/// For 64-bit targets, the active native symbol layout resolves to `elf::symbol::Elf64_Sym`.
 pub struct Elf32Sym {
     /// Offset into the symbol string table.
     pub st_name: u32,

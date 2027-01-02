@@ -2,7 +2,7 @@
 #![cfg(all(relink_host, not(target_feature = "crt-static")))]
 
 use elf_loader::{
-    AddressSpaceId, Domain,
+    Domain,
     host::HostApi,
     image::{Module, ModuleHandle},
     memory::VmAddr,
@@ -11,7 +11,7 @@ use elf_loader::{
 
 #[test]
 fn startup_modules() -> elf_loader::Result<()> {
-    let domain = Domain::native(AddressSpaceId::PROCESS).with_tls(DefaultTlsResolver::new())?;
+    let domain = Domain::native().with_tls(DefaultTlsResolver::new())?;
     // This test runs in its own process with a stable native link map.
     #[cfg(target_os = "linux")]
     let api = unsafe { HostApi::discover() }?;
@@ -65,7 +65,7 @@ fn startup_modules() -> elf_loader::Result<()> {
 fn android_library() -> elf_loader::Result<()> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
 
-    let domain = Domain::native(AddressSpaceId::PROCESS).with_tls(DefaultTlsResolver::new())?;
+    let domain = Domain::native().with_tls(DefaultTlsResolver::new())?;
     let api = HostApi::default();
     let path =
         std::fs::canonicalize("libcounter.so").expect("build fixtures/android_host.py first");

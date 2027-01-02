@@ -202,7 +202,7 @@ impl<Arch: RelocationArch> DsoBuilder<Arch> {
         }
 
         let symbol_names = self.exports.iter().map(|export| export.name.as_str());
-        write_sysv_hash_table(
+        write_sysv_hash_table::<Arch::Layout>(
             &mut bytes[hash_off..hash_off + hash_size],
             dynsym_count,
             dynsym_bucket_count(dynsym_count),

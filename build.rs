@@ -15,10 +15,20 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(riscv_float_abi, values(\"soft\", \"f\", \"d\", \"q\"))");
 
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    println!("cargo:rustc-check-cfg=cfg(relink_native)");
+    let native = matches!(
+        target_arch.as_str(),
+        "x86_64" | "aarch64" | "riscv64" | "riscv32" | "loongarch64" | "x86" | "arm" | "xtensa"
+    );
+    if native {
+        println!("cargo:rustc-cfg=relink_native");
+    }
+
     println!("cargo:rustc-check-cfg=cfg(relink_host)");
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
     let libc = env::var("CARGO_CFG_TARGET_ENV").unwrap();
-    if env::var_os("CARGO_FEATURE_STD").is_some()
+    if native
+        && env::var_os("CARGO_FEATURE_STD").is_some()
         && ((os == "linux" && matches!(libc.as_str(), "gnu" | "musl")) || os == "android")
     {
         println!("cargo:rustc-cfg=relink_host");

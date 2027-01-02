@@ -340,6 +340,7 @@ pub enum DtvLookup {
     Found(NonNull<u8>),
 }
 
+#[cfg(relink_native)]
 cfg_if::cfg_if! {
     if #[cfg(all(feature = "std", any(target_os = "linux", target_os = "android")))] {
         mod pthread {
