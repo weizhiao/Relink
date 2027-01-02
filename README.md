@@ -142,12 +142,18 @@ for sampling settings, THP configuration, memory costs and reproduction steps.
 | `loongarch64` | ✅ | ✅ |
 | `xtensa` | ✅ | ✅ |
 | `amdgpu` (`main`) | ✅ | — |
+| `cuda` (`main`) | ✅ | — |
 
-**Available on `main` only** — AMDGPU support and `mapping_layout()` are not included in `0.20.0`.
+**Available on `main` only** — GPU support and `mapping_layout()` are not included in `0.20.0`.
 
 `AmdGpuArch` loads and relocates HSA code objects (`.hsaco`, ELF64, `ET_DYN`).
 The [ROCr example](https://github.com/weizhiao/Relink/tree/main/examples/amdgpu-rocr)
 uploads the image and dispatches a kernel on a simulated `gfx942`.
+
+`arch::cuda::Cubin` loads linked NVIDIA CUBINs (ELF64, `ET_EXEC`) on little-endian 64-bit hosts.
+Use `mapping_layout()` to size a device allocation and `relocate()` to relocate the module
+in a host buffer for that GPU address. The runtime uploads it once and launches kernels
+by their entry addresses. PTX compilation and fatbinary selection stay with the runtime.
 
 Object loading covers code and data references, including calls between objects. Object-file TLS relocations are currently unsupported.
 

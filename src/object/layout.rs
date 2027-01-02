@@ -6,13 +6,13 @@ use crate::{
     },
     entity::{EntityRef, PrimaryMap},
     input::ElfReader,
-    memory::{ImageMemory, RegionAccess, VmAddr, VmOffset, roundup},
+    memory::{ImageMemory, RegionAccess, VmAddr, VmOffset},
     observer::LoadObserver,
     os::{Mmap, ProtFlags, SpaceInit, SpaceLayout},
     relocation::RelocationArch,
     segment::{
-        CopyRegion, ElfSegment, ElfSegments, MemoryProtection, SegmentContent, populate_segments,
-        protect_segments,
+        ElfSegment, ElfSegments, MemoryProtection, SectionLayout, SegmentContent,
+        populate_segments, protect_segments,
     },
 };
 use alloc::vec::Vec;
@@ -446,7 +446,7 @@ impl SectionSegments {
                 SectionLifetime::Init => &mut init,
             };
             if let Some(segment) =
-                unit.create_segment(headers, &mut segment_set.total_size, page_size)
+                unit.create_segment(headers, &mut segment_set.total_size, page_size)?
             {
                 segment_set.push(segment, unit.def.final_prot);
             }
@@ -564,46 +564,27 @@ impl SectionUnit {
         headers: &mut [ElfShdr<L>],
         base_offset: &mut usize,
         page_size: usize,
-    ) -> Option<ElfSegment> {
-        let segment_start = *base_offset;
-
-        let mut current_offset = segment_start;
-        let mut copy_regions = Vec::new();
-        for id in &self.content_sections {
-            let shdr = &mut headers[id.index()];
-            if shdr.sh_size() == 0 {
+    ) -> Result<Option<ElfSegment>> {
+        let start = *base_offset;
+        let mut layout = SectionLayout::new(start);
+        for id in self.content_sections.iter().chain(&self.zero_sections) {
+            let header = &mut headers[id.index()];
+            if header.sh_size() == 0 && header.section_type() != ElfSectionType::NOBITS {
                 continue;
             }
-            current_offset = roundup(current_offset, shdr.sh_addralign());
-            shdr.set_sh_addr(current_offset);
-            copy_regions.push(CopyRegion {
-                len: shdr.sh_size(),
-                file_offset: shdr.sh_offset(),
-                segment_offset: current_offset - segment_start,
-            });
-            current_offset += shdr.sh_size();
+            header.set_sh_addr(layout.place(header, 1)?);
         }
-
-        for id in &self.zero_sections {
-            let shdr = &mut headers[id.index()];
-            current_offset = roundup(current_offset, shdr.sh_addralign());
-            shdr.set_sh_addr(current_offset);
-            current_offset += shdr.sh_size();
+        let len = layout.padded_len(page_size)?;
+        if len == 0 {
+            return Ok(None);
         }
-
-        let total_size = roundup(current_offset - segment_start, page_size);
-
-        if total_size == 0 {
-            return None;
-        }
-
-        *base_offset += total_size;
-        Some(ElfSegment {
-            offset: VmOffset::new(segment_start),
+        *base_offset = start.checked_add(len).ok_or(MmapError::InvalidRange)?;
+        Ok(Some(ElfSegment {
+            offset: VmOffset::new(start),
             prot: self.def.init_prot,
-            len: total_size,
+            len,
             page_size,
-            content: SegmentContent::Scattered(copy_regions),
-        })
+            content: SegmentContent::Scattered(layout.copies),
+        }))
     }
 }

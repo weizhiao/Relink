@@ -405,6 +405,12 @@ impl<L: ElfLayout> ElfShdr<L> {
         self.shdr.sh_entsize()
     }
 
+    /// Number of complete entries of type `T` in this section.
+    #[inline]
+    pub(crate) fn entry_count<T>(&self) -> usize {
+        self.sh_size() / size_of::<T>()
+    }
+
     /// Updates the section name index (`sh_name`) field.
     #[inline]
     pub fn set_sh_name(&mut self, name: u32) {

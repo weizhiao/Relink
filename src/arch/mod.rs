@@ -8,7 +8,7 @@ use crate::{
     relocation::RelocationArch,
 };
 use elf::abi::{
-    EM_386, EM_AARCH64, EM_AMDGPU, EM_ARM, EM_LOONGARCH, EM_RISCV, EM_X86_64, EM_XTENSA,
+    EM_386, EM_AARCH64, EM_AMDGPU, EM_ARM, EM_CUDA, EM_LOONGARCH, EM_RISCV, EM_X86_64, EM_XTENSA,
 };
 
 #[cold]
@@ -40,6 +40,8 @@ pub enum ArchKind {
     Xtensa,
     /// 64-bit AMD GPU (`EM_AMDGPU`).
     AmdGpu,
+    /// NVIDIA CUDA ELF64 (`EM_CUDA`).
+    Cuda,
 }
 
 impl ArchKind {
@@ -61,6 +63,7 @@ impl ArchKind {
             Self::Arm => ElfMachine::new(EM_ARM),
             Self::Xtensa => ElfMachine::new(EM_XTENSA),
             Self::AmdGpu => ElfMachine::new(EM_AMDGPU),
+            Self::Cuda => ElfMachine::new(EM_CUDA),
         }
     }
 
@@ -82,6 +85,7 @@ impl ArchKind {
             (EM_ARM, ElfClass::ELF32) => Some(Self::Arm),
             (EM_XTENSA, ElfClass::ELF32) => Some(Self::Xtensa),
             (EM_AMDGPU, ElfClass::ELF64) => Some(Self::AmdGpu),
+            (EM_CUDA, ElfClass::ELF64) => Some(Self::Cuda),
             _ => None,
         }
     }
@@ -113,6 +117,7 @@ impl core::fmt::Display for ArchKind {
             Self::Arm => f.write_str("arm"),
             Self::Xtensa => f.write_str("xtensa"),
             Self::AmdGpu => f.write_str("amdgpu"),
+            Self::Cuda => f.write_str("cuda"),
         }
     }
 }
@@ -147,6 +152,7 @@ pub struct TlsDescResolvers {
 pub mod aarch64;
 pub mod amdgpu;
 pub mod arm;
+pub mod cuda;
 pub mod loongarch64;
 pub(crate) mod riscv;
 pub mod riscv32;

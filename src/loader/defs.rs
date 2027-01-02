@@ -14,8 +14,7 @@ pub(crate) struct ElfBuf {
 pub(crate) fn read_ehdr<Arch: RelocationArch>(
     object: &(impl ElfReader + ?Sized),
 ) -> Result<ElfHeader<Arch::Layout>> {
-    let raw = crate::aligned_bytes::read_value(|bytes| object.read(bytes, 0))?;
-    let ehdr = ElfHeader::from_raw(raw, Arch::TARGET)?;
+    let ehdr = ElfHeader::read(object, Arch::TARGET)?;
     Arch::validate_header(&ehdr)?;
     Ok(ehdr)
 }

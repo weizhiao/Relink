@@ -139,11 +139,16 @@ LLVM 的平均执行耗时从 801.6 ms 降至 791.8 ms，**缩短 1.22%**。
 | `loongarch64` | ✅ | ✅ |
 | `xtensa` | ✅ | ✅ |
 | `amdgpu`（`main`） | ✅ | — |
+| `cuda`（`main`） | ✅ | — |
 
-**仅限 `main` 分支**。已发布的 `0.20.0` 尚不包含 AMDGPU 支持和 `mapping_layout()`。
+**仅限 `main` 分支**。已发布的 `0.20.0` 尚不包含 GPU 支持和 `mapping_layout()`。
 
 `AmdGpuArch` 支持加载和重定位 HSA 代码对象（`.hsaco`，ELF64，`ET_DYN`）。
 [ROCr 示例](https://github.com/weizhiao/Relink/tree/main/examples/amdgpu-rocr) 演示如何上传镜像，并在模拟的 `gfx942` 上执行内核。
+
+在 64 位小端主机上，可用 `arch::cuda::Cubin` 加载已链接的 NVIDIA CUBIN（ELF64，`ET_EXEC`）。
+运行时按 `mapping_layout()` 分配显存，再调用 `relocate()`，在主机缓冲区中按显存地址完成重定位。
+整个模块只需上传一次，多个内核可共享全局数据。PTX 编译、fatbinary 选择和内核启动由运行时负责。
 
 目标文件支持代码和数据引用，包括跨对象函数调用。目前尚未支持目标文件中的 TLS 重定位。
 

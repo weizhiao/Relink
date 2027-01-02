@@ -6,6 +6,7 @@
 
 mod defs;
 mod mapping;
+mod sections;
 mod space;
 mod thp;
 
@@ -13,4 +14,5 @@ pub(crate) mod program;
 
 pub(crate) use defs::{CopyRegion, ElfSegment, MemoryProtection, SegmentContent};
 pub(crate) use mapping::{populate_segments, protect_segments};
+pub(crate) use sections::{SectionLayout, copy_sections};
 pub(crate) use space::ElfSegments;

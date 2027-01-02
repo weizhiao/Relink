@@ -114,6 +114,7 @@ impl Display for ElfMachine {
             EM_386 => f.write_str("x86"),
             EM_ARM => f.write_str("ARM"),
             EM_AMDGPU => f.write_str("AMDGPU"),
+            EM_CUDA => f.write_str("CUDA"),
             EM_XTENSA => f.write_str("Xtensa"),
             258 => f.write_str("LoongArch"),
             raw => write!(f, "unknown ELF machine {raw}"),
@@ -280,12 +281,12 @@ pub struct ElfHeader<L: ElfLayout = NativeElfLayout> {
 }
 
 impl<L: ElfLayout> ElfHeader<L> {
-    /// Wraps a raw header and validates it.
+    /// Reads and validates the header against the selected target.
     ///
-    /// `expected` describes the class, byte order, and machine required by the
-    /// selected relocation architecture.
+    /// The caller selects a matching native-endian layout.
     #[inline]
-    pub(crate) fn from_raw(ehdr: L::Ehdr, expected: ElfTarget) -> Result<Self> {
+    pub(crate) fn read(reader: &(impl ElfReader + ?Sized), expected: ElfTarget) -> Result<Self> {
+        let ehdr: L::Ehdr = crate::aligned_bytes::read_value(|bytes| reader.read(bytes, 0))?;
         let found = ElfTarget::parse(ehdr.e_ident(), ehdr.e_machine().to_ne_bytes())?;
         if found != expected {
             return Err(EhdrError::TargetMismatch { expected, found }.into());

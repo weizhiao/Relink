@@ -164,8 +164,10 @@
 //! - Little-endian Xtensa ELF32 shared libraries support TLS relocations and lazy PLT
 //!   binding. Native ABI support is tested on the ESP32 windowed ABI in QEMU.
 //! - The CPU targets above support relocatable objects with the `object` feature.
-//! - [`arch::amdgpu::AmdGpuArch`] loads linked AMD HSA code objects for a GPU.
-//!   Device memory and dispatch are handled by the caller.
+//! - [`arch::amdgpu::AmdGpuArch`] loads linked AMD HSA code objects.
+//! - [`arch::cuda::Cubin`] loads linked NVIDIA CUBINs.
+//!
+//! For both GPU targets, the caller manages device memory and kernel dispatch.
 #![cfg_attr(target_arch = "xtensa", feature(asm_experimental_arch))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(not(feature = "std"), no_std)]

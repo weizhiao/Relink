@@ -75,7 +75,7 @@ pub(super) fn section_ptr<L: ElfLayout, T: ByteRepr, M: ImageMemory + ?Sized>(
     memory: &M,
     shdr: &ElfShdr<L>,
 ) -> Result<NonNull<[T]>> {
-    let len = shdr.sh_size() / size_of::<T>();
+    let len = shdr.entry_count::<T>();
     if len == 0 {
         return Ok(NonNull::slice_from_raw_parts(NonNull::dangling(), 0));
     }

@@ -3,7 +3,7 @@ use crate::memory::{ImageMemory, RegionAccess, VmAddr, VmOffset, roundup};
 use crate::os::{MapFlags, Mmap, ProtFlags};
 use crate::{Result, logging};
 
-use super::{CopyRegion, ElfSegment, ElfSegments, SegmentContent};
+use super::{ElfSegment, ElfSegments, SegmentContent, copy_sections};
 use core::borrow::Borrow;
 
 impl ElfSegment {
@@ -90,34 +90,24 @@ impl ElfSegment {
         object: &impl ElfReader,
         space: &ElfSegments<R>,
     ) -> Result<()> {
-        let copy = |region: &CopyRegion| -> Result<()> {
-            if region.len == 0 {
-                return Ok(());
-            }
-            let addr = space.base() + self.segment_offset(region.segment_offset);
+        let destination = |len| -> Result<&mut [u8]> {
             let dst = space
-                .host_ptr_range(addr, region.len)
+                .host_ptr_range(self.vm_addr(space.base()), len)
                 .ok_or(crate::MmapError::HostPointerUnavailable)?;
-            let dst = unsafe { core::slice::from_raw_parts_mut(dst.as_ptr(), region.len) };
-            object.read(dst, region.file_offset)
+            // SAFETY: Copy-based loads reserve exclusive, writable, zeroed segments.
+            Ok(unsafe { core::slice::from_raw_parts_mut(dst.as_ptr(), len) })
         };
         match &self.content {
             SegmentContent::Contiguous {
                 file_offset,
                 file_size,
                 ..
-            } => copy(&CopyRegion {
-                file_offset: *file_offset,
-                segment_offset: 0,
-                len: *file_size,
-            })?,
-            SegmentContent::Scattered(regions) => {
-                for region in regions {
-                    copy(region)?;
-                }
+            } if *file_size != 0 => object.read(destination(*file_size)?, *file_offset),
+            SegmentContent::Scattered(regions) if !regions.is_empty() => {
+                copy_sections(object, regions, destination(self.len)?)
             }
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     /// Clears the file-backed page tail and populates the remaining BSS pages.
