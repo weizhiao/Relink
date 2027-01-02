@@ -151,6 +151,7 @@ The [ROCr example](https://github.com/weizhiao/Relink/tree/main/examples/amdgpu-
 uploads the image and dispatches a kernel on a simulated `gfx942`.
 
 `arch::cuda::Cubin` loads linked NVIDIA CUBINs (ELF64, `ET_EXEC`) on little-endian 64-bit hosts.
+Use `parse_with_alignment()` when the device requires stricter section alignment than the ELF specifies.
 Use `mapping_layout()` to size a device allocation and `relocate()` to relocate the module
 in a host buffer for that GPU address. The runtime uploads it once and launches kernels
 by their entry addresses. PTX compilation and fatbinary selection stay with the runtime.

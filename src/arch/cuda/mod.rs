@@ -1,6 +1,7 @@
 //! Load linked NVIDIA CUBINs on a little-endian 64-bit host.
 //!
-//! Parse a trusted ELF64 `ET_EXEC` with [`Cubin::parse`]. Reserve device memory
+//! Parse a trusted ELF64 `ET_EXEC` with [`Cubin::parse`] or use
+//! [`Cubin::parse_with_alignment`] for device-specific alignment. Reserve device memory
 //! matching [`Cubin::mapping_layout`], then call [`Cubin::relocate`] with its GPU
 //! address and a writable host slice. Upload the resulting bytes once per module.
 //! The runtime selects a compatible GPU, interprets `.nv.info` and launches kernels.
@@ -28,11 +29,11 @@ mod relocate;
 
 use super::ArchKind;
 use crate::{
-    Result, ShdrError,
+    MmapError, Result, ShdrError,
     elf::{
         Elf64Layout, ElfClass, ElfDataEncoding, ElfFileType, ElfHeader, ElfSection,
-        ElfSectionFlags, ElfSectionId, ElfSectionType, ElfSymbol, ElfSymbolType, ElfTarget,
-        SectionTable, abi,
+        ElfSectionFlags, ElfSectionId, ElfSectionType, ElfStringTable, ElfSymbol, ElfSymbolType,
+        ElfTarget, SectionTable,
     },
     input::{ElfReader, ElfReaderExt, IntoElfReader},
     memory::{VmAddr, VmOffset},
@@ -40,7 +41,6 @@ use crate::{
     segment::{CopyRegion, SectionLayout},
 };
 use alloc::{boxed::Box, vec, vec::Vec};
-use core::ffi::CStr;
 
 const STO_CUDA_ENTRY: u8 = 0x10;
 const TARGET: ElfTarget = ElfTarget::new(
@@ -51,6 +51,9 @@ const TARGET: ElfTarget = ElfTarget::new(
 
 /// A parsed module and its reusable section layout. All offsets are relative
 /// to the start of the GPU image. Original ELF section headers stay unchanged.
+///
+/// The loader trusts section links, string tables and symbol ranges. Malformed
+/// input can panic during parsing, lookup or relocation.
 pub struct Cubin<'a> {
     reader: Box<dyn ElfReader + 'a>,
     sm: u8,
@@ -79,8 +82,23 @@ pub struct Kernel<'a> {
 }
 
 impl<'a> Cubin<'a> {
-    /// Parses a trusted linked CUBIN from a file, reader or byte slice.
+    /// Parses a trusted linked CUBIN using each section's `sh_addralign`.
+    /// Use [`Self::parse_with_alignment`] if the device requires stricter alignment.
     pub fn parse<I: IntoElfReader>(input: I) -> Result<Self>
+    where
+        I::Reader: 'a,
+    {
+        Self::parse_with_alignment(input, |_| 1)
+    }
+
+    /// Parses a trusted linked CUBIN with a minimum alignment for each loadable section.
+    ///
+    /// `min_align` must return a power of two in bytes. Return 1 to use the ELF
+    /// alignment. [`Self::mapping_layout`] reports the required base alignment.
+    pub fn parse_with_alignment<I: IntoElfReader>(
+        input: I,
+        mut min_align: impl FnMut(ElfSection<'_, Elf64Layout>) -> usize,
+    ) -> Result<Self>
     where
         I::Reader: 'a,
     {
@@ -103,13 +121,9 @@ impl<'a> Cubin<'a> {
             .iter()
             .find(|s| s.header().section_type() == ElfSectionType::SYMTAB)
             .ok_or(ShdrError::MissingSymbolTable)?;
-        let strtab = sections
-            .headers()
-            .get(symtab.header().sh_link() as usize)
-            .filter(|s| s.section_type() == ElfSectionType::STRTAB)
-            .ok_or(ShdrError::malformed("invalid CUDA symbol string table"))?;
-        let strings = reader.read_to_vec(strtab.sh_offset(), strtab.sh_size())?;
         let table = symtab.header();
+        let strtab = &sections.headers()[table.sh_link() as usize];
+        let strings = reader.read_to_vec(strtab.sh_offset(), strtab.sh_size())?;
         let symbols = reader.read_to_vec(
             table.sh_offset(),
             table.entry_count::<ElfSymbol<Elf64Layout>>(),
@@ -119,26 +133,18 @@ impl<'a> Cubin<'a> {
         let mut align = PageSize::BASE_BYTES;
         for section in sections.iter().filter(is_loadable) {
             let h = section.header();
-            let name = section.name();
             if !matches!(
                 h.section_type(),
                 ElfSectionType::PROGBITS | ElfSectionType::NOBITS
             ) || h.sh_addr() != 0
-                || h.flags().bits() & u64::from(abi::SHF_COMPRESSED) != 0
-                || !h.sh_addralign().max(1).is_power_of_two()
             {
                 return Err(ShdrError::malformed("unsupported CUDA section layout").into());
             }
-            // SASS entry addresses and constant bank bindings have stricter alignment
-            // than the corresponding file sections on Blackwell.
-            let minimum = if h.flags().contains(ElfSectionFlags::EXECINSTR) {
-                256
-            } else if name.starts_with(b".nv.constant") {
-                64
-            } else {
-                1
-            };
-            align = align.max(h.sh_addralign());
+            let minimum = min_align(section);
+            if !minimum.is_power_of_two() {
+                return Err(MmapError::InvalidRange.into());
+            }
+            align = align.max(h.sh_addralign()).max(minimum);
             offsets[section.id().index()] = Some(VmOffset::new(plan.place(h, minimum)?));
         }
         let len = plan.padded_len(PageSize::BASE_BYTES)?;
@@ -188,10 +194,10 @@ impl<'a> Cubin<'a> {
         self.offsets.get(id.index()).copied().flatten()
     }
 
-    fn name(&self, sym: &ElfSymbol<Elf64Layout>) -> Option<&[u8]> {
-        CStr::from_bytes_until_nul(self.strings.get(sym.st_name()..)?)
-            .ok()
-            .map(CStr::to_bytes)
+    fn name(&self, sym: &ElfSymbol<Elf64Layout>) -> &[u8] {
+        ElfStringTable::new(&self.strings)
+            .get_cstr(sym.st_name())
+            .to_bytes()
     }
 
     /// Enumerates kernel entry points in symbol table order, excluding device helpers.
@@ -206,24 +212,14 @@ impl<'a> Cubin<'a> {
                 }
                 let id = ElfSectionId::from_symbol_shndx(sym.st_shndx())?;
                 let section = self.sections.get(id)?;
-                let h = section.header();
-                if !h.flags().contains(ElfSectionFlags::EXECINSTR)
-                    || h.section_type() != ElfSectionType::PROGBITS
-                {
-                    return None;
-                }
-                let available = h.sh_size().checked_sub(sym.st_value())?;
                 let size = if sym.st_size() == 0 {
-                    available
+                    section.header().sh_size() - sym.st_value()
                 } else {
                     sym.st_size()
                 };
-                if size == 0 || size > available {
-                    return None;
-                }
                 let offset = self.section_offset(id)?.checked_add(sym.st_value())?;
                 Some(Kernel {
-                    name: self.name(sym)?,
+                    name: self.name(sym),
                     symbol_index,
                     section,
                     offset,
@@ -239,12 +235,17 @@ impl<'a> Cubin<'a> {
     }
 
     /// Returns the address of the first defined, addressable symbol with this name.
+    /// Names containing NUL bytes never match.
     /// Absolute symbols keep their value. Use [`Self::kernel`] to select launchable entries.
     pub fn resolve_symbol(&self, base: VmAddr, name: impl AsRef<[u8]>) -> Option<VmAddr> {
         let name = name.as_ref();
+        if name.contains(&0) {
+            return None;
+        }
+        let strings = ElfStringTable::new(&self.strings);
         self.symbols
             .iter()
-            .filter(|s| !s.is_undef() && self.name(s) == Some(name))
+            .filter(|s| strings.matches_name(s.st_name(), name))
             .find_map(|s| self.resolve(base, s))
     }
 
@@ -253,9 +254,6 @@ impl<'a> Cubin<'a> {
             return Some(VmAddr::new(sym.st_value()));
         }
         let id = ElfSectionId::from_symbol_shndx(sym.st_shndx())?;
-        if sym.st_value() > self.sections.get(id)?.header().sh_size() {
-            return None;
-        }
         base.checked_add(self.section_offset(id)?.checked_add(sym.st_value())?)
     }
 }

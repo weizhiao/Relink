@@ -147,6 +147,7 @@ LLVM 的平均执行耗时从 801.6 ms 降至 791.8 ms，**缩短 1.22%**。
 [ROCr 示例](https://github.com/weizhiao/Relink/tree/main/examples/amdgpu-rocr) 演示如何上传镜像，并在模拟的 `gfx942` 上执行内核。
 
 在 64 位小端主机上，可用 `arch::cuda::Cubin` 加载已链接的 NVIDIA CUBIN（ELF64，`ET_EXEC`）。
+若设备对节的对齐要求高于 ELF 声明的值，可用 `parse_with_alignment()` 逐节指定最小对齐值。
 运行时按 `mapping_layout()` 分配显存，再调用 `relocate()`，在主机缓冲区中按显存地址完成重定位。
 整个模块只需上传一次，多个内核可共享全局数据。PTX 编译、fatbinary 选择和内核启动由运行时负责。
 

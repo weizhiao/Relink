@@ -39,12 +39,10 @@ impl Cubin<'_> {
                 continue;
             }
             let target = ElfSectionId::new(h.sh_info() as usize);
-            let section = headers
-                .get(target.index())
-                .ok_or(ShdrError::malformed("invalid CUDA relocation target"))?;
             let Some(start) = self.section_offset(target) else {
                 continue;
             };
+            let section = &headers[target.index()];
             let dst = &mut image[start.get()..start.get() + section.sh_size()];
             if h.sh_link() as usize != self.symtab.index() {
                 return Err(ShdrError::malformed("invalid CUDA relocation symbol table").into());
@@ -83,7 +81,7 @@ impl Cubin<'_> {
                     HI32 => "CUDA high 32 bits (0x39)",
                     _ => "unknown CUDA relocation",
                 },
-                symbol.and_then(|s| self.name(s)),
+                symbol.map(|s| self.name(s)),
                 reason,
             )
         };
