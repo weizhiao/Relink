@@ -25,6 +25,7 @@ pub mod write;
 
 // Internal module re-exports for use within the crate
 pub(crate) use dynamic::{ElfDynamic, ElfDynamicHashTab, LifecycleSpec, parse_dynamic_entries};
+pub(crate) use note::find_note;
 pub(crate) use phdr::{ElfPhdrs, has_dynamic_phdr, parse_interp};
 pub(crate) use symbol::{ElfStringTable, SymbolTable, SymbolTableView};
 
@@ -37,7 +38,7 @@ pub(crate) use hash::ElfGnuHeader;
 pub(crate) use hash::HashTable;
 pub use layout::{Elf32Layout, Elf64Layout, ElfDataEncoding, ElfLayout, NativeElfLayout};
 pub use lifecycle::Lifecycle;
-pub use note::{ElfNhdr, ElfNote, ElfNotes};
+pub use note::{ElfNhdr, ElfNote, ElfNoteType, ElfNotes};
 pub use phdr::{ElfPhdr, ElfProgramFlags, ElfProgramType};
 pub use raw::{Elf32Sym, ElfWord};
 pub use rel::{ElfRel, ElfRelEntry, ElfRelType, ElfRela, ElfRelocationType, ElfRelr};

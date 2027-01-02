@@ -63,6 +63,16 @@ pub trait ElfReader {
 
 /// Convenience helpers for reading ELF payloads through an [`ElfReader`].
 pub(crate) trait ElfReaderExt: ElfReader {
+    /// Reads a file range into a reusable buffer.
+    fn read_into(&self, offset: usize, len: usize, scratch: &mut Vec<u8>) -> Result<()> {
+        super::check_read_range(offset, len, self.len())?;
+        scratch
+            .try_reserve(len.saturating_sub(scratch.len()))
+            .map_err(|_| IoError::OutOfMemory)?;
+        scratch.resize(len, 0);
+        self.read(scratch, offset)
+    }
+
     /// Borrows bytes from the source when possible, otherwise reads them into
     /// `scratch` and returns the resulting typed view.
     #[inline]

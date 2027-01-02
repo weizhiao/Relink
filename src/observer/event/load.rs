@@ -1,6 +1,9 @@
 use crate::{
+    Result,
     arch::NativeArch,
-    elf::{ElfHeader, ElfLayout, ElfPhdr, NativeElfLayout, has_dynamic_phdr},
+    elf::{
+        ElfHeader, ElfLayout, ElfNoteType, ElfPhdr, NativeElfLayout, find_note, has_dynamic_phdr,
+    },
     image::{RawDynamic, StaticExec},
     input::{ElfReader, Path},
     memory::{HostRegion, RegionAccess},
@@ -9,6 +12,7 @@ use crate::{
 };
 #[cfg(feature = "object")]
 use crate::{elf::SectionTable, image::RawObject};
+use alloc::borrow::Cow;
 
 /// The headers used to map an ELF input.
 pub enum LoadHeaders<'a, L: ElfLayout = NativeElfLayout> {
@@ -65,6 +69,19 @@ impl<'a, D: Send + Sync + 'static, L: ElfLayout> BeforeLoadEvent<'a, D, L> {
     #[inline]
     pub const fn headers(&self) -> &LoadHeaders<'a, L> {
         &self.headers
+    }
+
+    /// Returns the first matching descriptor in `PT_NOTE` segments, or `None`
+    /// if absent or loading a relocatable object.
+    ///
+    /// The descriptor is borrowed from the input when possible and owned otherwise.
+    #[inline]
+    pub fn find_note(&self, note_type: ElfNoteType<'_>) -> Result<Option<Cow<'a, [u8]>>> {
+        match self.headers {
+            LoadHeaders::Program(phdrs) => find_note(self.reader, phdrs, note_type),
+            #[cfg(feature = "object")]
+            LoadHeaders::Object(_) => Ok(None),
+        }
     }
 
     /// Returns whether this image has a `PT_DYNAMIC` segment.

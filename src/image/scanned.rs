@@ -4,8 +4,8 @@ use crate::{
     DynamicError, PhdrError, Result,
     arch::NativeArch,
     elf::{
-        ElfDyn, ElfDynamicTag, ElfHeader, ElfLayout, ElfPhdr, ElfProgramType, SectionTable,
-        parse_dynamic_entries,
+        ElfDyn, ElfDynamicTag, ElfHeader, ElfLayout, ElfNoteType, ElfPhdr, ElfProgramType,
+        SectionTable, find_note, parse_dynamic_entries,
     },
     image::{ModuleSearch, SearchPathPool},
     input::{ElfReader, ElfReaderExt, ModulePath, ModuleSourceId, Path},
@@ -13,7 +13,7 @@ use crate::{
     relocation::RelocationArch,
     segment::program::parse_segments,
 };
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, vec::Vec};
 use core::{ffi::CStr, fmt, ops::Range};
 
 fn string_range(bytes: &[u8], offset: usize) -> Option<Range<usize>> {
@@ -189,6 +189,14 @@ macro_rules! scanned_accessors {
         #[inline]
         pub fn phdrs(&self) -> &[ElfPhdr<Arch::Layout>] {
             &self.metadata().mapping.phdrs
+        }
+
+        /// Returns the first matching descriptor in `PT_NOTE` segments, or `None` if absent.
+        ///
+        /// The descriptor is borrowed from the input when possible and owned otherwise.
+        #[inline]
+        pub fn find_note(&self, note_type: ElfNoteType<'_>) -> Result<Option<Cow<'_, [u8]>>> {
+            find_note(self.reader(), self.phdrs(), note_type)
         }
 
         /// Returns the mapping size and alignment for all `PT_LOAD` segments, including gaps.

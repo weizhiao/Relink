@@ -1,10 +1,68 @@
 //! ELF note header and note payload views.
 
-use crate::{NoteError, Result};
+use super::{ElfLayout, ElfPhdr, ElfProgramType, abi};
+use crate::{
+    NoteError, Result,
+    input::{ElfReader, ElfReaderExt},
+};
+use alloc::{borrow::Cow, vec::Vec};
 use core::mem::size_of;
 
 const NOTE_ALIGN: usize = 4;
 const NOTE_ALIGN_64: usize = 8;
+
+/// An ELF note type, identified by its owner and the owner's type number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ElfNoteType<'a> {
+    /// Owner name without a trailing NUL.
+    pub name: &'a [u8],
+    /// Owner-specific `n_type` value.
+    pub ty: u32,
+}
+
+impl<'a> ElfNoteType<'a> {
+    /// Creates a note type from an owner name without a trailing NUL and a type number.
+    #[inline]
+    pub const fn new(name: &'a [u8], ty: u32) -> Self {
+        Self { name, ty }
+    }
+}
+
+impl ElfNoteType<'static> {
+    /// GNU build identifier.
+    pub const GNU_BUILD_ID: Self = Self::new(b"GNU", abi::NT_GNU_BUILD_ID as u32);
+    /// GNU program properties.
+    pub const GNU_PROPERTY: Self = Self::new(b"GNU", abi::NT_GNU_PROPERTY_TYPE_0 as u32);
+    /// MessagePack metadata for AMDGPU code objects V3 and later.
+    pub const AMDGPU_METADATA: Self = Self::new(b"AMDGPU", 32);
+}
+
+pub(crate) fn find_note<'a, L: ElfLayout>(
+    reader: &'a dyn ElfReader,
+    phdrs: &[ElfPhdr<L>],
+    note_type: ElfNoteType<'_>,
+) -> Result<Option<Cow<'a, [u8]>>> {
+    let mut buffer = Vec::new();
+    for phdr in phdrs {
+        if phdr.program_type() != ElfProgramType::NOTE || phdr.p_filesz() == 0 {
+            continue;
+        }
+        let offset = phdr.p_offset();
+        let len = phdr.p_filesz();
+        let align = phdr.p_align();
+        if let Some(bytes) = reader.borrow_bytes(offset, len)? {
+            if let Some(desc) = ElfNotes::with_align(bytes, align)?.find_desc(note_type)? {
+                return Ok(Some(Cow::Borrowed(desc)));
+            }
+        } else {
+            reader.read_into(offset, len, &mut buffer)?;
+            if let Some(desc) = ElfNotes::with_align(&buffer, align)?.find_desc(note_type)? {
+                return Ok(Some(Cow::Owned(desc.to_vec())));
+            }
+        }
+    }
+    Ok(None)
+}
 
 /// ELF note header (`Elf_Nhdr`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,22 +138,10 @@ impl<'a> ElfNote<'a> {
         self.header
     }
 
-    /// Returns the note name size (`n_namesz`).
+    /// Returns the owner and type number used by `find_note`.
     #[inline]
-    pub const fn n_namesz(&self) -> u32 {
-        self.header.n_namesz()
-    }
-
-    /// Returns the note descriptor size (`n_descsz`).
-    #[inline]
-    pub const fn n_descsz(&self) -> u32 {
-        self.header.n_descsz()
-    }
-
-    /// Returns the note type (`n_type`).
-    #[inline]
-    pub const fn n_type(&self) -> u32 {
-        self.header.n_type()
+    pub fn note_type(&self) -> ElfNoteType<'a> {
+        ElfNoteType::new(self.name(), self.header.n_type())
     }
 
     /// Returns the raw note name bytes, including any trailing null bytes.
@@ -155,6 +201,16 @@ impl<'a> ElfNotes<'a> {
             offset: 0,
             align,
         })
+    }
+
+    fn find_desc(self, note_type: ElfNoteType<'_>) -> Result<Option<&'a [u8]>> {
+        for note in self {
+            let note = note?;
+            if note.note_type() == note_type {
+                return Ok(Some(note.desc()));
+            }
+        }
+        Ok(None)
     }
 
     #[inline]

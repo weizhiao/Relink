@@ -7,8 +7,8 @@ use super::{
     symbol::ElfSectionIndex,
 };
 use crate::{
-    IoError, Result, ShdrError,
-    input::{ElfReader, ElfReaderExt, check_read_range},
+    Result, ShdrError,
+    input::{ElfReader, ElfReaderExt},
 };
 use alloc::vec::Vec;
 use bitflags::bitflags;
@@ -320,12 +320,7 @@ impl<'a, L: ElfLayout> ElfSection<'a, L> {
         if let Some(bytes) = reader.borrow_bytes(offset, len)? {
             return Ok(bytes);
         }
-        check_read_range(offset, len, reader.len())?;
-        scratch
-            .try_reserve(len.saturating_sub(scratch.len()))
-            .map_err(|_| IoError::OutOfMemory)?;
-        scratch.resize(len, 0);
-        reader.read(scratch, offset)?;
+        reader.read_into(offset, len, scratch)?;
         Ok(scratch)
     }
 }
