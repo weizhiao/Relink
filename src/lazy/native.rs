@@ -2,9 +2,8 @@
 
 use super::{LazyRuntime, LazySetup, traits::LazyBinder};
 use crate::{
-    ByteRepr, Error, Result,
+    Error, Result,
     arch::{NativeArch, dl_runtime_resolve},
-    elf::ElfLayout,
     memory::VmAddr,
     relocation::RelocationArch,
 };
@@ -15,11 +14,7 @@ fn resolve_error(error: Error) -> ! {
     panic!("{error}");
 }
 
-unsafe fn resolve<Arch>(runtime: VmAddr, rela_idx: usize) -> usize
-where
-    Arch: RelocationArch,
-    <Arch::Layout as ElfLayout>::Word: ByteRepr,
-{
+unsafe fn resolve<Arch: RelocationArch>(runtime: VmAddr, rela_idx: usize) -> usize {
     let runtime = unsafe { LazyRuntime::<Arch>::from_runtime(runtime) };
     match runtime.resolve_default(rela_idx) {
         Ok(symbol) => symbol.get(),

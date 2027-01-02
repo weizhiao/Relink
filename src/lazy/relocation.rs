@@ -2,7 +2,7 @@
 
 use super::{LazyBinder, LazyPlacement, LazyRuntime, LazySetup};
 use crate::{
-    ByteRepr, LazyBindingError, RelocationError, Result,
+    LazyBindingError, RelocationError, Result,
     elf::{ElfLayout, ElfRelEntry, ElfWord},
     image::{ModuleScope, RawDynamic},
     logging,
@@ -79,7 +79,6 @@ pub(crate) fn rebase_jump_slot<Arch, Memory>(memory: &Memory, place: VmAddr) -> 
 where
     Arch: RelocationArch,
     Memory: ImageMemory,
-    <Arch::Layout as ElfLayout>::Word: ByteRepr,
 {
     let base = memory.base();
     unsafe {

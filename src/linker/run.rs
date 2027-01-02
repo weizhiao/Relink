@@ -7,9 +7,8 @@ use super::{
     storage::{ContextId, EntryModule, LeaseError, ModuleId, ModuleKey, ModuleLease, ModuleSlot},
 };
 use crate::{
-    ByteRepr, Error, LinkContextError, LinkerError, Loader, Result,
+    Error, LinkContextError, LinkerError, Loader, Result,
     arch::NativeArch,
-    elf::ElfRelType,
     image::{CoreRuntimeModule, GlobalScope, ModuleScope, RawDynamic},
     lazy::LazyBinder,
     memory::RegionAccess,
@@ -111,7 +110,6 @@ where
     D: Default + Send + Sync + 'static,
     Arch: RelocationArch,
     M: Mmap,
-    ElfRelType<Arch>: ByteRepr,
     Obs: LoadObserver<D, Arch> + RelocationObserver<Arch>,
     Resolver: KeyResolver<Arch>,
     RelocBinder: LazyBinder<Arch>,

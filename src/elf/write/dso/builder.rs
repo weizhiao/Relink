@@ -152,7 +152,7 @@ impl<Arch: RelocationArch> DsoBuilder<Arch> {
         let mut bytes = vec![0; file_size];
 
         let mut out = Writer::new(&mut bytes);
-        out.write_ehdr::<Arch::Layout>(Arch::MACHINE, self.e_flags, ehdr_size, phdr_size, phnum);
+        out.write_ehdr::<Arch>(self.e_flags, ehdr_size, phdr_size, phnum);
         out.write_phdr::<Arch::Layout>(PhdrWrite {
             p_type: PT_LOAD,
             p_flags: PF_R | PF_X,

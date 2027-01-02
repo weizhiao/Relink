@@ -2,9 +2,10 @@ use super::layout::{dyn_size, is_64, sym_size};
 use crate::{
     DsoBuildError, Result,
     elf::{
-        ElfDataEncoding, ElfLayout, ElfMachine,
+        ElfDataEncoding, ElfLayout, ElfTarget,
         abi::{EI_CLASS, EI_DATA, EI_NIDENT, EI_VERSION, ELFMAGIC, ET_DYN, EV_CURRENT},
     },
+    relocation::RelocationArch,
 };
 
 pub(super) struct ByteWriter<'a> {
@@ -78,28 +79,27 @@ impl<'a> Writer<'a> {
         self.offset = offset;
     }
 
-    pub(super) fn write_ehdr<L: ElfLayout>(
+    pub(super) fn write_ehdr<Arch: RelocationArch>(
         &mut self,
-        machine: ElfMachine,
         e_flags: u32,
         ehdr_size: u16,
         phdr_size: u16,
         phnum: u16,
     ) {
-        let is_64 = is_64::<L>();
+        let target = ElfTarget::of::<Arch>();
         let mut ident = [0u8; EI_NIDENT];
         ident[0..4].copy_from_slice(&ELFMAGIC);
-        ident[EI_CLASS] = L::CLASS.raw();
-        ident[EI_DATA] = L::DATA_ENCODING.raw();
+        ident[EI_CLASS] = target.class().raw();
+        ident[EI_DATA] = target.encoding().raw();
         ident[EI_VERSION] = EV_CURRENT;
 
-        let mut out = ByteWriter::new::<L>(&mut self.bytes[self.offset..]);
+        let mut out = ByteWriter::new::<Arch::Layout>(&mut self.bytes[self.offset..]);
         out.bytes(&ident);
         out.u16(ET_DYN as u16);
-        out.u16(machine.raw());
+        out.u16(target.machine().raw());
         out.u32(u32::from(EV_CURRENT));
         // Program headers follow the ELF header. There is no section table.
-        if is_64 {
+        if target.class().is_64() {
             out.u64(0);
             out.u64(u64::from(ehdr_size));
             out.u64(0);

@@ -1,7 +1,7 @@
 //! ELF relocation-entry wrappers and Android packed relocation decoding.
 
 use crate::{
-    ByteRepr, Result,
+    Result,
     arch::NativeArch,
     error::RelocTableError,
     memory::{ImageMemory, ImageMemoryExt, VmAddr, VmOffset},
@@ -151,8 +151,7 @@ pub trait ElfRelEntry<L: ElfLayout = NativeElfLayout> {
     /// target word in `memory` with no concurrent writes.
     unsafe fn read_addend<Memory>(&self, memory: &Memory, place: VmAddr) -> Result<isize>
     where
-        Memory: ImageMemory + ?Sized,
-        L::Word: ByteRepr;
+        Memory: ImageMemory + ?Sized;
     /// Builds an entry from raw `r_offset`/`r_info`/`r_addend` fields, used when
     /// expanding Android packed relocations into plain entries.
     fn from_fields(r_offset: usize, r_info: usize, r_addend: isize) -> Self;
@@ -187,7 +186,6 @@ impl<L: ElfLayout> ElfRelEntry<L> for ElfRela<L> {
     unsafe fn read_addend<Memory>(&self, _memory: &Memory, _place: VmAddr) -> Result<isize>
     where
         Memory: ImageMemory + ?Sized,
-        L::Word: ByteRepr,
     {
         Ok(ElfRela::r_addend(self))
     }
@@ -221,7 +219,6 @@ impl<L: ElfLayout> ElfRelEntry<L> for ElfRel<L> {
     unsafe fn read_addend<Memory>(&self, memory: &Memory, place: VmAddr) -> Result<isize>
     where
         Memory: ImageMemory + ?Sized,
-        L::Word: ByteRepr,
     {
         let word = unsafe { memory.read_value::<L::Word>(place)? };
         Ok(word.to_usize() as isize)

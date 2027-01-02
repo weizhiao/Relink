@@ -2,7 +2,7 @@ use crate::arch::NativeArch;
 #[cfg(feature = "version")]
 use crate::elf::version::ELFVersion;
 use crate::{
-    ByteRepr, PhdrError, Result,
+    PhdrError, Result,
     elf::{
         ElfDyn, ElfDynamic, ElfDynamicTag, ElfLayout, ElfPhdr, ElfPhdrs, ElfStringTable, ElfSymbol,
         HashTable, LifecycleSpec, SymbolTable,
@@ -344,7 +344,6 @@ where
     Arch: RelocationArch,
     R: RegionAccess,
     Tls: TlsResolver<Arch>,
-    <Arch::Layout as ElfLayout>::Word: ByteRepr,
 {
     type Output = LoadedCore<D, Arch, R, Tls>;
     type Arch = Arch;

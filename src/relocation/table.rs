@@ -1,6 +1,6 @@
 //! Dynamic relocation tables and symbol-independent relocation passes.
 use crate::{
-    ByteRepr, Result,
+    Result,
     elf::{ElfDynamicTag, ElfLayout, ElfRelEntry, ElfRelType, ElfRelr, ElfSectionType, ElfWord},
     error::RelocTableError,
     memory::{ImageMemory, ImageMemoryExt, MappedView, VmOffset},
@@ -74,10 +74,7 @@ impl<Arch: RelocationArch> DynamicRelocation<Arch> {
     /// # Safety
     /// All targets must be exclusively writable. Words used as addends must
     /// also be initialized and readable. The counted prefix must be relative.
-    pub(super) unsafe fn apply_relative(&self, memory: &impl ImageMemory) -> Result<()>
-    where
-        <Arch::Layout as ElfLayout>::Word: ByteRepr,
-    {
+    pub(super) unsafe fn apply_relative(&self, memory: &impl ImageMemory) -> Result<()> {
         // Keep RELR ahead of ordinary entries when both encodings are present.
         unsafe { relocate_relr::<Arch::Layout>(&self.relr, memory)? };
         for entry in self.relative.iter() {
@@ -99,10 +96,10 @@ impl<Arch: RelocationArch> DynamicRelocation<Arch> {
 /// # Safety
 /// Each decoded offset must identify an initialized, readable and exclusively
 /// writable target word in `memory`.
-unsafe fn relocate_relr<L: ElfLayout>(relr: &[ElfRelr<L>], memory: &impl ImageMemory) -> Result<()>
-where
-    L::Word: ByteRepr,
-{
+unsafe fn relocate_relr<L: ElfLayout>(
+    relr: &[ElfRelr<L>],
+    memory: &impl ImageMemory,
+) -> Result<()> {
     let base = memory.base();
     let update_relative_word = |addr| unsafe {
         memory.update_value::<_>(addr, |word: L::Word| {

@@ -1,6 +1,6 @@
 use crate::{
     AlignedBytes, Result,
-    elf::{Elf32Layout, Elf64Layout, ElfHeader, ElfLayout, ElfPhdr, ElfShdr},
+    elf::{Elf32Layout, Elf64Layout, ElfHeader, ElfLayout, ElfPhdr, ElfShdr, ElfTarget},
     input::{ElfReader, ElfReaderExt},
     relocation::RelocationArch,
 };
@@ -14,7 +14,7 @@ pub(crate) struct ElfBuf {
 pub(crate) fn read_ehdr<Arch: RelocationArch>(
     object: &(impl ElfReader + ?Sized),
 ) -> Result<ElfHeader<Arch::Layout>> {
-    let ehdr = ElfHeader::read(object, Arch::TARGET)?;
+    let ehdr = ElfHeader::read(object, ElfTarget::of::<Arch>())?;
     Arch::validate_header(&ehdr)?;
     Ok(ehdr)
 }

@@ -4,7 +4,7 @@ use super::{
     symbol::SymbolBinding,
 };
 use crate::{
-    ByteRepr, Error, RelocReason, Result,
+    Error, RelocReason, Result,
     elf::{ElfLayout, ElfRelEntry, ElfRelType, ElfWord, SymbolTableView},
     hint::likely,
     image::{CoreRuntimeModule, ElfCore, GlobalScope, LoadedCore, ModuleScope, RawDynamic},
@@ -30,7 +30,6 @@ impl<D: Send + Sync + 'static, Arch: RelocationArch, R: RegionAccess, Tls: TlsRe
     where
         Obs: RelocationObserver<Arch> + ?Sized,
         Binder: LazyBinder<Arch> + ?Sized,
-        <Arch::Layout as ElfLayout>::Word: ByteRepr,
     {
         logging::info!("Relocating dynamic library: {}", self.name().escape_ascii());
 
@@ -127,7 +126,6 @@ where
     R: RegionAccess,
     Tls: TlsResolver<Arch>,
     Obs: RelocationObserver<Arch> + ?Sized,
-    <Arch::Layout as ElfLayout>::Word: ByteRepr,
 {
     fn new(
         core: &'find ElfCore<D, Arch, R, Tls>,

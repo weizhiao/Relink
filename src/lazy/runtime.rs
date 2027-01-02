@@ -1,7 +1,7 @@
 //! Borrowed access to lazy binding runtime state and PLT relocations.
 
 use crate::{
-    ByteRepr, LazyBindingError, RelocationError, Result,
+    LazyBindingError, RelocationError, Result,
     elf::{ElfLayout, ElfRelEntry, ElfRelType, ElfWord, SymbolEntry},
     image::CoreRuntime,
     memory::{ImageMemory, ImageMemoryExt, VmAddr},
@@ -94,10 +94,7 @@ impl<'a, Arch: RelocationArch> LazyRuntime<'a, Arch> {
     }
 
     /// Resolves the symbol, patches its jump slot and returns the address.
-    pub fn resolve_default(&self, index: usize) -> Result<VmAddr>
-    where
-        <Arch::Layout as ElfLayout>::Word: ByteRepr,
-    {
+    pub fn resolve_default(&self, index: usize) -> Result<VmAddr> {
         let slot = self.jump_slot(index).ok_or(RelocationError::LazyBinding(
             LazyBindingError::InvalidJumpSlot { index },
         ))?;
@@ -147,10 +144,7 @@ impl<'a, Arch: RelocationArch> LazyPltReloc<'a, Arch> {
     ///
     /// Lazy setup must be complete. For custom addresses the binder is
     /// responsible for keeping the target alive.
-    pub fn write(&self, value: VmAddr) -> Result<()>
-    where
-        <Arch::Layout as ElfLayout>::Word: ByteRepr,
-    {
+    pub fn write(&self, value: VmAddr) -> Result<()> {
         if self.runtime.core().lazy_values().is_none() {
             return Err(RelocationError::LazyBinding(LazyBindingError::Unsupported).into());
         }

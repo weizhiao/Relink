@@ -1,6 +1,6 @@
 use super::{TlsDescBinding, TlsDescRequest, TlsModule, TlsResolver};
 use crate::{
-    ByteRepr, RelocReason, Result,
+    RelocReason, Result,
     arch::TlsDescRelocation,
     elf::{ElfLayout, ElfRelEntry, ElfRelType, ElfWord},
     image::Module,
@@ -26,7 +26,6 @@ where
     R: RegionAccess,
     Tls: TlsResolver<Arch>,
     Obs: RelocationObserver<Arch> + ?Sized,
-    <Arch::Layout as ElfLayout>::Word: ByteRepr,
 {
     #[inline]
     fn tls_symbol(&self, index: usize) -> core::result::Result<TlsSymbol, RelocReason> {

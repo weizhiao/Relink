@@ -9,6 +9,7 @@ use crate::{
     EhdrError, IoError, PhdrError, ReadBoundsError, Result, ShdrError,
     elf::{ElfDataEncoding, ElfLayout, ElfPhdr, ElfShdr, NativeElfLayout},
     input::ElfReader,
+    relocation::RelocationArch,
 };
 use alloc::boxed::Box;
 use core::{
@@ -146,9 +147,8 @@ impl Display for ElfMachine {
 
 /// ELF class, byte order and machine number.
 ///
-/// Compare [`Self::from_bytes`] or [`Self::read`] results with
-/// [`RelocationArch::TARGET`](crate::relocation::RelocationArch::TARGET)
-/// to match all three fields. Use [`Self::machine`] for the machine number alone.
+/// Compare [`Self::from_bytes`] or [`Self::read`] with [`Self::of`] to match
+/// all three fields. Use [`Self::machine`] for the machine number alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ElfTarget {
     class: ElfClass,
@@ -165,6 +165,16 @@ impl ElfTarget {
             encoding,
             machine,
         }
+    }
+
+    /// Derives the target from the architecture's ELF layout and machine number.
+    #[inline]
+    pub const fn of<Arch: RelocationArch>() -> Self {
+        Self::new(
+            Arch::Layout::CLASS,
+            Arch::Layout::DATA_ENCODING,
+            Arch::MACHINE,
+        )
     }
 
     /// Parses the architecture fields from an ELF header prefix.
